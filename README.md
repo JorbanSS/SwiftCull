@@ -70,4 +70,4 @@ swift test -c release
 
 提供 `SWIFTCULL_NEF` 环境变量可额外验证一份完整 NEF 的预览、成组写入和图像数据哈希。测试只修改临时副本。本次用到的 [Nikon D3S 样本](https://github.com/letmaik/rawpy/blob/main/test/iss030e122639.NEF) 取自 rawpy 测试集，没有打包进应用。
 
-功能进度和新需求请写在 [TODO.md](TODO.md)。
+版本功能更新见 [CHANGELOG.md](CHANGELOG.md)。
