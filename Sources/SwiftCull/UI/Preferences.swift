@@ -1,0 +1,67 @@
+import SwiftUI
+
+struct Preferences: View {
+    let library: Library
+    @AppStorage("animateDeletion") private var animate = true
+    @AppStorage("stripHeight") private var height = 74.0
+    @AppStorage("recursive") private var recursive = false
+    @ViewState private var sizes: [DiskCache.Kind: Int64] = [:]
+    @ViewState private var working = false
+    @ViewState private var error: String?
+
+    var body: some View {
+        Form {
+            Section("浏览") {
+                Toggle("导入时默认包含子文件夹", isOn: $recursive)
+                Toggle("移入回收站时播放动效", isOn: $animate)
+                LabeledContent("缩略图高度") {
+                    Slider(value: $height, in: 48...180, step: 1).frame(width: 170)
+                    Text("\(Int(height)) pt").monospacedDigit().frame(width: 50)
+                }
+                Text("回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section {
+                ForEach(DiskCache.Kind.allCases, id: \.self) { kind in
+                    HStack {
+                        Text(kind.title)
+                        Spacer()
+                        if let size = sizes[kind] {
+                            Text(size == 0 ? "0 KB" : size.formatted(.byteCount(style: .file)))
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        Button("清理") { Task { await update([kind]) } }
+                            .accessibilityLabel("清理\(kind.title)")
+                            .disabled(working || sizes[kind] == 0)
+                    }
+                }
+                HStack {
+                    Button("刷新用量", systemImage: "arrow.clockwise") { Task { await update() } }
+                        .buttonStyle(.borderless).disabled(working)
+                    if working { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("清理全部缓存") { Task { await update(Set(DiskCache.Kind.allCases)) } }
+                        .disabled(working || sizes.values.allSatisfy { $0 == 0 })
+                }
+            } header: {
+                Text("本地缓存")
+            } footer: {
+                Text("清理会保留照片、星级、回收站和浏览位置。再次浏览时会按需生成缓存。")
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .formStyle(.grouped)
+        .frame(width: 460, height: 462)
+        .task { await update() }
+    }
+
+    private func update(_ kinds: Set<DiskCache.Kind> = []) async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            sizes = try await library.cache.clear(kinds)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+}

@@ -1,0 +1,68 @@
+import Foundation
+
+struct StorageIndex: Sendable {
+    struct Usage: Sendable {
+        var count = 0
+        var bytes: Int64 = 0
+        var summary: String { "\(count) 张 · \(bytes.formatted(.byteCount(style: .file)))" }
+
+        mutating func change(_ number: Int, _ size: Int64) {
+            count += number
+            bytes += size
+        }
+    }
+
+    var total = Usage()
+    var bin = Usage()
+    var folders: [URL: Usage] = [:]
+    var sizes: [URL: Int64] = [:]
+    private var owners: [URL: Set<URL>] = [:]
+
+    mutating func register(_ directory: URL, in root: URL) {
+        owners[directory, default: []].insert(root)
+    }
+
+    func includes(_ photo: Photo, root: URL?, discarded: Bool = false) -> Bool {
+        guard let root else { return true }
+        return owners[Self.parent(photo, discarded)]?.contains(root) == true
+    }
+
+    static func parent(_ photo: Photo, _ discarded: Bool) -> URL {
+        let directory = photo.preview.deletingLastPathComponent()
+        return discarded ? directory.deletingLastPathComponent().deletingLastPathComponent() : directory
+    }
+
+    static func size(of photo: Photo) -> Int64 {
+        photo.files.reduce(0) { sum, file in
+            // A URL obtained from an enumeration can have a cached size from before a rating write.
+            let fresh = URL(filePath: file.path, directoryHint: .notDirectory)
+            return sum + Int64((try? fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+    }
+
+    mutating func add(_ photo: Photo, bytes: Int64, discarded: Bool) {
+        sizes[photo.id] = bytes
+        if discarded { bin.change(1, bytes) }
+        else { update(photo, count: 1, bytes: bytes) }
+    }
+
+    mutating func move(_ photo: Photo, to result: Photo, restoring: Bool) {
+        let size = sizes.removeValue(forKey: photo.id) ?? 0
+        sizes[result.id] = size
+        let delta = restoring ? 1 : -1
+        bin.change(-delta, Int64(-delta) * size)
+        update(restoring ? result : photo, count: delta, bytes: Int64(delta) * size)
+    }
+
+    mutating func resize(_ photo: Photo, bytes: Int64) {
+        let previous = sizes.updateValue(bytes, forKey: photo.id) ?? 0
+        update(photo, count: 0, bytes: bytes - previous)
+    }
+
+    private mutating func update(_ photo: Photo, count: Int, bytes: Int64) {
+        total.change(count, bytes)
+        for root in owners[Self.parent(photo, false)] ?? [] {
+            folders[root, default: Usage()].change(count, bytes)
+        }
+    }
+}

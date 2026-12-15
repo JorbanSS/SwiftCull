@@ -1,0 +1,28 @@
+import AppKit
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var library: Library?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let library else { return .terminateNow }
+        guard library.busy else {
+            library.finish()
+            return .terminateNow
+        }
+        Task {
+            while library.busy { try? await Task.sleep(for: .milliseconds(80)) }
+            library.finish()
+            if let issue = library.issue {
+                let alert = NSAlert()
+                alert.messageText = "有更改未能保存"
+                alert.informativeText = issue
+                alert.runModal()
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
