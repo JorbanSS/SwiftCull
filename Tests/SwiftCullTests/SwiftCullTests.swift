@@ -588,7 +588,16 @@ private func settle(_ library: Library) async throws {
     defer { library.finish() }
     library.open(f.root, recursive: false)
     let deadline = ContinuousClock.now + .seconds(10)
-    while library.importing || library.cacheProgress != nil {
+    while library.importing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    while true {
+        let thumbnails = ((try? FileManager.default.contentsOfDirectory(
+            atPath: f.cacheRoot.appending(path: "Thumbnails").path)) ?? []).filter { $0.hasSuffix(".scache") }
+        let previews = ((try? FileManager.default.contentsOfDirectory(
+            atPath: f.cacheRoot.appending(path: "Previews").path)) ?? []).filter { $0.hasSuffix(".scache") }
+        if thumbnails.count == 2 && previews.count == 2 { break }
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }

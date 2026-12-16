@@ -119,7 +119,37 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         /// Share of this lens's shots that survived and were rated 3★ or higher.
         let hitRate: Double
         let avgStars: Double
+        let lastUsedDay: String?
+        let daysIdle: Int?
         var id: String { name }
+    }
+
+    struct GeoPoint: Identifiable, Sendable, Equatable {
+        let name: String
+        let latitude: Double
+        let longitude: Double
+        let count: Int
+        var id: String { "\(name)|\(latitude)|\(longitude)" }
+    }
+
+    struct ColorDNAItem: Identifiable, Sendable, Equatable {
+        let name: String
+        let hex: String
+        let red: Double
+        let green: Double
+        let blue: Double
+        let count: Int
+        let share: Double
+        var id: String { name }
+    }
+
+    struct BurstInsight: Sendable, Equatable {
+        let maxShotCount: Int
+        let duration: TimeInterval
+        let maxRunKept: Int
+        let totalRuns: Int
+        let firstShotRated: Int
+        var firstShotHitRate: Double { totalRuns > 0 ? Double(firstShotRated) / Double(totalRuns) : 0 }
     }
 
     struct DayStat: Identifiable, Sendable, Equatable {
@@ -158,6 +188,14 @@ struct AnalyticsSnapshot: Sendable, Equatable {
     let provinces: [GeoStat]
     let cities: [GeoStat]
     let locatedCount: Int
+    let geoPoints: [GeoPoint]
+    let colorDNA: [ColorDNAItem]
+    let colorDNAScope: String
+    let unseenGems: [URL]
+    let burstInsight: BurstInsight?
+    let longestStreak: Int
+    let topCombo: String?
+    let cameraCount: Int
     let topPicks: [URL]
     let capturedCount: Int
     let totalBytes: Int64
@@ -202,6 +240,18 @@ enum AnalyticsBuilder {
         focalBuckets.first { $0.shortLabel == shortLabel }?.personality ?? ""
     }
 
+    private static let utcCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        return calendar
+    }()
+
+    private static func date(fromDay day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return utcCalendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
     @concurrent
     static func build(kept: [Photo], discarded: [Photo],
                       captures: [URL: PhotoFilter.Capture],
@@ -209,6 +259,7 @@ enum AnalyticsBuilder {
                       sizes: [URL: Int64],
                       annotations: [URL: SearchAnnotation],
                       addresses: [String: PhotoAddress] = [:],
+                      exportedPaths: Set<String> = [],
                       ledger: StatsLedger.Summary, binBytes: Int64, binCount: Int,
                       scopeTitle: String,
                       progress: (@MainActor @Sendable (Int, Int) -> Void)? = nil) async -> AnalyticsSnapshot {
@@ -259,6 +310,9 @@ enum AnalyticsBuilder {
         var lensSurvived: [String: Int] = [:]
         var lensHit: [String: Int] = [:]
         var lensStars: [String: Int] = [:]
+        var lensLastDay: [String: String] = [:]
+        var cameras = Set<String>()
+        var comboCounts: [String: Int] = [:]
         var captured = 0
 
         for photo in all {
@@ -269,10 +323,19 @@ enum AnalyticsBuilder {
 
             if !capture.lens.isEmpty {
                 lensCounts[capture.lens, default: 0] += 1
+                if !capture.day.isEmpty {
+                    lensLastDay[capture.lens] = max(lensLastDay[capture.lens] ?? "", capture.day)
+                }
                 if isKept {
                     lensSurvived[capture.lens, default: 0] += 1
                     lensStars[capture.lens, default: 0] += stars
                     if stars >= 3 { lensHit[capture.lens, default: 0] += 1 }
+                }
+            }
+            if !capture.camera.isEmpty {
+                cameras.insert(capture.camera)
+                if !capture.lens.isEmpty {
+                    comboCounts["\(capture.camera) · \(capture.lens)", default: 0] += 1
                 }
             }
 
@@ -333,8 +396,16 @@ enum AnalyticsBuilder {
         var provinceCounts: [String: Int] = [:]
         var cityCounts: [String: Int] = [:]
         var locatedCount = 0
+        struct PointAccumulator {
+            var name: String
+            let latitude: Double
+            let longitude: Double
+            var count: Int
+        }
+        var pointMap: [String: PointAccumulator] = [:]
         for photo in all {
-            let addressText = addresses[photo.id.path]?.formatted
+            let address = addresses[photo.id.path]
+            let addressText = address?.formatted
             let raw = (addressText?.isEmpty == false ? addressText : nil) ?? captures[photo.id]?.location
             guard let raw, let place = GeoAddressParser.parse(raw) else { continue }
             locatedCount += 1
@@ -345,6 +416,24 @@ enum AnalyticsBuilder {
             if let city = place.city, !city.isEmpty {
                 cityCounts[city, default: 0] += 1
             }
+            if let address, let latitude = address.latitude, let longitude = address.longitude {
+                let key = String(format: "%.3f,%.3f", latitude, longitude)
+                let name = address.name.isEmpty ? (place.city ?? place.country) : address.name
+                if var existing = pointMap[key] {
+                    existing.count += 1
+                    pointMap[key] = existing
+                } else {
+                    pointMap[key] = PointAccumulator(name: name, latitude: latitude,
+                                                     longitude: longitude, count: 1)
+                }
+            }
+        }
+        let geoPoints = pointMap.values.map {
+            AnalyticsSnapshot.GeoPoint(name: $0.name, latitude: $0.latitude,
+                                       longitude: $0.longitude, count: $0.count)
+        }.sorted {
+            $0.count != $1.count ? $0.count > $1.count
+                : $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         func geoItems(_ counts: [String: Int]) -> [AnalyticsSnapshot.GeoStat] {
             let denominator = max(1, locatedCount)
@@ -370,14 +459,21 @@ enum AnalyticsBuilder {
         let hours = (0..<24).map { AnalyticsSnapshot.HourStat(hour: $0, count: hourCounts[$0]) }
 
         let lensDenominator = max(1, all.count)
+        let today = Date.now
         let lenses: [AnalyticsSnapshot.LensStat] = lensCounts.map { name, count in
             let survived = lensSurvived[name] ?? 0
             let survivedDenominator = max(1, survived)
+            let lastDay = lensLastDay[name]
+            let idle: Int? = lastDay.flatMap { day in
+                guard let date = date(fromDay: day) else { return nil }
+                return max(0, utcCalendar.dateComponents([.day], from: date, to: today).day ?? 0)
+            }
             return AnalyticsSnapshot.LensStat(name: name, count: count,
                                               share: Double(count) / Double(lensDenominator),
                                               survival: Double(survived) / Double(max(1, count)),
                                               hitRate: Double(lensHit[name] ?? 0) / Double(max(1, count)),
-                                              avgStars: Double(lensStars[name] ?? 0) / Double(survivedDenominator))
+                                              avgStars: Double(lensStars[name] ?? 0) / Double(survivedDenominator),
+                                              lastUsedDay: lastDay, daysIdle: idle)
         }.sorted {
             $0.count != $1.count ? $0.count > $1.count : $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
@@ -389,7 +485,7 @@ enum AnalyticsBuilder {
             }
         }
 
-        let picks = kept.sorted { lhs, rhs in
+        let sortedKept = kept.sorted { lhs, rhs in
             let ls = starsOf(lhs.id), rs = starsOf(rhs.id)
             if ls != rs { return ls > rs }
             let la = aiScore[lhs.id] ?? 0, ra = aiScore[rhs.id] ?? 0
@@ -397,7 +493,75 @@ enum AnalyticsBuilder {
             let lb = sizes[lhs.id] ?? 0, rb = sizes[rhs.id] ?? 0
             if lb != rb { return lb > rb }
             return lhs.id.path < rhs.id.path
-        }.prefix(3)
+        }
+        let picks = sortedKept.prefix(3)
+        let unseenGems = sortedKept.filter {
+            starsOf($0.id) >= 3 && !exportedPaths.contains($0.id.path)
+        }.prefix(24).map(\.id)
+
+        var longestStreak = 0
+        var streak = 0
+        var previousDay: Date?
+        for day in dayCounts.keys.sorted() {
+            guard let date = date(fromDay: day) else { continue }
+            if let previousDay,
+               utcCalendar.dateComponents([.day], from: previousDay, to: date).day == 1 {
+                streak += 1
+            } else {
+                streak = 1
+            }
+            longestStreak = max(longestStreak, streak)
+            previousDay = date
+        }
+
+        // Burst insight from consecutive captures of the same camera within 2 seconds.
+        var burstInsight: AnalyticsSnapshot.BurstInsight?
+        let timed: [(photo: Photo, time: Double, camera: String)] = all.compactMap { photo in
+            guard let capture = captures[photo.id], !capture.camera.isEmpty,
+                  let time = BurstDetector.timestamp(capture) else { return nil }
+            return (photo, time, capture.camera)
+        }.sorted { $0.time < $1.time }
+        var runs: [[(photo: Photo, time: Double, camera: String)]] = []
+        var run: [(photo: Photo, time: Double, camera: String)] = []
+        var previousTime: Double?
+        var previousCamera = ""
+        for item in timed {
+            if let previousTime, item.camera == previousCamera,
+               item.time >= previousTime, item.time - previousTime <= BurstDetector.maximumGap {
+                run.append(item)
+            } else {
+                if run.count >= BurstDetector.minimumFrames { runs.append(run) }
+                run = [item]
+            }
+            previousTime = item.time
+            previousCamera = item.camera
+        }
+        if run.count >= BurstDetector.minimumFrames { runs.append(run) }
+        if let best = runs.max(by: { $0.count < $1.count }) {
+            let keptInBest = best.filter { keptIDs.contains($0.photo.id) }.count
+            let firstRated = runs.filter { starsOf($0[0].photo.id) >= 1 }.count
+            let duration = max(0, (best.last?.time ?? 0) - (best.first?.time ?? 0))
+            burstInsight = AnalyticsSnapshot.BurstInsight(maxShotCount: best.count,
+                                                          duration: duration,
+                                                          maxRunKept: keptInBest,
+                                                          totalRuns: runs.count,
+                                                          firstShotRated: firstRated)
+        }
+
+        let premiumPhotos = kept.filter { starsOf($0.id) >= 3 }
+        let colorSource: [Photo]
+        let colorScope: String
+        if premiumPhotos.count >= 8 {
+            colorSource = premiumPhotos
+            colorScope = "三星以上精选"
+        } else {
+            colorSource = kept
+            colorScope = "全图库抽样"
+        }
+        let colorDNA = ColorDNAAnalyzer.analyze(photos: colorSource)
+        let combo = cameras.count > 1
+            ? comboCounts.max { $0.value < $1.value }?.key
+            : nil
 
         await progress?(4, 5)
         let snapshot = AnalyticsSnapshot(
@@ -418,6 +582,14 @@ enum AnalyticsBuilder {
             provinces: Array(provinces.prefix(5)),
             cities: Array(cities.prefix(5)),
             locatedCount: locatedCount,
+            geoPoints: Array(geoPoints.prefix(8)),
+            colorDNA: colorDNA,
+            colorDNAScope: colorScope,
+            unseenGems: Array(unseenGems),
+            burstInsight: burstInsight,
+            longestStreak: longestStreak,
+            topCombo: combo,
+            cameraCount: cameras.count,
             topPicks: picks.map(\.id),
             capturedCount: captured,
             totalBytes: totalBytes,

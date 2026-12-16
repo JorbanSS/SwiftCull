@@ -241,7 +241,7 @@ struct Preferences: View {
                 }
             }
             Section("文档") {
-                externalRow("更新日志") { openDocument("更新日志", resource: "CHANGELOG", ext: "md") }
+                externalRow("版本更新") { openDocument("版本更新", resource: "CHANGELOG", ext: "txt", fallback: "CHANGELOG.md") }
                 externalRow("隐私政策") { openDocument("隐私政策", resource: "PRIVACY", ext: "txt", fallback: "PRIVACY.md") }
                 externalRow("第三方组件") { openDocument("第三方组件", resource: "THIRD_PARTY_NOTICES", ext: "txt") }
                 externalRow("MIT 许可") { openDocument("MIT 许可", resource: "LICENSE", ext: "txt", fallback: "LICENSE") }

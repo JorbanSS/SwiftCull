@@ -253,9 +253,9 @@ struct Browser: View {
         if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
-                Button("生成复盘长图", systemImage: "doc.richtext") { library.showReport = true }
+                Button("导出报告长图", systemImage: "doc.richtext") { library.showReport = true }
                     .disabled(library.analyticsSnapshot == nil)
-                    .help("自动挑选代表作，生成可分享的摄影复盘长图")
+                    .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
         }
         if library.inBin && library.mode != .dashboard {

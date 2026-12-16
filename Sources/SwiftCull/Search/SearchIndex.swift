@@ -129,10 +129,20 @@ private enum SHA256Hex {
     }
 }
 
+/// Vision requests share a process-wide capacity queue. Running them one at a time
+/// avoids stalling when several libraries/tests index images concurrently.
+private actor SearchAnnotationQueue {
+    static let shared = SearchAnnotationQueue()
+
+    func build(from image: CGImage) -> SearchIndexStore.Record {
+        autoreleasepool { SearchAnnotationBuilder.extract(image) }
+    }
+}
+
 enum SearchAnnotationBuilder {
     @concurrent
     static func build(from image: CGImage) async -> SearchIndexStore.Record {
-        autoreleasepool { extract(image) }
+        await SearchAnnotationQueue.shared.build(from: image)
     }
 
     nonisolated static func extract(_ image: CGImage) -> SearchIndexStore.Record {

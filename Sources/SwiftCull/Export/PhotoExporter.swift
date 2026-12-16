@@ -28,6 +28,7 @@ enum PhotoExporter {
         var missingRaw = 0
         var failures: [String] = []
         var created: [URL] = []
+        var completedPhotos: [Photo] = []
         var cancelled = false
     }
 
@@ -100,6 +101,7 @@ enum PhotoExporter {
                     report.created.append(contentsOf: written.files)
                     report.completed += 1
                     report.files += outputs.count
+                    if report.completedPhotos.count < 4096 { report.completedPhotos.append(photo) }
                     report.sourceBytes += photo.files.reduce(Int64(0)) { total, file in
                         total + Int64((try? URL(filePath: file.path, directoryHint: .notDirectory)
                             .resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)

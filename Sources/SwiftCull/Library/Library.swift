@@ -16,12 +16,19 @@ final class Library {
     private(set) var allDiscarded: [Photo] = []
     private(set) var ledger: StatsLedger
     @ObservationIgnored private let ledgerFile: URL
+    private(set) var exportedPaths: Set<String> = []
+    @ObservationIgnored private let exportedFile: URL
+    @ObservationIgnored private var pendingReveal: URL?
     private(set) var analyticsSnapshot: AnalyticsSnapshot?
     var analyticsProgress: JobProgress?
     var showReport = false
     @ObservationIgnored private var analyticsTask: Task<Void, Never>?
     @ObservationIgnored private var analyticsGeneration = 0
     @ObservationIgnored private var analyticsFingerprintStored: Int?
+    @ObservationIgnored private let metadataStore: MetadataCacheStore
+    @ObservationIgnored private var metadataRecords: [String: MetadataRecord] = [:]
+    @ObservationIgnored private var metadataLoaded = false
+    @ObservationIgnored private var metadataSaveTask: Task<Void, Never>?
     private(set) var marked = Set<URL>()
     private(set) var selecting = false
     private(set) var readingRatings = false
@@ -205,8 +212,15 @@ final class Library {
         let ledgerURL = sessionFile.deletingLastPathComponent().appending(path: "StatsLedger.json")
         self.ledgerFile = ledgerURL
         self.ledger = StatsLedger.load(from: ledgerURL)
+        let exportedURL = sessionFile.deletingLastPathComponent().appending(path: "Exported.json")
+        self.exportedFile = exportedURL
+        if let data = try? Data(contentsOf: exportedURL),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            self.exportedPaths = Set(list)
+        }
         self.indexStore = indexStore
         self.semantic = semantic
+        self.metadataStore = MetadataCacheStore(root: disk.root.appending(path: "Metadata", directoryHint: .isDirectory))
         cache = PreviewCache(disk: disk)
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
@@ -429,6 +443,7 @@ final class Library {
                     return StorageIndex.size(of: photo)
                 }.value
                 storage.resize(photo, bytes: size)
+                invalidateMetadataRecord(for: photo)
                 if let address {
                     values[photo.id.path] = address
                 } else {
@@ -631,6 +646,13 @@ final class Library {
                 let position = inBin ? restoredIndex(resume.discarded, fallback: resume.binIndex, in: discarded) : lastPosition
                 // Keep the original cursor if a drive is temporarily disconnected.
                 select(restoredIndex(navigated, fallback: position, in: items), remember: false)
+                if let target = pendingReveal {
+                    pendingReveal = nil
+                    if let i = items.firstIndex(where: { $0.id == target }) {
+                        mode = .preview
+                        select(i, remember: false)
+                    }
+                }
                 importing = false
                 if !currentOffline && !sources.isEmpty { rememberSelection() }
                 if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
@@ -688,6 +710,42 @@ final class Library {
         catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
     }
 
+    func recordExported(_ photos: [Photo]) {
+        guard !photos.isEmpty else { return }
+        let before = exportedPaths.count
+        for photo in photos { exportedPaths.insert(photo.id.path) }
+        guard exportedPaths.count != before else { return }
+        let list = exportedPaths.sorted()
+        let url = exportedFile
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                      withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(list) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+        scheduleAnalytics()
+    }
+
+    /// Jumps to the given photo in preview, switching to the full library if needed.
+    func revealPhoto(_ id: URL) {
+        guard !busy, !exporting, !importing else { return }
+        if inBin { toggleBin() }
+        if filter.active || searchActive {
+            searchQuery = ""
+            filter = PhotoFilter()
+        }
+        if let index = photos.firstIndex(where: { $0.id == id }) {
+            mode = .preview
+            select(index)
+            return
+        }
+        guard allPhotos.contains(where: { $0.id == id }) else { return }
+        pendingReveal = id
+        workspace.active = nil
+        refresh()
+    }
+
     // MARK: - Analytics background task
 
     /// Schedules a background analytics pass. Multiple updates are coalesced and an
@@ -722,6 +780,7 @@ final class Library {
             captures: captures, ratings: ratings, pending: pending,
             sizes: storage.sizes, annotations: annotations,
             addresses: workspace.addresses ?? [:],
+            exportedPaths: exportedPaths,
             ledger: ledger.summary,
             binBytes: storage.bin.bytes, binCount: storage.bin.count,
             scopeTitle: "全图库",
@@ -761,6 +820,7 @@ final class Library {
         hasher.combine(storage.bin.count)
         hasher.combine(storage.total.bytes)
         hasher.combine(storage.total.count)
+        for path in exportedPaths.sorted() { hasher.combine(path) }
         return hasher.finalize()
     }
 
@@ -818,19 +878,35 @@ final class Library {
     private func warmCache(_ batch: [Photo]) {
         guard !batch.isEmpty else { return }
         let disk = cache.disk
-        let total = batch.count * 2
-        cacheProgress = JobProgress(title: "生成缩略图", total: total)
         warmTask = Task(priority: .utility) {
+            let ids = batch.map(\.id)
+            let missingThumbnails = await disk.missing(ids, kind: .thumbnails)
+            guard !Task.isCancelled else { return }
+            let missingPreviews = await disk.missing(ids, kind: .previews)
+            guard !Task.isCancelled else { return }
+            let targets = batch.filter {
+                missingThumbnails.contains($0.id) || missingPreviews.contains($0.id)
+            }
+            guard !targets.isEmpty else {
+                cacheProgress = nil
+                return
+            }
+            let total = targets.count
+            cacheProgress = JobProgress(title: "生成预览缓存", total: total)
             var done = 0
-            for kind in [DiskCache.Kind.thumbnails, .previews] {
-                for photo in batch {
+            for photo in targets {
+                guard !Task.isCancelled else { return }
+                if missingThumbnails.contains(photo.id) {
+                    await disk.warm(photo.id, kind: .thumbnails)
                     guard !Task.isCancelled else { return }
-                    await disk.warm(photo.id, kind: kind)
+                }
+                if missingPreviews.contains(photo.id) {
+                    await disk.warm(photo.id, kind: .previews)
                     guard !Task.isCancelled else { return }
-                    done += 1
-                    if done % 8 == 0 || done == batch.count {
-                        cacheProgress = JobProgress(title: kind == .thumbnails ? "生成缩略图" : "生成预览", done: done, total: total)
-                    }
+                }
+                done += 1
+                if done % 4 == 0 || done == total {
+                    cacheProgress = JobProgress(title: "生成预览缓存", done: done, total: total)
                 }
             }
             cacheProgress = nil
@@ -849,6 +925,9 @@ final class Library {
         analyticsTask?.cancel()
         analyticsTask = nil
         analyticsProgress = nil
+        metadataSaveTask?.cancel()
+        metadataSaveTask = nil
+        if metadataLoaded { metadataStore.save(metadataRecords) }
         card.finish()
         if saveTask != nil { save() }
         cache.disk.flush()
@@ -865,8 +944,16 @@ final class Library {
     }
 
     private func loadRatings(_ all: [Photo]) {
+        guard !all.isEmpty else {
+            refreshOptions()
+            readingRatings = false
+            metadataProgress = nil
+            scheduleBurstUpdate()
+            scheduleAnalytics()
+            return
+        }
         readingRatings = true
-        metadataProgress = JobProgress(title: "读取拍摄信息", total: all.count)
+        let store = metadataStore
         readTask = Task {
             defer {
                 if !Task.isCancelled {
@@ -877,15 +964,64 @@ final class Library {
                     scheduleAnalytics()
                 }
             }
-            for start in stride(from: 0, to: all.count, by: 96) {
+            if !metadataLoaded {
+                metadataRecords = await Task.detached(priority: .utility) { store.load() }.value
+                metadataLoaded = true
+            }
+            let urls = all.map(\.preview)
+            let fingerprints = await Task.detached(priority: .utility) {
+                var result: [String: FileFingerprint] = [:]
+                result.reserveCapacity(urls.count)
+                for url in urls {
+                    if let fingerprint = FileFingerprint.read(url) {
+                        result[url.path] = fingerprint
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled else { return }
+
+            var misses: [Photo] = []
+            var missFingerprints: [String: FileFingerprint] = [:]
+            for photo in all {
+                let key = photo.preview.path
+                if let fingerprint = fingerprints[key],
+                   let record = metadataRecords[key],
+                   record.fingerprint == fingerprint {
+                    apply(record, to: photo)
+                } else {
+                    misses.append(photo)
+                    if let fingerprint = fingerprints[key] { missFingerprints[key] = fingerprint }
+                }
+            }
+            updateMatches()
+            guard !misses.isEmpty else { return }
+
+            metadataProgress = JobProgress(title: "读取拍摄信息", total: misses.count)
+            var done = 0
+            for start in stride(from: 0, to: misses.count, by: 96) {
                 guard !Task.isCancelled else { return }
-                let urls = all[start..<min(start + 96, all.count)].map(\.preview)
+                let chunk = Array(misses[start..<min(start + 96, misses.count)])
+                let batchURLs = chunk.map(\.preview)
                 do {
-                    let batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(urls) }.value
+                    let batch = try await Task.detached(priority: .utility) {
+                        try RatingStore.readBatch(batchURLs)
+                    }.value
                     guard !Task.isCancelled else { return }
-                    metadataProgress = JobProgress(title: "读取拍摄信息", done: start + urls.count, total: all.count)
+                    done += chunk.count
+                    metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
                     captures.merge(batch.captures) { _, new in new }
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
+                    var wroteRecords = false
+                    for photo in chunk {
+                        let key = photo.preview.path
+                        guard let fingerprint = missFingerprints[key],
+                              let capture = batch.captures[photo.preview],
+                              let rating = batch.ratings[photo.preview] else { continue }
+                        metadataRecords[key] = MetadataRecord(fingerprint: fingerprint, rating: rating, capture: capture)
+                        wroteRecords = true
+                    }
+                    if wroteRecords { saveMetadataCache() }
                     updateMatches()
                 } catch {
                     if !Task.isCancelled { issue = error.localizedDescription }
@@ -893,6 +1029,59 @@ final class Library {
                 }
             }
         }
+    }
+
+    private func apply(_ record: MetadataRecord, to photo: Photo) {
+        captures[photo.id] = record.capture
+        if pending[photo.id] == nil, !written.contains(photo.id) {
+            ratings[photo.id] = record.rating
+        }
+    }
+
+    private func saveMetadataCache() {
+        guard metadataLoaded else { return }
+        let records = metadataRecords
+        let store = metadataStore
+        metadataSaveTask?.cancel()
+        metadataSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            await Task.detached(priority: .utility) { store.save(records) }.value
+        }
+    }
+
+    private func invalidateMetadataRecord(for photo: Photo) {
+        guard metadataLoaded else { return }
+        if metadataRecords.removeValue(forKey: photo.preview.path) != nil {
+            saveMetadataCache()
+        }
+    }
+
+    private func updateMetadataRecordAfterWrite(_ photo: Photo, rating: Int) {
+        guard metadataLoaded else { return }
+        guard let fingerprint = FileFingerprint.read(photo.preview) else {
+            metadataRecords.removeValue(forKey: photo.preview.path)
+            saveMetadataCache()
+            return
+        }
+        if var record = metadataRecords[photo.preview.path] {
+            record.fingerprint = fingerprint
+            record.rating = rating
+            metadataRecords[photo.preview.path] = record
+        } else if let capture = captures[photo.id] {
+            metadataRecords[photo.preview.path] = MetadataRecord(fingerprint: fingerprint,
+                                                                 rating: rating, capture: capture)
+        }
+        saveMetadataCache()
+    }
+
+    private func moveMetadataRecord(from old: Photo, to new: Photo) {
+        guard metadataLoaded else { return }
+        guard let record = metadataRecords.removeValue(forKey: old.preview.path) else { return }
+        var updated = record
+        if let fingerprint = FileFingerprint.read(new.preview) { updated.fingerprint = fingerprint }
+        metadataRecords[new.preview.path] = updated
+        saveMetadataCache()
     }
 
     func select(_ position: Int, remember: Bool = true) {
@@ -943,6 +1132,7 @@ final class Library {
                     storage.resize(item, bytes: size)
                     ratings[url] = value
                     written.insert(url)
+                    updateMetadataRecordAfterWrite(item, rating: value)
                     scheduleAnalytics()
                 } catch {
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
@@ -1009,6 +1199,7 @@ final class Library {
                 savedIndices[moved.id] = removal.slot
                 fileRevision &+= 1
                 storage.move(photo, to: moved, restoring: false)
+                moveMetadataRecord(from: photo, to: moved)
                 discarded.insert(moved, at: 0)
                 allPhotos.removeAll { $0.id == photo.id }
                 allDiscarded.removeAll { $0.id == moved.id }
@@ -1045,8 +1236,9 @@ final class Library {
                 allDiscarded.removeAll { $0.id == photo.id }
                 allPhotos.removeAll { $0.id == original.id }
                 allPhotos.insert(original, at: min(slot, allPhotos.count))
-                scheduleAnalytics()
                 storage.move(photo, to: original, restoring: true)
+                moveMetadataRecord(from: photo, to: original)
+                scheduleAnalytics()
                 moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
                 lastPosition = slot
@@ -1083,6 +1275,7 @@ final class Library {
                 allPhotos.removeAll { $0.id == photo.id }
                 ledger.recordDeletion(bytes: freedBytes, folder: originalFolder)
                 saveLedger()
+                invalidateMetadataRecord(for: photo)
                 scheduleAnalytics()
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)

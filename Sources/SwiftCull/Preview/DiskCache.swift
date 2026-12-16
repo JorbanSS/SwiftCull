@@ -12,7 +12,7 @@ final class DiskCache {
         var title: String { self == .thumbnails ? "缩略图" : "预览缓存" }
     }
 
-    private let root: URL
+    let root: URL
     private let queue = DispatchQueue(label: "SwiftCull.disk-cache", qos: .utility)
     private var generations: [Kind: Int] = [:]
     private var writes: [Kind: Int] = [:]
@@ -55,6 +55,22 @@ final class DiskCache {
             if kind == .previews { Task { @MainActor in self.encoding -= 1 } }
         }
         return result.preview
+    }
+
+    /// Returns URLs that do not yet have a cache file for this kind.
+    func missing(_ urls: [URL], kind: Kind) async -> Set<URL> {
+        let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
+        let small = kind == .thumbnails
+        return await Task.detached(priority: .utility) {
+            var result = Set<URL>()
+            let fm = FileManager.default
+            for url in urls {
+                guard let key = Self.key(for: url, small: small) else { continue }
+                let file = directory.appending(path: key + ".scache", directoryHint: .notDirectory)
+                if !fm.fileExists(atPath: file.path) { result.insert(url) }
+            }
+            return result
+        }.value
     }
 
     func warm(_ url: URL, kind: Kind) async {

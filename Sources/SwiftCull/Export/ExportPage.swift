@@ -321,6 +321,7 @@ struct ExportPage: View {
             if !result.cancelled, result.completed > 0 {
                 library.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
                                      photos: result.completed, destination: folder.path)
+                library.recordExported(result.completedPhotos)
             }
             library.exporting = false
             report = result
@@ -355,6 +356,7 @@ struct ExportPage: View {
             if !result.cancelled, result.completed > 0 {
                 library.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
                                      photos: result.completed, destination: "隔空投送")
+                library.recordExported(result.completedPhotos)
             }
             job = nil
             guard !result.cancelled, result.files > 0 else {

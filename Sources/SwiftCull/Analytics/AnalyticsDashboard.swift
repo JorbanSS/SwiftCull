@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 enum AnalyticsDate {
@@ -20,6 +19,25 @@ enum AnalyticsDate {
     }
 }
 
+private enum AnalyticsPalette {
+    /// 单一强调色：胶片琥珀暖橙 #D97706
+    static let accent = Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255)
+
+    static func cardFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(nsColor: .underPageBackgroundColor) : Color(nsColor: .windowBackgroundColor)
+    }
+
+    static func pageFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .underPageBackgroundColor)
+    }
+
+    static func border(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+    }
+
+    static let track = Color.secondary.opacity(0.14)
+}
+
 private func byteText(_ bytes: Int64) -> String {
     bytes.formatted(.byteCount(style: .file))
 }
@@ -38,21 +56,16 @@ struct AnalyticsDashboard: View {
     @Bindable var library: Library
     @Environment(\.colorScheme) private var colorScheme
 
-    private var pageBackground: Color {
-        colorScheme == .dark
-            ? Color(nsColor: .windowBackgroundColor)
-            : Color(nsColor: .underPageBackgroundColor)
-    }
-
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
                 if let snapshot = library.analyticsSnapshot {
-                    content(snapshot, width: proxy.size.width - 40)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, 28)
-                        .frame(maxWidth: 1360)
+                    let available = min(max(proxy.size.width - 48, 0), 1400)
+                    content(snapshot, available: available)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 18)
+                        .padding(.bottom, 30)
+                        .frame(maxWidth: 1448)
                         .frame(maxWidth: .infinity)
                 } else {
                     Text(library.analyticsProgress != nil ? "正在分析图库数据…" : "暂无图库统计数据")
@@ -61,7 +74,7 @@ struct AnalyticsDashboard: View {
                         .frame(maxWidth: .infinity, minHeight: 320)
                 }
             }
-            .background(pageBackground)
+            .background(AnalyticsPalette.pageFill(colorScheme))
         }
         .sheet(isPresented: $library.showReport) {
             if let snapshot = library.analyticsSnapshot {
@@ -71,17 +84,53 @@ struct AnalyticsDashboard: View {
     }
 
     @ViewBuilder
-    private func content(_ snapshot: AnalyticsSnapshot, width: CGFloat) -> some View {
-        let wide = width >= 820
-        VStack(alignment: .leading, spacing: 16) {
-            HeroSummaryCard(snapshot: snapshot, wide: wide, onOpenBin: { library.showRecycleBin() })
-            TimeRhythmCard(snapshot: snapshot, wide: wide) { day in
-                library.applyQuickFilter(PhotoFilter(day: day))
+    private func content(_ snapshot: AnalyticsSnapshot, available: CGFloat) -> some View {
+        let wide = available >= 1040
+        let twoColumn = available >= 820
+        VStack(spacing: 16) {
+            if twoColumn {
+                HStack(alignment: .top, spacing: 16) {
+                    StorageCullingCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                    ColorDNACard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                StorageCullingCard(snapshot: snapshot)
+                ColorDNACard(snapshot: snapshot)
             }
-            FootprintCard(snapshot: snapshot, wide: wide)
-            FocalExposureCard(snapshot: snapshot, wide: wide)
-            LensCard(snapshot: snapshot, wide: wide) { lens in
-                library.applyQuickFilter(PhotoFilter(lens: lens))
+
+            if wide {
+                HStack(alignment: .top, spacing: 16) {
+                    FocalViewfinderCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                    FootprintCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                    LensCard(snapshot: snapshot) { lens in
+                        library.applyQuickFilter(PhotoFilter(lens: lens))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else if twoColumn {
+                HStack(alignment: .top, spacing: 16) {
+                    FocalViewfinderCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                    FootprintCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                }
+                LensCard(snapshot: snapshot) { lens in
+                    library.applyQuickFilter(PhotoFilter(lens: lens))
+                }
+            } else {
+                FocalViewfinderCard(snapshot: snapshot)
+                FootprintCard(snapshot: snapshot)
+                LensCard(snapshot: snapshot) { lens in
+                    library.applyQuickFilter(PhotoFilter(lens: lens))
+                }
+            }
+
+            AnnualActivityCard(snapshot: snapshot) { day in
+                library.applyQuickFilter(PhotoFilter(day: day))
             }
         }
         .animation(.easeInOut(duration: 0.2), value: snapshot)
@@ -93,268 +142,872 @@ struct AnalyticsDashboard: View {
 private struct DashboardCard<Content: View>: View {
     let title: String
     var subtitle: String?
+    var minHeight: CGFloat = 0
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
 
-    private var fill: Color {
-        colorScheme == .dark
-            ? Color(nsColor: .underPageBackgroundColor)
-            : Color(nsColor: .windowBackgroundColor)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.headline)
-                Spacer(minLength: 0)
-                if let subtitle {
+                    .font(.system(size: 15, weight: .semibold))
+                if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
+            .padding(.bottom, 14)
             content()
+            Spacer(minLength: 0)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            fill,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+        .background(AnalyticsPalette.cardFill(colorScheme),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.4),
-                              lineWidth: 0.5)
+                .strokeBorder(AnalyticsPalette.border(colorScheme), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 8, y: 2)
     }
 }
 
-// MARK: - Hero summary
+// MARK: - Storage & culling
 
-private struct HeroSummaryCard: View {
+private struct StorageCullingCard: View {
     let snapshot: AnalyticsSnapshot
-    let wide: Bool
-    let onOpenBin: () -> Void
-    @ViewState private var displayedBytes: Double = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var freedBytes: Double { Double(snapshot.ledger.totalFreedBytes) }
+    private var freedGB: Double { Double(snapshot.ledger.totalFreedBytes) / 1_000_000_000 }
+
+    private var cardEquivalent: String {
+        let gb = freedGB
+        guard gb >= 1 else { return "清理废片后自动累计" }
+        if gb >= 32 {
+            let sizes = [32, 64, 128, 256, 512, 1024, 2048]
+            let size = sizes.last { Double($0) <= gb } ?? 32
+            return "≈ 省下一张 \(size) GB 存储卡"
+        }
+        return String(format: "≈ 省下 %.1f GB 存储卡空间", gb)
+    }
 
     var body: some View {
-        DashboardCard(title: "空间释放", subtitle: "彻底删除 + 压缩导出") {
-            if wide {
-                HStack(alignment: .center, spacing: 24) {
-                    summary
-                        .frame(minWidth: 300, maxWidth: 380, alignment: .leading)
-                    Divider()
-                        .frame(height: 98)
-                    FunnelBars(funnel: snapshot.funnel)
-                        .frame(maxWidth: .infinity)
+        DashboardCard(title: "存储与筛选", subtitle: "全图库空间释放与快筛漏斗", minHeight: 296) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(String(format: "%.1f", freedGB))
+                            .font(.system(size: 38, weight: .bold))
+                            .monospacedDigit()
+                        Text("GB 已释放")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("全图库 \(snapshot.funnel.totalCount.formatted()) 张 · 总容量 \(gbText(snapshot.funnel.totalBytes)) GB")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    summary
-                    Divider()
-                    FunnelBars(funnel: snapshot.funnel)
+
+                FunnelFlowView(snapshot: snapshot)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    insightRow(icon: "sdcard",
+                               text: "已释放 \(String(format: "%.1f", freedGB)) GB \(cardEquivalent)")
+                    if let burst = snapshot.burstInsight {
+                        let seconds = max(1, Int(burst.duration.rounded()))
+                        insightRow(icon: "bolt.fill",
+                                   text: "连拍克星：\(seconds) 秒内连按 \(burst.maxShotCount) 次快门，最终只留 \(burst.maxRunKept) 张 · 首图命中率 \(percentText(burst.firstShotHitRate))")
+                    }
+                    insightRow(icon: "trash",
+                               text: snapshot.binCount > 0
+                                ? "回收站待清理 \(byteText(snapshot.binBytes)) · \(snapshot.binCount) 张"
+                                : "回收站已清空")
                 }
             }
         }
-        .onAppear { animate(to: freedBytes) }
-        .onChange(of: freedBytes) { _, value in animate(to: value) }
     }
 
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("累计释放")
-                .font(.subheadline)
+    private func insightRow(icon: String, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(String(format: "%.1f", displayedBytes / 1_000_000_000))
-                    .font(.system(size: 42, weight: .bold))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .foregroundStyle(Color.accentColor)
-                Text("GB")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text("废片清理 \(gbText(snapshot.ledger.deletedBytes)) GB · 压缩节省 \(gbText(snapshot.ledger.exportSavedBytes)) GB")
-                .font(.callout)
+                .frame(width: 14)
+            Text(text)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-            HStack(spacing: 8) {
-                Label(snapshot.binCount > 0
-                      ? "回收站待清理 \(byteText(snapshot.binBytes)) · \(snapshot.binCount) 张"
-                      : "回收站已清空",
-                      systemImage: "trash")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if snapshot.binCount > 0 {
-                    Button("查看", action: onOpenBin)
-                        .controlSize(.mini)
-                }
-            }
-            .padding(.top, 2)
+                .monospacedDigit()
+            Spacer(minLength: 0)
         }
-    }
-
-    private func animate(to value: Double) {
-        if reduceMotion {
-            displayedBytes = value
-            return
-        }
-        withAnimation(.easeOut(duration: 0.45)) { displayedBytes = value }
     }
 }
 
-private struct FunnelBars: View {
-    let funnel: AnalyticsSnapshot.Funnel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            row("总导入", count: funnel.totalCount, detail: byteText(funnel.totalBytes), fraction: 1)
-            row("快筛保留", count: funnel.keptCount, detail: "留存 \(percentText(funnel.retention))", fraction: funnel.retention)
-            row("三星以上", count: funnel.premiumCount, detail: "精品 \(percentText(funnel.premiumRate))", fraction: funnel.premiumRate)
-        }
-    }
-
-    private func row(_ title: String, count: Int, detail: String, fraction: Double) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .leading)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.secondary.opacity(0.14))
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(width: max(4, geo.size.width * min(1, max(0, fraction))))
-                }
-            }
-            .frame(height: 6)
-            Text("\(count.formatted()) 张")
-                .font(.callout)
-                .monospacedDigit()
-                .frame(width: 76, alignment: .trailing)
-            Text(detail)
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: 104, alignment: .trailing)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title) \(count) 张，\(detail)")
-    }
-}
-
-// MARK: - Time & rhythm
-
-private struct TimeRhythmCard: View {
+private struct FunnelFlowView: View {
     let snapshot: AnalyticsSnapshot
-    let wide: Bool
-    let onPickDay: (String) -> Void
 
-    private var peakHour: AnalyticsSnapshot.HourStat? {
-        snapshot.hours.max { $0.count < $1.count }.flatMap { $0.count > 0 ? $0 : nil }
+    private struct Stage {
+        let title: String
+        let value: String
+        let detail: String
+        let weight: CGFloat
+        let height: CGFloat
+        let highlighted: Bool
     }
 
-    private var goldenShare: Double {
-        let total = snapshot.hours.reduce(0) { $0 + $1.count }
-        guard total > 0 else { return 0 }
-        let golden = snapshot.hours.filter { (16..<19).contains($0.hour) }.reduce(0) { $0 + $1.count }
-        return Double(golden) / Double(total)
-    }
-
-    private var subtitle: String {
-        if let peakHour {
-            return "最常在 \(String(format: "%02d:00", peakHour.hour)) 拍摄"
-        }
-        return "尚无拍摄时间"
+    private var stages: [Stage] {
+        let exportDetail = snapshot.ledger.exportSavedBytes > 0
+            ? "节省 \(gbText(snapshot.ledger.exportSavedBytes)) GB"
+            : "尚未导出"
+        return [
+            Stage(title: "导入", value: "\(snapshot.funnel.totalCount.formatted()) 张",
+                  detail: "\(gbText(snapshot.funnel.totalBytes)) GB",
+                  weight: 1.0, height: 100, highlighted: false),
+            Stage(title: "快筛保留", value: "\(snapshot.funnel.keptCount.formatted()) 张",
+                  detail: "留存 \(percentText(snapshot.funnel.retention))",
+                  weight: 0.82, height: 84, highlighted: false),
+            Stage(title: "三星以上", value: "\(snapshot.funnel.premiumCount.formatted()) 张",
+                  detail: "精品 \(percentText(snapshot.funnel.premiumRate))",
+                  weight: 0.64, height: 68, highlighted: true),
+            Stage(title: "压缩导出", value: "\(snapshot.ledger.exportCount) 次",
+                  detail: exportDetail, weight: 0.48, height: 54,
+                  highlighted: snapshot.ledger.exportSavedBytes > 0)
+        ]
     }
 
     var body: some View {
-        DashboardCard(title: "拍摄节奏", subtitle: subtitle) {
-            if wide {
-                HStack(alignment: .top, spacing: 28) {
-                    heatmapSection
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    hourSection
-                        .frame(width: 280, alignment: .leading)
+        GeometryReader { geo in
+            let connectorWidth: CGFloat = 16
+            let connections = connectorWidth * CGFloat(max(0, stages.count - 1))
+            let totalWeight = stages.reduce(0) { $0 + $1.weight }
+            let usable = max(120, geo.size.width - connections)
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(Array(stages.enumerated()), id: \.offset) { index, stage in
+                    if index > 0 {
+                        TaperedConnector()
+                            .fill(Color.secondary.opacity(index == 3 && stage.highlighted
+                                                          ? 0.28 : 0.13))
+                            .frame(width: connectorWidth, height: 46)
+                    }
+                    stageBox(stage)
+                        .frame(width: max(68, usable * stage.weight / totalWeight),
+                               height: stage.height)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 20) {
-                    heatmapSection
-                    Divider()
-                    hourSection
+            }
+            .frame(width: geo.size.width, height: 100, alignment: .leading)
+        }
+        .frame(height: 108)
+    }
+
+    private func stageBox(_ stage: Stage) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(stage.title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(stage.value)
+                .font(.system(size: 13, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(stage.detail)
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.62)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(stage.highlighted ? AnalyticsPalette.accent.opacity(0.10) : Color.secondary.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(stage.highlighted ? AnalyticsPalette.accent.opacity(0.35) : Color.secondary.opacity(0.12),
+                              lineWidth: 1)
+        )
+    }
+}
+
+private struct TaperedConnector: Shape {
+    func path(in rect: CGRect) -> Path {
+        let inset = rect.height * 0.16
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + 2))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + inset))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - inset))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - 2))
+        path.closeSubpath()
+        return path
+    }
+}
+
+// MARK: - Color DNA & sun arc
+
+private struct ColorDNACard: View {
+    let snapshot: AnalyticsSnapshot
+
+    var body: some View {
+        DashboardCard(title: "色彩基因与光影时钟",
+                      subtitle: "\(snapshot.colorDNAScope)色调与 24 小时拍摄分布", minHeight: 296) {
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionLabel("色调光谱")
+                    FilmStripView(items: snapshot.colorDNA)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionLabel("光影时钟")
+                    SunArcView(hours: snapshot.hours)
+                        .frame(height: 128)
+                    SunArcCaption(hours: snapshot.hours)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
-    private var heatmapSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("每日快门")
-                .font(.subheadline.weight(.medium))
-            YearHeatmapView(days: snapshot.days, onPick: onPickDay)
-        }
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
     }
+}
 
-    private var hourSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("24 小时分布")
-                .font(.subheadline.weight(.medium))
-            HourColumnChart(hours: snapshot.hours)
-                .frame(height: 112)
-            if let peakHour {
-                Text("16–19 点占 \(percentText(goldenShare)) · 峰值 \(peakHour.count) 张")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("暂无拍摄时间")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+private struct FilmStripView: View {
+    let items: [AnalyticsSnapshot.ColorDNAItem]
+
+    var body: some View {
+        if items.isEmpty {
+            Text("暂无法提取年度色调，需要更多照片")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
+        } else {
+            let colors = Array(items.prefix(5))
+            VStack(alignment: .leading, spacing: 10) {
+                GeometryReader { geo in
+                    let spacing: CGFloat = 3
+                    let total = max(0.0001, colors.reduce(0) { $0 + $1.share })
+                    let usable = max(40, geo.size.width - spacing * CGFloat(max(0, colors.count - 1)))
+                    let widths = colors.map { max(4, usable * CGFloat($0.share / total)) }
+                    HStack(alignment: .center, spacing: spacing) {
+                        ForEach(Array(colors.enumerated()), id: \.element.id) { index, item in
+                            FilmFrame(item: item, holes: max(2, Int(widths[index] / 14)))
+                                .frame(width: widths[index])
+                        }
+                    }
+                    .frame(width: geo.size.width, alignment: .leading)
+                }
+                .frame(height: 78)
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 8, alignment: .leading)],
+                          alignment: .leading, spacing: 8) {
+                    ForEach(colors) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(Color(red: item.red / 255, green: item.green / 255, blue: item.blue / 255))
+                                    .frame(width: 8, height: 8)
+                                Text(item.name)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.72)
+                            }
+                            Text("\(percentText(item.share)) · \(item.hex)")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-private struct HourColumnChart: View {
+private struct FilmFrame: View {
+    let item: AnalyticsSnapshot.ColorDNAItem
+    let holes: Int
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Color(red: item.red / 255, green: item.green / 255, blue: item.blue / 255))
+            VStack {
+                sprockets
+                Spacer(minLength: 0)
+                sprockets
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 3)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+    }
+
+    private var sprockets: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<holes, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.white.opacity(0.78))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 4)
+            }
+        }
+    }
+}
+
+private struct SunArcView: View {
     let hours: [AnalyticsSnapshot.HourStat]
 
     var body: some View {
-        Chart(hours) { item in
-            BarMark(
-                x: .value("小时", item.hour),
-                y: .value("张数", item.count)
-            )
-            .foregroundStyle((16..<19).contains(item.hour)
-                             ? Color.accentColor
-                             : Color.accentColor.opacity(0.35))
-            .cornerRadius(2)
-            .accessibilityLabel("\(item.hour) 点 \(item.count) 张")
+        Canvas { context, size in
+            let width = size.width
+            let baseline = size.height - 16
+            let center = CGPoint(x: width / 2, y: baseline)
+            let radius = min(width / 2 - 12, baseline - 8)
+            guard radius > 10 else { return }
+            func point(_ angle: Double, _ r: CGFloat? = nil) -> CGPoint {
+                let distance = r ?? radius
+                return CGPoint(x: center.x + cos(angle) * distance,
+                               y: center.y - sin(angle) * distance)
+            }
+            let maxCount = max(1, hours.map(\.count).max() ?? 1)
+
+            // Beam wedges per hour.
+            for item in hours where item.count > 0 {
+                let a0 = Double.pi * (1 - Double(item.hour) / 24)
+                let a1 = Double.pi * (1 - Double(item.hour + 1) / 24)
+                var wedge = Path()
+                wedge.move(to: center)
+                let steps = 4
+                for step in 0...steps {
+                    let angle = a0 + (a1 - a0) * Double(step) / Double(steps)
+                    wedge.addLine(to: point(angle))
+                }
+                wedge.closeSubpath()
+                let ratio = Double(item.count) / Double(maxCount)
+                let golden = (16..<19).contains(item.hour)
+                let opacity = (0.10 + 0.38 * ratio) * (golden ? 1.35 : 1.0)
+                context.fill(wedge, with: .color(AnalyticsPalette.accent.opacity(min(0.78, opacity))))
+            }
+
+            // Horizon.
+            var horizon = Path()
+            horizon.move(to: CGPoint(x: center.x - radius - 6, y: baseline))
+            horizon.addLine(to: CGPoint(x: center.x + radius + 6, y: baseline))
+            context.stroke(horizon, with: .color(Color.secondary.opacity(0.35)), lineWidth: 0.8)
+
+            // Sun path arc.
+            var arc = Path()
+            for step in 0...72 {
+                let angle = Double.pi * Double(step) / 72
+                let p = point(angle)
+                if step == 0 { arc.move(to: p) } else { arc.addLine(to: p) }
+            }
+            context.stroke(arc, with: .color(Color.secondary.opacity(0.35)), lineWidth: 1)
+
+            // Highlight the golden-hour arc segment.
+            var goldenArc = Path()
+            let start = Double.pi * (1 - 19.0 / 24)
+            let end = Double.pi * (1 - 16.0 / 24)
+            for step in 0...16 {
+                let angle = start + (end - start) * Double(step) / 16
+                let p = point(angle)
+                if step == 0 { goldenArc.move(to: p) } else { goldenArc.addLine(to: p) }
+            }
+            context.stroke(goldenArc, with: .color(AnalyticsPalette.accent), lineWidth: 2)
+
+            // Sun marker at the peak hour.
+            if let peak = hours.max(by: { $0.count < $1.count }), peak.count > 0 {
+                let angle = Double.pi * (1 - (Double(peak.hour) + 0.5) / 24)
+                let p = point(angle)
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)),
+                             with: .color(AnalyticsPalette.accent))
+            }
+
+            // Hour ticks and labels.
+            for hour in [0, 6, 12, 18, 24] {
+                let angle = Double.pi * (1 - Double(hour) / 24)
+                let outer = point(angle)
+                var tick = Path()
+                tick.move(to: point(angle, radius - 3))
+                tick.addLine(to: point(angle, radius + 2))
+                context.stroke(tick, with: .color(Color.secondary.opacity(0.4)), lineWidth: 0.8)
+                let label = context.resolve(Text(String(format: "%02d", hour))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor)))
+                context.draw(label, at: CGPoint(x: outer.x, y: baseline + 10))
+            }
         }
-        .chartXScale(domain: -0.5...23.5)
-        .chartXAxis {
-            AxisMarks(values: [0, 6, 12, 18]) { value in
-                AxisValueLabel {
-                    if let hour = value.as(Int.self) {
-                        Text(String(format: "%02d", hour))
-                            .font(.caption2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("24 小时光影时钟，黄金时刻为 16 点到 19 点")
+    }
+}
+
+private struct SunArcCaption: View {
+    let hours: [AnalyticsSnapshot.HourStat]
+
+    private var peak: AnalyticsSnapshot.HourStat? {
+        hours.max { $0.count < $1.count }.flatMap { $0.count > 0 ? $0 : nil }
+    }
+
+    private var goldenShare: Double {
+        let total = hours.reduce(0) { $0 + $1.count }
+        guard total > 0 else { return 0 }
+        let golden = hours.filter { (16..<19).contains($0.hour) }.reduce(0) { $0 + $1.count }
+        return Double(golden) / Double(total)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("蓝调")
+                Spacer()
+                Text("正午硬光")
+                Spacer()
+                Text("黄金时刻")
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 6)
+
+            if let peak {
+                Text("16–19 点占 \(percentText(goldenShare)) · 峰值 \(String(format: "%02d:00", peak.hour))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            } else {
+                Text("暂无拍摄时间")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Focal viewfinder
+
+private struct FocalViewfinderCard: View {
+    let snapshot: AnalyticsSnapshot
+
+    private var subtitle: String {
+        if let top = snapshot.topFocal {
+            return "最常用 \(top.label) · 占比 \(percentText(top.share))"
+        }
+        return "常用视角与取景框线"
+    }
+
+    private var topItems: [AnalyticsSnapshot.FocalItem] {
+        snapshot.focal.filter { $0.count > 0 }.sorted {
+            $0.count != $1.count ? $0.count > $1.count : $0.shortLabel < $1.shortLabel
+        }.prefix(3).map { $0 }
+    }
+
+    var body: some View {
+        DashboardCard(title: "焦段分布", subtitle: subtitle, minHeight: 320) {
+            VStack(alignment: .leading, spacing: 12) {
+                FocalViewfinderCanvas(items: snapshot.focal, top: snapshot.topFocal)
+                    .frame(height: 190)
+                if topItems.isEmpty {
+                    Text("还没有可用的焦距信息")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 14) {
+                        ForEach(topItems) { item in
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(item.label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .monospacedDigit()
+                                Text("\(item.count.formatted()) 张 · \(percentText(item.share))")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                }
+            }
+        }
+    }
+}
+
+private struct FocalViewfinderCanvas: View {
+    let items: [AnalyticsSnapshot.FocalItem]
+    let top: AnalyticsSnapshot.FocalItem?
+
+    private func focalValue(_ short: String) -> CGFloat? {
+        switch short {
+        case "16": return 16
+        case "24": return 24
+        case "35": return 35
+        case "50": return 50
+        case "85": return 85
+        case "135": return 135
+        case "200": return 200
+        case "300+": return 300
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let active = items.filter { $0.count > 0 }.compactMap { item -> (AnalyticsSnapshot.FocalItem, CGFloat)? in
+                guard let focal = focalValue(item.shortLabel) else { return nil }
+                return (item, focal)
+            }.sorted { $0.1 < $1.1 }
+            let outer = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 6)
+            let dashed = Path(roundedRect: outer, cornerRadius: 4)
+            context.stroke(dashed, with: .color(Color.secondary.opacity(0.28)),
+                           style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+
+            guard !active.isEmpty else {
+                let text = context.resolve(Text("暂无焦距信息")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor)))
+                context.draw(text, at: CGPoint(x: size.width / 2, y: size.height / 2))
+                return
+            }
+
+            let maxWidth = min(outer.width - 22, (outer.height - 22) * 1.5)
+            let maxHeight = maxWidth * 2 / 3
+            let center = CGPoint(x: outer.midX, y: outer.midY)
+
+            for (item, focal) in active {
+                let scale = min(1, 24 / focal)
+                let width = maxWidth * scale
+                let height = maxHeight * scale
+                let rect = CGRect(x: center.x - width / 2, y: center.y - height / 2,
+                                  width: width, height: height)
+                let path = Path(roundedRect: rect, cornerRadius: 2)
+                let isTop = item.shortLabel == top?.shortLabel
+                context.fill(path, with: .color(isTop ? AnalyticsPalette.accent.opacity(0.08)
+                                                        : Color.secondary.opacity(0.025)))
+                context.stroke(path,
+                               with: .color(isTop ? AnalyticsPalette.accent : Color.secondary.opacity(0.35)),
+                               lineWidth: isTop ? 2 : 1)
+
+                if isTop {
+                    var thirds = Path()
+                    for fraction in [CGFloat(1) / 3, CGFloat(2) / 3] {
+                        let x = rect.minX + rect.width * fraction
+                        let y = rect.minY + rect.height * fraction
+                        thirds.move(to: CGPoint(x: x, y: rect.minY))
+                        thirds.addLine(to: CGPoint(x: x, y: rect.maxY))
+                        thirds.move(to: CGPoint(x: rect.minX, y: y))
+                        thirds.addLine(to: CGPoint(x: rect.maxX, y: y))
+                    }
+                    context.stroke(thirds, with: .color(AnalyticsPalette.accent.opacity(0.32)), lineWidth: 0.7)
+
+                    var cross = Path()
+                    cross.move(to: CGPoint(x: center.x - 4, y: center.y))
+                    cross.addLine(to: CGPoint(x: center.x + 4, y: center.y))
+                    cross.move(to: CGPoint(x: center.x, y: center.y - 4))
+                    cross.addLine(to: CGPoint(x: center.x, y: center.y + 4))
+                    context.stroke(cross, with: .color(AnalyticsPalette.accent), lineWidth: 1)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("焦段取景框线图，最常用 \(top?.label ?? "无")")
+    }
+}
+
+// MARK: - Footprint & map
+
+private struct FootprintCard: View {
+    let snapshot: AnalyticsSnapshot
+
+    var body: some View {
+        DashboardCard(title: "拍摄足迹",
+                      subtitle: snapshot.locatedCount > 0 ? "已识别 \(snapshot.locatedCount) 张照片的地点" : "按国家、省份与城市统计",
+                      minHeight: 320) {
+            VStack(alignment: .leading, spacing: 12) {
+                FootprintMapView(points: snapshot.geoPoints)
+                    .frame(height: 142)
+                GeoStatsView(countries: snapshot.countries,
+                             provinces: snapshot.provinces,
+                             cities: snapshot.cities)
+            }
+        }
+    }
+}
+
+private struct FootprintMapView: View {
+    let points: [AnalyticsSnapshot.GeoPoint]
+
+    var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
+            let mapPath = Path(roundedRect: rect, cornerRadius: 8)
+            context.fill(mapPath, with: .color(Color.secondary.opacity(0.055)))
+            context.stroke(mapPath, with: .color(Color(nsColor: .separatorColor).opacity(0.45)), lineWidth: 0.8)
+
+            context.drawLayer { layer in
+                layer.clip(to: mapPath)
+                // Minimal contour lines.
+                for index in 0..<4 {
+                    var contour = Path()
+                    let baseY = rect.minY + rect.height * (0.18 + 0.21 * CGFloat(index))
+                    let amplitude = rect.height * 0.055
+                    let frequency = 1.4 + 0.45 * Double(index)
+                    var x = rect.minX
+                    var first = true
+                    while x <= rect.maxX {
+                        let t = Double((x - rect.minX) / rect.width)
+                        let y = baseY + sin(t * Double.pi * frequency + Double(index) * 1.3) * amplitude
+                        let point = CGPoint(x: x, y: y)
+                        if first {
+                            contour.move(to: point)
+                            first = false
+                        } else {
+                            contour.addLine(to: point)
+                        }
+                        x += 5
+                    }
+                    layer.stroke(contour,
+                                 with: .color(Color(nsColor: .separatorColor).opacity(0.55)),
+                                 lineWidth: 0.8)
+                }
+            }
+
+            guard !points.isEmpty else {
+                let text = context.resolve(Text("添加照片地址后显示足迹地图")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor)))
+                context.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
+                return
+            }
+
+            let inset = rect.insetBy(dx: 26, dy: 20)
+            let lats = points.map(\.latitude)
+            let lons = points.map(\.longitude)
+            var minLat = lats.min() ?? 0, maxLat = lats.max() ?? 0
+            var minLon = lons.min() ?? 0, maxLon = lons.max() ?? 0
+            if maxLat - minLat < 0.05 { minLat -= 0.5; maxLat += 0.5 }
+            if maxLon - minLon < 0.05 { minLon -= 0.5; maxLon += 0.5 }
+            let latPadding = (maxLat - minLat) * 0.12
+            let lonPadding = (maxLon - minLon) * 0.12
+            minLat -= latPadding; maxLat += latPadding
+            minLon -= lonPadding; maxLon += lonPadding
+
+            for (index, point) in points.prefix(4).enumerated() {
+                let x = inset.minX + CGFloat((point.longitude - minLon) / max(0.0001, maxLon - minLon)) * inset.width
+                let y = inset.maxY - CGFloat((point.latitude - minLat) / max(0.0001, maxLat - minLat)) * inset.height
+                let location = CGPoint(x: x, y: y)
+
+                context.fill(Path(ellipseIn: CGRect(x: x - 7, y: y - 7, width: 14, height: 14)),
+                             with: .color(AnalyticsPalette.accent.opacity(0.18)))
+                context.fill(Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)),
+                             with: .color(AnalyticsPalette.accent))
+                context.stroke(Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)),
+                               with: .color(Color(nsColor: .windowBackgroundColor)), lineWidth: 1)
+
+                let label = context.resolve(Text("\(point.name) · \(point.count)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color(nsColor: .labelColor)))
+                let labelX = min(max(x + 8, rect.minX + 46), rect.maxX - 46)
+                let labelY = y < rect.minY + 22 ? y + 13 : y - 11
+                context.draw(label, at: CGPoint(x: labelX, y: labelY))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("拍摄足迹地图，共 \(points.count) 个地点")
+    }
+}
+
+private struct GeoStatsView: View {
+    let countries: [AnalyticsSnapshot.GeoStat]
+    let provinces: [AnalyticsSnapshot.GeoStat]
+    let cities: [AnalyticsSnapshot.GeoStat]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            column("国家", items: countries)
+            column("省份", items: provinces)
+            column("城市", items: cities)
+        }
+    }
+
+    private func column(_ title: String, items: [AnalyticsSnapshot.GeoStat]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            if items.isEmpty {
+                Text("暂无")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            } else {
+                ForEach(items.prefix(2)) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(item.name)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Text("\(item.count)")
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
             }
         }
-        .chartYAxis(.hidden)
-        .chartLegend(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Lenses
+
+private struct LensCard: View {
+    let snapshot: AnalyticsSnapshot
+    let onPickLens: (String) -> Void
+    @ViewState private var hoveredLens: String?
+
+    private var lenses: [AnalyticsSnapshot.LensStat] {
+        snapshot.lenses.filter { !$0.name.isEmpty }
+    }
+
+    private var idleLens: AnalyticsSnapshot.LensStat? {
+        lenses.filter { ($0.daysIdle ?? 0) >= 180 }.max {
+            ($0.daysIdle ?? 0) < ($1.daysIdle ?? 0)
+        }
+    }
+
+    var body: some View {
+        DashboardCard(title: "镜头与器材",
+                      subtitle: lenses.isEmpty ? "使用频次与出片率" : "\(lenses.count) 支镜头 · 点击跳回快筛筛选",
+                      minHeight: 320) {
+            if lenses.isEmpty {
+                Text("还没有镜头信息")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    let shown = Array(lenses.prefix(4))
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, lens in
+                        lensRow(lens)
+                        if index < shown.count - 1 {
+                            Divider().overlay(Color.secondary.opacity(0.12))
+                        }
+                    }
+                    Divider().overlay(Color.secondary.opacity(0.12)).padding(.top, 4)
+                    if let idle = idleLens, let days = idle.daysIdle {
+                        insight(icon: "shippingbox",
+                                text: "\(idle.name) 已在防潮箱静置 \(days) 天")
+                    }
+                    if let combo = snapshot.topCombo {
+                        insight(icon: "camera",
+                                text: "常用组合：\(combo)")
+                    }
+                    if idleLens == nil && snapshot.topCombo == nil {
+                        Text("点击镜头可跳回快筛筛选")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 9)
+                    }
+                }
+            }
+        }
+    }
+
+    private func lensRow(_ lens: AnalyticsSnapshot.LensStat) -> some View {
+        Button {
+            onPickLens(lens.name)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "camera.aperture")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Text(lens.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text("\(lens.count.formatted()) 张")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Text(stars(lens.avgStars))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AnalyticsPalette.accent)
+                    Text("占比 \(percentText(lens.share)) · 留存 \(percentText(lens.survival)) · 出片 \(percentText(lens.hitRate))")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .padding(.leading, 19)
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hoveredLens == lens.name ? Color.primary.opacity(0.045) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("点击跳回快筛并按这支镜头筛选")
+        .onHover { hovering in
+            hoveredLens = hovering ? lens.name : nil
+        }
+    }
+
+    private func insight(icon: String, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 9)
+    }
+
+    private func stars(_ average: Double) -> String {
+        let filled = max(0, min(5, Int(average.rounded())))
+        return String(repeating: "★", count: filled) + String(repeating: "☆", count: 5 - filled)
+    }
+}
+
+// MARK: - Annual activity
+
+private struct AnnualActivityCard: View {
+    let snapshot: AnalyticsSnapshot
+    let onPickDay: (String) -> Void
+
+    private var subtitle: String {
+        guard !snapshot.days.isEmpty else { return "尚无拍摄日期" }
+        return "全年快门记录 · 连续拍摄 \(snapshot.longestStreak) 天"
+    }
+
+    var body: some View {
+        DashboardCard(title: "年度拍摄活跃度", subtitle: subtitle, minHeight: 284) {
+            YearHeatmapView(days: snapshot.days, onPick: onPickDay)
+        }
     }
 }
 
@@ -384,19 +1037,20 @@ private struct YearHeatmapView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("\(String(latest.year)) 年")
-                        .font(.subheadline.weight(.medium))
-                    Text("\(latest.total) 张")
-                        .font(.caption)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("\(latest.total.formatted()) 张")
+                        .font(.system(size: 12))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 6)
+                    legend
                     if years.count > 1 {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) { showOlderYears.toggle() }
                         } label: {
                             Label(showOlderYears ? "收起往年" : "往年（\(years.count - 1)）",
                                   systemImage: showOlderYears ? "chevron.up" : "chevron.down")
-                                .font(.caption)
+                                .font(.system(size: 11))
                         }
                         .buttonStyle(.borderless)
                         .help(showOlderYears ? "收起往年热力图" : "展开往年热力图")
@@ -405,12 +1059,12 @@ private struct YearHeatmapView: View {
                 SingleYearHeatmap(year: latest.year, days: latest.days, onPick: onPick)
                 if showOlderYears {
                     ForEach(years.dropFirst()) { data in
-                        Divider()
+                        Divider().padding(.vertical, 4)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("\(String(data.year)) 年")
-                                .font(.subheadline.weight(.medium))
-                            Text("\(data.total) 张")
-                                .font(.caption)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("\(data.total.formatted()) 张")
+                                .font(.system(size: 12))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
@@ -421,10 +1075,24 @@ private struct YearHeatmapView: View {
             }
         } else {
             Text("暂无带拍摄日期的照片")
-                .font(.callout)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
         }
+    }
+
+    private var legend: some View {
+        HStack(spacing: 3) {
+            Text("少")
+            ForEach([0.16, 0.36, 0.58, 0.78, 0.95], id: \.self) { opacity in
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(AnalyticsPalette.accent.opacity(opacity))
+                    .frame(width: 8, height: 8)
+            }
+            Text("多")
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.tertiary)
     }
 }
 
@@ -444,8 +1112,9 @@ private struct SingleYearHeatmap: View {
             let date: Date
         }
         var cells: [Cell] = []
-        var weeks = 0
+        var weeks = 1
         var maxCount = 1
+        var monthStarts: [(month: Int, week: Int)] = []
     }
 
     private func makeGrid() -> Grid {
@@ -458,6 +1127,12 @@ private struct SingleYearHeatmap: View {
         grid.weeks = max(1, (leading + totalDays + 6) / 7)
         grid.maxCount = max(1, days.map(\.count).max() ?? 1)
         let today = calendar.startOfDay(for: .now)
+        for month in 1...12 {
+            if let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)) {
+                let offset = calendar.dateComponents([.day], from: jan1, to: first).day ?? 0
+                grid.monthStarts.append((month, (leading + offset) / 7))
+            }
+        }
         for week in 0..<grid.weeks {
             for row in 0..<7 {
                 let index = week * 7 + row - leading
@@ -476,29 +1151,45 @@ private struct SingleYearHeatmap: View {
 
     private func cellColor(count: Int, max maxCount: Int) -> Color {
         if count < 0 { return Color.clear }
-        guard count > 0 else { return Color.secondary.opacity(0.13) }
+        guard count > 0 else { return Color.secondary.opacity(0.09) }
         let ratio = Double(count) / Double(maxCount)
-        return Color.accentColor.opacity(0.25 + 0.75 * ratio)
+        return AnalyticsPalette.accent.opacity(0.16 + 0.79 * ratio)
     }
 
     var body: some View {
         let grid = makeGrid()
         VStack(alignment: .leading, spacing: 8) {
             GeometryReader { geo in
-                let stride = max(5, min(14, geo.size.width / CGFloat(max(1, grid.weeks))))
-                let cell = stride - 2.2
-                let top: CGFloat = 2
+                let left: CGFloat = 24
+                let top: CGFloat = 18
+                let stride = max(5, min(16, (geo.size.width - left) / CGFloat(max(1, grid.weeks))))
+                let cell = stride - 2.4
                 let height = top + CGFloat(7) * stride + 4
                 Canvas { context, size in
+                    let labelColor = Color(nsColor: .tertiaryLabelColor)
+                    let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+                    for (row, day) in weekdays.enumerated() {
+                        let text = context.resolve(Text(day)
+                            .font(.system(size: 9))
+                            .foregroundStyle(labelColor))
+                        context.draw(text, at: CGPoint(x: 9, y: top + (CGFloat(row) + 0.5) * stride))
+                    }
+                    for (month, week) in grid.monthStarts {
+                        let x = min(left + CGFloat(week) * stride + 1, size.width - 16)
+                        let text = context.resolve(Text("\(month)月")
+                            .font(.system(size: 9))
+                            .foregroundStyle(labelColor))
+                        context.draw(text, at: CGPoint(x: x, y: 9), anchor: .leading)
+                    }
                     for item in grid.cells where item.count >= 0 {
-                        let rect = CGRect(x: CGFloat(item.week) * stride,
+                        let rect = CGRect(x: left + CGFloat(item.week) * stride,
                                           y: top + CGFloat(item.row) * stride,
                                           width: cell, height: cell)
                         let path = Path(roundedRect: rect, cornerRadius: 2)
                         let isHovered = hoveredCell?.week == item.week && hoveredCell?.row == item.row
                         context.fill(path, with: .color(cellColor(count: item.count, max: grid.maxCount)))
                         if isHovered {
-                            context.stroke(path, with: .color(.primary.opacity(0.85)), lineWidth: 1.2)
+                            context.stroke(path, with: .color(.primary.opacity(0.8)), lineWidth: 1.2)
                         }
                     }
                 }
@@ -507,9 +1198,10 @@ private struct SingleYearHeatmap: View {
                 .onContinuousHover { phase in
                     switch phase {
                     case .active(let location):
-                        let week = Int(location.x / stride)
+                        let week = Int((location.x - left) / stride)
                         let row = Int((location.y - top) / stride)
-                        if let hit = grid.cells.first(where: { $0.week == week && $0.row == row }),
+                        if week >= 0, row >= 0, row < 7,
+                           let hit = grid.cells.first(where: { $0.week == week && $0.row == row }),
                            let stat = hit.stat {
                             hoveredCell = (week, row)
                             hovered = stat
@@ -523,7 +1215,7 @@ private struct SingleYearHeatmap: View {
                     }
                 }
                 .gesture(SpatialTapGesture().onEnded { value in
-                    let week = Int(value.location.x / stride)
+                    let week = Int((value.location.x - left) / stride)
                     let row = Int((value.location.y - top) / stride)
                     if let hit = grid.cells.first(where: { $0.week == week && $0.row == row }),
                        let stat = hit.stat {
@@ -532,12 +1224,11 @@ private struct SingleYearHeatmap: View {
                 })
                 .accessibilityLabel("\(year) 年每日快门热力图")
             }
-            .frame(height: 110)
+            .frame(height: 142)
 
             HStack(spacing: 6) {
                 if let hovered {
-                    Text(hovered.day)
-                        .monospacedDigit()
+                    Text(hovered.day).monospacedDigit()
                     Text("\(hovered.count) 张 · \(byteText(hovered.bytes))")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -546,330 +1237,13 @@ private struct SingleYearHeatmap: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Text("点击日期筛选")
+                    Text("点击任意一天跳转快筛")
                         .foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: 0)
             }
-            .font(.caption)
+            .font(.system(size: 11))
             .lineLimit(1)
-        }
-    }
-}
-
-// MARK: - Footprint
-
-private struct FootprintCard: View {
-    let snapshot: AnalyticsSnapshot
-    let wide: Bool
-
-    var body: some View {
-        DashboardCard(title: "拍摄足迹",
-                      subtitle: snapshot.locatedCount > 0 ? "已识别 \(snapshot.locatedCount) 张照片的地点" : nil) {
-            if snapshot.locatedCount == 0 {
-                HStack(spacing: 8) {
-                    Image(systemName: "mappin.and.ellipse")
-                        .foregroundStyle(.secondary)
-                    Text("还没有带地址的照片。在预览或快筛中为照片添加地址后，这里会按国家、省份和城市统计。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-            } else if wide {
-                HStack(alignment: .top, spacing: 28) {
-                    GeoColumn(title: "国家", items: snapshot.countries)
-                    Divider()
-                    GeoColumn(title: "省份", items: snapshot.provinces)
-                    Divider()
-                    GeoColumn(title: "城市", items: snapshot.cities)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    GeoColumn(title: "国家", items: snapshot.countries)
-                    Divider()
-                    GeoColumn(title: "省份", items: snapshot.provinces)
-                    Divider()
-                    GeoColumn(title: "城市", items: snapshot.cities)
-                }
-            }
-        }
-    }
-}
-
-private struct GeoColumn: View {
-    let title: String
-    let items: [AnalyticsSnapshot.GeoStat]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-            if items.isEmpty {
-                Text("暂无")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ForEach(items.prefix(4)) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(item.name)
-                                .font(.callout)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 4)
-                            Text("\(item.count) 张 · \(percentText(item.share))")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.secondary.opacity(0.14))
-                                Capsule()
-                                    .fill(Color.accentColor)
-                                    .frame(width: max(3, geo.size.width * min(1, max(0, item.share))))
-                            }
-                        }
-                        .frame(height: 5)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-// MARK: - Focal & exposure
-
-private struct FocalExposureCard: View {
-    let snapshot: AnalyticsSnapshot
-    let wide: Bool
-    @ViewState private var hovered: AnalyticsSnapshot.FocalItem?
-
-    private var maxCount: Int {
-        max(1, snapshot.focal.map(\.count).max() ?? 1)
-    }
-
-    private var focalSubtitle: String {
-        if let hovered {
-            return "\(hovered.label) · \(hovered.count) 张 · \(percentText(hovered.share))"
-        }
-        if let top = snapshot.topFocal {
-            return "最常用 \(top.label) · \(percentText(top.share))"
-        }
-        return "暂无焦距信息"
-    }
-
-    var body: some View {
-        DashboardCard(title: "焦段与曝光", subtitle: focalSubtitle) {
-            if wide {
-                HStack(alignment: .top, spacing: 24) {
-                    focalSection
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider()
-                        .frame(height: 196)
-                    exposureSection
-                        .frame(width: 360, alignment: .leading)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    focalSection
-                    Divider()
-                    exposureSection
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var focalSection: some View {
-        if snapshot.focal.contains(where: { $0.count > 0 }) {
-            VStack(alignment: .leading, spacing: 6) {
-                Chart(snapshot.focal) { item in
-                    BarMark(
-                        x: .value("焦段", item.shortLabel),
-                        y: .value("张数", item.count),
-                        width: .fixed(26)
-                    )
-                    .foregroundStyle(snapshot.topFocal?.shortLabel == item.shortLabel
-                                     ? Color.accentColor
-                                     : Color.accentColor.opacity(0.3))
-                    .cornerRadius(3)
-                    .accessibilityLabel("\(item.label) 焦段 \(item.count) 张")
-                }
-                .chartXAxis {
-                    AxisMarks(values: snapshot.focal.map(\.shortLabel)) { value in
-                        AxisValueLabel {
-                            if let label = value.as(String.self) {
-                                Text(label == "300+" ? "300+" : "\(label)mm")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .chartYAxis(.hidden)
-                .chartLegend(.hidden)
-                .chartYScale(domain: 0...maxCount)
-                .frame(height: 150)
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(.clear)
-                            .contentShape(Rectangle())
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active(let location):
-                                    let origin = proxy.plotFrame.map { geo[$0].origin } ?? .zero
-                                    if let label: String = proxy.value(atX: location.x - origin.x),
-                                       let item = snapshot.focal.first(where: { $0.shortLabel == label }) {
-                                        hovered = item
-                                    }
-                                case .ended:
-                                    hovered = nil
-                                }
-                            }
-                    }
-                }
-                Text("悬停查看各焦段张数")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-        } else {
-            Text("还没有可用的焦距信息")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 140, alignment: .leading)
-        }
-    }
-
-    private var exposureSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("曝光三角")
-                .font(.subheadline.weight(.medium))
-            HStack(alignment: .top, spacing: 18) {
-                ExposureMiniChart(title: "光圈", items: snapshot.aperture)
-                ExposureMiniChart(title: "快门", items: snapshot.shutter)
-                ExposureMiniChart(title: "感光度", items: snapshot.iso)
-            }
-        }
-    }
-}
-
-private struct ExposureMiniChart: View {
-    let title: String
-    let items: [AnalyticsSnapshot.CountItem]
-
-    private var maxShare: Double {
-        max(0.0001, items.map(\.share).max() ?? 1)
-    }
-
-    private var top: AnalyticsSnapshot.CountItem? {
-        items.max { $0.count < $1.count }.flatMap { $0.count > 0 ? $0 : nil }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(alignment: .bottom, spacing: 4) {
-                ForEach(items) { item in
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(top?.id == item.id ? Color.accentColor : Color.accentColor.opacity(0.28))
-                        .frame(height: max(3, 58 * CGFloat(item.share / maxShare)))
-                        .frame(maxWidth: .infinity)
-                        .help("\(item.label)：\(item.count) 张 · \(percentText(item.share))")
-                }
-            }
-            .frame(height: 62, alignment: .bottom)
-            Text(top?.label ?? "暂无")
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-// MARK: - Lenses
-
-private struct LensCard: View {
-    let snapshot: AnalyticsSnapshot
-    let wide: Bool
-    let onPickLens: (String) -> Void
-    @ViewState private var hoveredLens: String?
-
-    private var lenses: [AnalyticsSnapshot.LensStat] {
-        snapshot.lenses.filter { !$0.name.isEmpty }
-    }
-
-    var body: some View {
-        DashboardCard(title: "镜头",
-                      subtitle: lenses.isEmpty ? nil : "\(lenses.count) 支镜头 · 点击跳回快筛筛选") {
-            if lenses.isEmpty {
-                Text("还没有镜头信息")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-            } else if wide {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 24),
-                                    GridItem(.flexible(), spacing: 24, alignment: .top)],
-                          alignment: .leading, spacing: 2) {
-                    ForEach(lenses.prefix(4)) { lens in
-                        lensRow(lens)
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(lenses.prefix(4)) { lens in
-                        lensRow(lens)
-                    }
-                }
-            }
-        }
-    }
-
-    private func lensRow(_ lens: AnalyticsSnapshot.LensStat) -> some View {
-        Button {
-            onPickLens(lens.name)
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(lens.name)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text("\(lens.count) 张 · 占比 \(percentText(lens.share))")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                ProgressView(value: min(1, max(0, lens.survival)))
-                    .progressViewStyle(.linear)
-                Text("留存 \(percentText(lens.survival)) · 出片 \(percentText(lens.hitRate)) · 均星 \(String(format: "%.1f", lens.avgStars))")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                hoveredLens == lens.name ? Color.primary.opacity(0.05) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("点击跳回快筛并按这支镜头筛选")
-        .onHover { hovering in
-            hoveredLens = hovering ? lens.name : nil
         }
     }
 }

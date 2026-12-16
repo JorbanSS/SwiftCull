@@ -31,7 +31,7 @@ struct PhotoFilter: Equatable {
 
     var active: Bool { rating != nil || camera != nil || lens != nil || !dates.isEmpty }
 
-    struct Capture: Sendable {
+    struct Capture: Sendable, Codable {
         let camera: String
         let lens: String
         let day: String
