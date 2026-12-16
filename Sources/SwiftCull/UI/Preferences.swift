@@ -60,6 +60,12 @@ struct Preferences: View {
                     policy("第三方组件", "THIRD_PARTY_NOTICES")
                     policy("MIT 许可", "LICENSE")
                 }
+                HStack {
+                    Text("个人仓库")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("github.com/JorbanSS/SwiftCull", destination: URL(string: "https://github.com/JorbanSS/SwiftCull")!)
+                }
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
