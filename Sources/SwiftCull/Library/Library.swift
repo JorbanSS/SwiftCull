@@ -73,9 +73,11 @@ final class Library {
     private(set) var labels: [URL: PhotoColorLabel] = [:]
     @ObservationIgnored private var pendingLabels: [URL: LabelChange] = [:]
     @ObservationIgnored private var labelWriter: Task<Void, Never>?
+    @ObservationIgnored private var labelVersion: [URL: Int] = [:]
     private(set) var flags: [URL: PhotoFlag] = [:]
     @ObservationIgnored private var pendingFlags: [URL: FlagChange] = [:]
     @ObservationIgnored private var flagWriter: Task<Void, Never>?
+    @ObservationIgnored private var flagVersion: [URL: Int] = [:]
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
     private(set) var departing: URL?
@@ -1055,6 +1057,8 @@ final class Library {
                 let chunk = Array(misses[start..<min(start + 96, misses.count)])
                 let batchURLs = chunk.map(\.preview)
                 let storedAddresses = workspace.addresses ?? [:]
+                let labelVersions = Dictionary(uniqueKeysWithValues: chunk.map { ($0.id, labelVersion[$0.id] ?? 0) })
+                let flagVersions = Dictionary(uniqueKeysWithValues: chunk.map { ($0.id, flagVersion[$0.id] ?? 0) })
                 do {
                     let outcome = try await Task.detached(priority: .utility) { () -> (SidecarMigrator.Batch, [URL: SidecarMetadata]) in
                         let batch = try RatingStore.readBatch(batchURLs)
@@ -1076,10 +1080,20 @@ final class Library {
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
                     captures.merge(batch.captures) { _, new in new }
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
-                    for url in batch.sidecars { labels.removeValue(forKey: url) }
-                    labels.merge(batch.labels) { _, new in new }
-                    for url in batch.sidecars { flags.removeValue(forKey: url) }
-                    flags.merge(batch.flags) { _, new in new }
+                    for url in batch.sidecars {
+                        if (labelVersion[url] ?? 0) == (labelVersions[url] ?? 0) {
+                            if let label = batch.labels[url] { labels[url] = label } else { labels.removeValue(forKey: url) }
+                        }
+                        if (flagVersion[url] ?? 0) == (flagVersions[url] ?? 0) {
+                            if let flag = batch.flags[url], flag != .unflagged { flags[url] = flag } else { flags.removeValue(forKey: url) }
+                        }
+                    }
+                    for (url, value) in batch.labels where !batch.sidecars.contains(url) {
+                        if (labelVersion[url] ?? 0) == (labelVersions[url] ?? 0) { labels[url] = value }
+                    }
+                    for (url, value) in batch.flags where !batch.sidecars.contains(url) {
+                        if (flagVersion[url] ?? 0) == (flagVersions[url] ?? 0) { flags[url] = value }
+                    }
                     for url in batch.sidecars {
                         let incoming = batch.addresses[url]?.address
                         let existing = workspace.addresses?[url.path]
@@ -1118,8 +1132,8 @@ final class Library {
                         let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
                             .flatMap(FileFingerprint.read)
                         metadataRecords[key] = MetadataRecord(fingerprint: fingerprint, rating: rating,
-                                                              capture: capture, label: batch.labels[photo.preview],
-                                                              flag: batch.flags[photo.preview],
+                                                              capture: capture, label: labels[photo.preview],
+                                                              flag: flags[photo.preview],
                                                               sidecarChecked: true,
                                                               sidecarFingerprint: sidecarFingerprint)
                         wroteRecords = true
@@ -1285,6 +1299,7 @@ final class Library {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
               photos.contains(where: { $0.id == photo.id }) else { return }
         if let label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
+        labelVersion[photo.id, default: 0] += 1
         pendingLabels[photo.id] = LabelChange(value: label)
         guard labelWriter == nil else { return }
         labelWriter = Task {
@@ -1321,6 +1336,7 @@ final class Library {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
               photos.contains(where: { $0.id == photo.id }) else { return }
         if flag == .unflagged { flags.removeValue(forKey: photo.id) } else { flags[photo.id] = flag }
+        flagVersion[photo.id, default: 0] += 1
         pendingFlags[photo.id] = FlagChange(value: flag)
         guard flagWriter == nil else { return }
         flagWriter = Task {
