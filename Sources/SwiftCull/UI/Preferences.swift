@@ -236,6 +236,14 @@ struct Preferences: View {
     private var aboutTab: some View {
         Form {
             Section("关于 SwiftCull") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("SwiftCull — 让筛选更快，让摄影更有迹可循。")
+                        .font(.headline)
+                    Text("Less culling. More photography.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
                 LabeledContent("版本") {
                     Text(versionText)
                         .monospacedDigit().foregroundStyle(.secondary)

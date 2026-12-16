@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct Thumbnail: View {
@@ -12,6 +13,7 @@ struct Thumbnail: View {
     var burstCount: Int = 0
     var colorLabel: PhotoColorLabel? = nil
     var flag: PhotoFlag? = nil
+    var similarity: Float? = nil
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
@@ -37,27 +39,37 @@ struct Thumbnail: View {
                     .padding(5)
             }
             .overlay(alignment: .bottomLeading) {
-                HStack(spacing: 4) {
-                    if let flag, flag != .unflagged {
-                        Image(systemName: flag == .picked ? "flag.fill" : "flag.slash.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(flag == .picked ? Color.green : Color.red)
-                            .padding(3)
-                            .background(.black.opacity(0.72), in: .circle)
-                            .accessibilityLabel(flag.title)
-                    }
-                    if rating > 0 {
-                        Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(.black.opacity(0.78), in: .capsule)
-                    }
-                    if let colorLabel {
-                        Circle().fill(colorLabel.swatch).frame(width: 9, height: 9)
-                            .overlay { Circle().stroke(.white.opacity(0.95), lineWidth: 1.2) }
-                            .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
-                            .accessibilityLabel(colorLabel.title)
-                    }
-                }.padding(4)
+                if similarity != nil || rating > 0 || flag != nil || colorLabel != nil {
+                    HStack(spacing: 4) {
+                        if let similarity {
+                            Text(String(format: "%.2f", similarity))
+                                .font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.9), in: .capsule)
+                                .help("余弦相似度 \(similarity)")
+                                .accessibilityLabel("相似度 \(String(format: "%.2f", similarity))")
+                        }
+                        if let flag, flag != .unflagged {
+                            Image(systemName: flag == .picked ? "flag.fill" : "flag.slash.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(flag == .picked ? Color.green : Color.red)
+                                .padding(3)
+                                .background(.black.opacity(0.72), in: .circle)
+                                .accessibilityLabel(flag.title)
+                        }
+                        if rating > 0 {
+                            Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(.black.opacity(0.78), in: .capsule)
+                        }
+                        if let colorLabel {
+                            Circle().fill(colorLabel.swatch).frame(width: 9, height: 9)
+                                .overlay { Circle().stroke(.white.opacity(0.95), lineWidth: 1.2) }
+                                .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
+                                .accessibilityLabel(colorLabel.title)
+                        }
+                    }.padding(4)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if selecting {
@@ -86,6 +98,7 @@ struct Thumbnail: View {
 
     private var accessibilityText: String {
         var parts = ["第 \(index + 1) 张", photo.name, "\(rating) 星"]
+        if let similarity { parts.append("相似度 \(String(format: "%.2f", similarity))") }
         if let flag, flag != .unflagged { parts.append(flag.title) }
         if let colorLabel { parts.append("\(colorLabel.title)标签") }
         if burstCount > 1 { parts.append("连拍 \(burstCount) 张") }

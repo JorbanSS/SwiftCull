@@ -2,9 +2,10 @@ import Foundation
 
 struct Catalog: Sendable {
     var photos: [Photo] = []
-    var discarded: [Photo] = []
-    /// Every imported photo, independent of the active folder, for library-wide analytics.
+    /// Every imported non-discarded photo across all folders, for analytics and cross-folder visual search.
     var allPhotos: [Photo] = []
+    var discarded: [Photo] = []
+    /// Every imported discarded photo across all folders, for analytics and recycle-bin search.
     var allDiscarded: [Photo] = []
     var warnings: [String] = []
     var unavailable: Set<URL> = []
