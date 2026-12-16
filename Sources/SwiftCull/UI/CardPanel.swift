@@ -25,6 +25,27 @@ struct CardPanel: View {
             }
             CardMatchStrip(card: card, cache: cache)
                 .frame(height: 78)
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("拷贝时按规则重命名", isOn: renameEnabled)
+                    .toggleStyle(.switch)
+                if card.naming.enabled {
+                    SettingsRow(label: "命名规则") {
+                        TextField("输入命名规则", text: namingPattern)
+                            .textFieldStyle(.roundedBorder)
+                            .help("可用变量：{YYYY} {MM} {DD} {HH} {mm} {ss} {相机型号} {镜头} {4位序号} {原文件名}")
+                    }
+                    Text("可用变量：{YYYY} {MM} {DD} {相机型号} {镜头} {4位序号}")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let example = card.namingExample {
+                        Text("示例：\(example)")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(example)
+                    }
+                }
+            }
+            .disabled(card.copying)
             if let job = card.progress { JobStatus(job: job) }
             if let result = card.result {
                 Text(result).font(.callout).foregroundStyle(.secondary)
@@ -53,6 +74,14 @@ struct CardPanel: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
             Task { await card.refreshDevices() }
         }
+    }
+
+    private var renameEnabled: Binding<Bool> {
+        Binding(get: { card.naming.enabled }, set: { card.naming.enabled = $0 })
+    }
+
+    private var namingPattern: Binding<String> {
+        Binding(get: { card.naming.pattern }, set: { card.naming.pattern = $0 })
     }
 
     private var sourceMenu: some View {

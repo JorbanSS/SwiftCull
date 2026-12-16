@@ -237,7 +237,7 @@ final class CameraSession: NSObject, @preconcurrency ICDeviceBrowserDelegate, @p
         let date = text(exif["DateTimeOriginal"]).nilIfEmpty ?? text(tiff["DateTime"]).nilIfEmpty ?? ""
         let day = date.count >= 10 ? String(date.prefix(10)).replacingOccurrences(of: ":", with: "-") : ""
         guard !camera.isEmpty || !lens.isEmpty || !day.isEmpty else { return nil }
-        return PhotoFilter.Capture(camera: camera, lens: lens, day: day)
+        return PhotoFilter.Capture(camera: camera, lens: lens, day: day, taken: date)
     }
 }
 

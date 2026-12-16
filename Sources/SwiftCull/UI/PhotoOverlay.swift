@@ -10,7 +10,7 @@ struct PhotoOverlay: View {
                 .font(.title2.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if let info {
+            if let info, !info.overlayParameters.isEmpty {
                 Text(info.overlayParameters)
                     .font(.body.weight(.medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.92))

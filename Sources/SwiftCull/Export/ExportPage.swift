@@ -88,6 +88,12 @@ struct ExportPage: View {
         let photos = selection
         let sample = library.selected.flatMap { !library.selecting || library.marked.contains($0.id) ? $0 : nil } ?? photos.first
         let request = sample.map { Request(id: $0.id, format: format, options: settings) }
+        let namingExample: String? = {
+            guard config.naming.enabled, let sample else { return nil }
+            let date = try? sample.preview.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            let metadata = FileNaming.Metadata(capture: library.captures[sample.id], fallbackDate: date)
+            return config.naming.filename(for: sample.preview, metadata: metadata, sequence: 1)
+        }()
         let batch = Batch(photos: photos, sizes: library.storage.sizes)
         let maximum = max(290, min(520, available - 321))
         let width = min(maximum, max(290, sidebarWidth))
@@ -123,7 +129,7 @@ struct ExportPage: View {
                     HStack(spacing: 10) {
                         Text(sample.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 6)
-                        if settings.watermark.kind != .off && !expanded {
+                        if settings.watermark.kind != .off && settings.watermark.valid && !expanded {
                             Button(compareMark ? "看水印" : "对比") { compareMark.toggle() }.buttonStyle(.borderless)
                         }
                         Button {
@@ -140,7 +146,8 @@ struct ExportPage: View {
                 ExportSettingsView(format: $format, redact: $redact, config: config, editing: $editing,
                                    photosCount: photos.count, rawCount: rawCount, totalBytes: bytes,
                                    estimateText: estimate(request, count: photos.count),
-                                   pair: pair, prepared: rendered == request, sourceSize: sourceSize, error: error)
+                                   namingExample: namingExample, pair: pair, prepared: rendered == request,
+                                   sourceSize: sourceSize, error: error)
             }.frame(width: width).frame(maxHeight: .infinity)
                 .clipped()
         }
@@ -177,7 +184,8 @@ struct ExportPage: View {
             }
             if request.format.converts {
                 let result = try await ImageEncoder.compare(photo, transform: library.transform(for: photo),
-                                                            format: request.format, options: request.options)
+                                                            format: request.format,
+                                                            options: previewOptions(request.options))
                 try Task.checkCancellation()
                 pair = result
                 original = nil
@@ -217,6 +225,12 @@ struct ExportPage: View {
                 }
             }
         }
+    }
+
+    private func previewOptions(_ options: ImageEncoder.Options) -> ImageEncoder.Options {
+        var value = options
+        if value.watermark.kind != .off && !value.watermark.valid { value.watermark = Watermark() }
+        return value
     }
 
     private func size(_ value: Int64) -> String {
@@ -299,7 +313,8 @@ struct ExportPage: View {
         library.exporting = true
         job = Task {
             report = await PhotoExporter.run(photos, format: format, destination: folder,
-                                              transforms: library.workspace.transforms ?? [:], options: settings) { done = $0 }
+                                              transforms: library.workspace.transforms ?? [:], options: settings,
+                                              naming: config.naming, captures: library.captures) { done = $0 }
             library.exporting = false
             job = nil
         }
@@ -327,7 +342,8 @@ struct ExportPage: View {
         library.exporting = true
         job = Task {
             let result = await PhotoExporter.run(photos, format: format, destination: folder,
-                                              transforms: library.workspace.transforms ?? [:], options: settings) { done = $0 }
+                                              transforms: library.workspace.transforms ?? [:], options: settings,
+                                              naming: config.naming, captures: library.captures) { done = $0 }
             job = nil
             guard !result.cancelled, result.files > 0 else {
                 library.exporting = false

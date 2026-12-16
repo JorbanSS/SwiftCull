@@ -3,7 +3,7 @@ import ImageIO
 
 enum ImageEncoder {
     struct Options: Equatable, Sendable {
-        var quality = 85
+        var quality = 92
         var limitKB: Int?
         var watermark = Watermark()
         var redact = false

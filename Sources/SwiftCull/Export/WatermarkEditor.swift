@@ -12,6 +12,16 @@ struct WatermarkEditor: View {
     private static let locations = ["左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中", "右下"]
     private var key: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var widthPosition: Binding<Double> {
+        Binding(get: { Watermark.sliderPosition(for: mark.width) },
+                set: { mark.width = Watermark.width(forSliderPosition: $0) })
+    }
+
+    private var widthLabel: String {
+        let value = min(Watermark.maxWidth, max(Watermark.minWidth, mark.width))
+        return value.formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("水印类型", selection: $mark.kind) {
@@ -91,10 +101,12 @@ struct WatermarkEditor: View {
                             HStack {
                                 Text("宽度")
                                 Spacer(minLength: 4)
-                                Text("\(Int(mark.width))%").monospacedDigit().foregroundStyle(.secondary)
+                                Text(widthLabel).monospacedDigit().foregroundStyle(.secondary)
                             }
-                            Slider(value: $mark.width, in: 1...90, step: 1) { Text("宽度占比") }
+                            Slider(value: widthPosition, in: 0...1) { Text("宽度占比") }
                                 .labelsHidden()
+                                .accessibilityValue(Text(widthLabel))
+                                .help("宽度 \(widthLabel) · 1%–50%，小比例调节更精细")
                         }
                     }
                 }

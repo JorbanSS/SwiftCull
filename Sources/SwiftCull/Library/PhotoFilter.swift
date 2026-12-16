@@ -35,6 +35,7 @@ struct PhotoFilter: Equatable {
         let camera: String
         let lens: String
         let day: String
+        let taken: String
 
         init(row: [String: Any]) {
             func field(_ names: String...) -> String {
@@ -50,18 +51,21 @@ struct PhotoFilter: Equatable {
             lens = field("ExifIFD:LensModel", "XMP-aux:Lens", "Composite:LensID")
             let date = field("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate")
             day = date.count >= 10 ? date.prefix(10).replacingOccurrences(of: ":", with: "-") : ""
+            taken = date
         }
 
-        init(camera: String, lens: String, day: String) {
+        init(camera: String, lens: String, day: String, taken: String = "") {
             self.camera = camera
             self.lens = lens
             self.day = day
+            self.taken = taken
         }
 
         func merging(_ other: Capture) -> Capture {
             Capture(camera: other.camera.isEmpty ? camera : other.camera,
                     lens: other.lens.isEmpty ? lens : other.lens,
-                    day: other.day.isEmpty ? day : other.day)
+                    day: other.day.isEmpty ? day : other.day,
+                    taken: other.taken.isEmpty ? taken : other.taken)
         }
     }
 

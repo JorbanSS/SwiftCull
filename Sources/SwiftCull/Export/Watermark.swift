@@ -15,6 +15,19 @@ struct Watermark: Codable, Equatable, Sendable {
     var position = 8
     var width = 20.0
 
+    static let minWidth = 1.0
+    static let maxWidth = 50.0
+
+    static func sliderPosition(for width: Double) -> Double {
+        let value = min(maxWidth, max(minWidth, width))
+        return log(value / minWidth) / log(maxWidth / minWidth)
+    }
+
+    static func width(forSliderPosition position: Double) -> Double {
+        let value = min(1, max(0, position))
+        return minWidth * pow(maxWidth / minWidth, value)
+    }
+
     var valid: Bool {
         switch kind {
         case .off: true
@@ -33,7 +46,8 @@ struct Watermark: Codable, Equatable, Sendable {
     func frame(in bounds: CGRect, aspect: CGFloat) -> CGRect {
         let margin = min(bounds.width, bounds.height) * 0.03
         let area = bounds.insetBy(dx: margin, dy: margin)
-        let w = min(bounds.width * min(90, max(1, width)) / 100, area.height * aspect)
+        let percent = min(Self.maxWidth, max(Self.minWidth, width))
+        let w = min(bounds.width * percent / 100, area.height * aspect)
         let h = w / aspect
         return CGRect(x: area.minX + (area.width - w) * CGFloat(position % 3) / 2,
                       y: area.maxY - h - (area.height - h) * CGFloat(position / 3) / 2,
@@ -41,8 +55,7 @@ struct Watermark: Codable, Equatable, Sendable {
     }
 
     func applying(to image: CIImage, context: CIContext) throws -> CIImage {
-        guard kind != .off else { return image }
-        guard valid else { throw FileIssue("请输入水印文字或导入 PNG 图片。") }
+        guard kind != .off, valid else { return image }
         let layer: CIImage
         if kind == .png {
             let logo = CIImage(cgImage: try Self.decode(png))

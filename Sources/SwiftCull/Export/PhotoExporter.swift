@@ -64,6 +64,8 @@ enum PhotoExporter {
     static func run(_ photos: [Photo], format: Format, destination: URL,
                     transforms: [String: PhotoTransform] = [:],
                     options: ImageEncoder.Options? = nil,
+                    naming: FileNaming = FileNaming(),
+                    captures: [URL: PhotoFilter.Capture] = [:],
                     progress: @MainActor @Sendable (Int) -> Void = { _ in },
                     cardProgress: (@MainActor @Sendable (Int, Int64) -> Void)? = nil) async -> Report {
         var report = Report()
@@ -77,9 +79,20 @@ enum PhotoExporter {
             if format.requiresRaw && photo.rawSource == nil { report.missingRaw += 1 }
             if !outputs.isEmpty {
                 do {
+                    let originalStem = photo.preview.deletingPathExtension().lastPathComponent
+                    let stem: String
+                    if naming.enabled {
+                        let fallbackDate = try? photo.preview.resourceValues(forKeys: [.contentModificationDateKey])
+                            .contentModificationDate
+                        let metadata = FileNaming.Metadata(capture: captures[photo.id] ?? captures[photo.preview],
+                                                           fallbackDate: fallbackDate)
+                        stem = naming.stem(original: originalStem, metadata: metadata, sequence: i + 1)
+                    } else {
+                        stem = originalStem
+                    }
                     let written: (bytes: Int64, files: [URL]) = try autoreleasepool {
-                        try write(outputs, stem: photo.preview.deletingPathExtension().lastPathComponent,
-                                  to: destination, options: options ?? .init(quality: 97), cardCopy: cardProgress != nil)
+                        try write(outputs, stem: stem, to: destination,
+                                  options: options ?? .init(quality: 92), cardCopy: cardProgress != nil)
                     }
                     report.bytes += written.bytes
                     report.created.append(contentsOf: written.files)

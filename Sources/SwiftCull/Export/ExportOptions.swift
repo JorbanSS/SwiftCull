@@ -3,10 +3,11 @@ import Observation
 
 @Observable @MainActor
 final class ExportOptions {
-    var quality = 85.0
+    var quality = 92.0
     var bySize = false
     var limit = 500
     var watermark = Watermark()
+    var naming = FileNaming()
 }
 
 struct WatermarkPresets {

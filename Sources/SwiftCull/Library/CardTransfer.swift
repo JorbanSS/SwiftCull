@@ -28,6 +28,7 @@ final class CardTransfer {
     var onCopySuccess: ((URL) -> Void)?
     var source: URL?
     private(set) var isCamera = false
+    var naming = FileNaming()
     var filter = PhotoFilter() { didSet { updateMatches() } }
     var progress: JobProgress?
     var result: String?
@@ -288,11 +289,14 @@ final class CardTransfer {
         }
         result = nil
         let photos = matches
+        let naming = naming
+        let captures = captures
         copying = true
         progress = JobProgress(title: "拷卡", total: photos.count)
         work = Task(priority: .utility) {
             let began = ProcessInfo.processInfo.systemUptime
-            let report = await PhotoExporter.run(photos, format: .originals, destination: destination, cardProgress: { completed, bytes in
+            let report = await PhotoExporter.run(photos, format: .originals, destination: destination,
+                                                 naming: naming, captures: captures, cardProgress: { completed, bytes in
                 let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - began)
                 let speed = Int64(Double(bytes) / elapsed).formatted(.byteCount(style: .file))
                 self.progress = JobProgress(title: "拷卡", done: completed, total: photos.count, detail: "\(speed)/秒")
@@ -334,7 +338,7 @@ final class CardTransfer {
             for (index, entry) in entries.enumerated() {
                 if Task.isCancelled { cancelled = true; break }
                 do {
-                    let outcome = try await copyCameraEntry(entry, session: session, to: destination)
+                    let outcome = try await copyCameraEntry(entry, session: session, to: destination, sequence: index + 1)
                     copiedBytes += outcome.bytes
                     createdFiles.append(contentsOf: outcome.files)
                     completed += 1
@@ -371,11 +375,15 @@ final class CardTransfer {
         }
     }
 
-    private func copyCameraEntry(_ entry: CameraSession.Entry, session: CameraSession, to folder: URL) async throws -> (bytes: Int64, files: [URL]) {
+    private func copyCameraEntry(_ entry: CameraSession.Entry, session: CameraSession, to folder: URL,
+                                 sequence: Int) async throws -> (bytes: Int64, files: [URL]) {
         let fm = FileManager.default
         let names = entry.filenames
         guard !names.isEmpty else { throw FileIssue("没有可下载的文件。") }
-        let stem = URL(filePath: names[0]).deletingPathExtension().lastPathComponent
+        let originalStem = URL(filePath: names[0]).deletingPathExtension().lastPathComponent
+        let stem = naming.enabled
+            ? naming.stem(original: originalStem, metadata: .init(capture: entry.capture), sequence: sequence)
+            : originalStem
         var suffix = 1
         var targets: [URL]
         repeat {
@@ -418,6 +426,21 @@ final class CardTransfer {
             throw error
         }
         return (total, committed)
+    }
+
+    var namingExample: String? {
+        guard naming.enabled else { return nil }
+        if isCamera, let entry = cameraMatches.first {
+            let original = URL(filePath: entry.filenames.first ?? entry.name)
+            return naming.filename(for: original, metadata: .init(capture: entry.capture), sequence: 1)
+        }
+        if let photo = matches.first {
+            let fallbackDate = try? photo.preview.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate
+            let metadata = FileNaming.Metadata(capture: captures[photo.id], fallbackDate: fallbackDate)
+            return naming.filename(for: photo.preview, metadata: metadata, sequence: 1)
+        }
+        return nil
     }
 
     func stop() {

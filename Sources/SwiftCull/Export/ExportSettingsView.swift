@@ -9,6 +9,7 @@ struct ExportSettingsView: View {
     let rawCount: Int
     let totalBytes: Int64
     let estimateText: String
+    let namingExample: String?
     let pair: ImageEncoder.Comparison?
     let prepared: Bool
     let sourceSize: Int64
@@ -67,6 +68,27 @@ struct ExportSettingsView: View {
                                 Text("\(Int(config.quality))%")
                                     .monospacedDigit().frame(width: 38, alignment: .trailing)
                             }
+                        }
+                    }
+                }
+
+                SettingsCard(title: "文件命名") {
+                    Toggle("批量重命名输出文件", isOn: $config.naming.enabled)
+                        .toggleStyle(.switch)
+                    if config.naming.enabled {
+                        SettingsRow(label: "命名规则") {
+                            TextField("输入命名规则", text: $config.naming.pattern)
+                                .focused(editing)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        Text("可用变量：{YYYY} {MM} {DD} {HH} {mm} {ss} {相机型号} {镜头} {4位序号} {原文件名}")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let namingExample {
+                            Text("示例：\(namingExample)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(namingExample)
                         }
                     }
                 }

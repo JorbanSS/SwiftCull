@@ -18,7 +18,9 @@ struct PhotoInfo: Codable, Sendable {
     var details: [String: String] = [:]
 
     var overlayParameters: String {
-        [iso, focal, aperture, shutter].joined(separator: " · ")
+        let values = [iso, focal, aperture, shutter]
+        guard values.allSatisfy({ !$0.isEmpty && $0 != "—" }) else { return "" }
+        return values.joined(separator: " · ")
     }
 
     init(source: CGImageSource) {

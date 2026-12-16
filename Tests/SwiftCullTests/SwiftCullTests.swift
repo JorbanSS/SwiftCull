@@ -1414,3 +1414,86 @@ private func settle(_ library: Library) async throws {
     #expect(report.completed == 1 && report.bytes == pair.bytes)
     #expect(try Data(contentsOf: photo.id) == original)
 }
+
+@Test func fileNamingRuleRenderAndSanitize() throws {
+    let metadata = FileNaming.Metadata(capture: PhotoFilter.Capture(camera: "Canon EOS R5", lens: "RF 24-70mm",
+                                                                   day: "2026-12-15", taken: "2026:12:15 09:08:07"))
+    var naming = FileNaming(enabled: true, pattern: "{YYYY}{MM}{DD}_{相机型号}_{镜头}_{4位序号}")
+    let stem = naming.stem(original: "IMG_0001", metadata: metadata, sequence: 7)
+    #expect(stem == "20261215_Canon EOS R5_RF 24-70mm_0007")
+    let file = URL(filePath: "/tmp/IMG_0001.CR3")
+    #expect(naming.filename(for: file, metadata: metadata, sequence: 3) == "20261215_Canon EOS R5_RF 24-70mm_0003.CR3")
+    naming.pattern = "{YYYY}/{MM}:{DD}_{相机型号}_{序号}"
+    let sanitized = naming.stem(original: "IMG_0001", metadata: metadata, sequence: 1)
+    #expect(!sanitized.contains("/") && !sanitized.contains(":") && sanitized.contains("_1"))
+    naming.enabled = false
+    #expect(naming.stem(original: "IMG_0001", metadata: metadata, sequence: 1) == "IMG_0001")
+    let missing = FileNaming.Metadata(capture: PhotoFilter.Capture(camera: "", lens: "", day: ""))
+    naming.enabled = true
+    naming.pattern = FileNaming.defaultPattern
+    let fallback = naming.stem(original: "IMG_0001", metadata: missing, sequence: 2)
+    #expect(fallback == "00000000_未知相机_未知镜头_0002")
+}
+
+@Test @MainActor func exportDefaultQualityAndBatchNaming() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    #expect(ExportOptions().quality == 92)
+    #expect(ImageEncoder.Options().quality == 92)
+
+    let first = try Photo(preview: f.jpeg("first.jpg"), raw: f.copy("DNG.dng", as: "first.dng"))
+    let second = try Photo(preview: f.jpeg("second.jpg"))
+    let metadata: [URL: PhotoFilter.Capture] = [
+        first.id: PhotoFilter.Capture(camera: "Nikon Z8", lens: "NIKKOR Z 24-70mm", day: "2026-12-15",
+                                      taken: "2026:12:15 10:30:00"),
+        second.id: PhotoFilter.Capture(camera: "Sony A7R V", lens: "FE 70-200mm", day: "2026-12-16",
+                                       taken: "2026:12:16 11:45:00")
+    ]
+    let folder = f.root.appending(path: "named", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let naming = FileNaming(enabled: true, pattern: FileNaming.defaultPattern)
+    let report = await PhotoExporter.run([first, second], format: .rawJPEG, destination: folder,
+                                         options: .init(quality: 92), naming: naming, captures: metadata)
+    #expect(report.completed == 2 && report.failures.isEmpty)
+    #expect(report.files == 3)
+    for name in ["20261215_Nikon Z8_NIKKOR Z 24-70mm_0001.dng",
+                 "20261215_Nikon Z8_NIKKOR Z 24-70mm_0001.jpg",
+                 "20261216_Sony A7R V_FE 70-200mm_0002.jpg"] {
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: name).path), "Missing \(name)")
+    }
+    #expect(try Data(contentsOf: folder.appending(path: "20261215_Nikon Z8_NIKKOR Z 24-70mm_0001.dng"))
+        == Data(contentsOf: try #require(first.raw)))
+}
+
+@Test func watermarkLogWidthPlaceholderAndOverlayGuard() async throws {
+    #expect(Watermark.maxWidth == 50)
+    #expect(abs(Watermark.sliderPosition(for: 20) - log(20) / log(50)) < 0.0001)
+    for position in stride(from: 0.0, through: 1.0, by: 0.1) {
+        let width = Watermark.width(forSliderPosition: position)
+        #expect(width >= 1 && width <= 50)
+        #expect(abs(Watermark.sliderPosition(for: width) - position) < 0.0001)
+    }
+    #expect(Watermark.sliderPosition(for: 5) - Watermark.sliderPosition(for: 1)
+            > Watermark.sliderPosition(for: 49) - Watermark.sliderPosition(for: 45))
+
+    let context = CIContext()
+    let base = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 400))
+    let emptyText = Watermark(kind: .text, text: "  ", width: 50)
+    #expect(try emptyText.applying(to: base, context: context) === base)
+    let emptyPNG = Watermark(kind: .png, png: nil)
+    #expect(try emptyPNG.applying(to: base, context: context) === base)
+    #expect(emptyText.frame(in: base.extent, aspect: 1.5).width == 300)
+
+    let f = try Fixture()
+    defer { f.remove() }
+    let photo = try Photo(preview: f.jpeg("placeholder.jpg"))
+    let pair = try await ImageEncoder.compare(photo, transform: .init(), format: .png,
+                                              options: .init(watermark: emptyText))
+    #expect(pair.after.width == 320 && pair.after.height == 180)
+
+    let missing = try f.jpeg("missing-params.jpg")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-FNumber="], files: [missing])
+    let info = try #require(Preview(url: missing, small: false).info)
+    #expect(info.overlayParameters.isEmpty)
+    #expect(!info.aperture.isEmpty)
+}
