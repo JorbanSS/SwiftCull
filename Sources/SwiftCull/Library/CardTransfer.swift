@@ -30,6 +30,9 @@ final class CardTransfer {
     private(set) var isCamera = false
     var naming = FileNaming()
     var filter = PhotoFilter() { didSet { updateMatches() } }
+    /// Automatically skip photos whose files were already copied using this ledger.
+    var onlyNew = true { didSet { guard oldValue != onlyNew else { return }; updateMatches() } }
+    private(set) var skippedCopied = 0
     var progress: JobProgress?
     var result: String?
     var copying = false
@@ -44,11 +47,19 @@ final class CardTransfer {
     @ObservationIgnored private var catalog = Catalog()
     @ObservationIgnored private var ratings: [URL: Int] = [:]
     @ObservationIgnored private var captures: [URL: PhotoFilter.Capture] = [:]
+    @ObservationIgnored private var fileEntries: [URL: [(name: String, size: Int64)]] = [:]
+    @ObservationIgnored private let ledgerFile: URL?
+    @ObservationIgnored private var ledger: CardLedger
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var metadataTask: Task<Void, Never>?
     @ObservationIgnored private var cameraSession: CameraSession?
     @ObservationIgnored private var selectedCameraID: String?
     @ObservationIgnored private var cameraThumbnails: [String: CGImage] = [:]
+
+    init(ledgerFile: URL? = nil) {
+        self.ledgerFile = ledgerFile
+        ledger = ledgerFile.map { CardLedger.read(from: $0) } ?? CardLedger()
+    }
 
     private static nonisolated func volumeFields(_ volume: URL) -> [String: Any] {
         let task = Process()
@@ -149,9 +160,11 @@ final class CardTransfer {
         sourceLabel = name.isEmpty ? "存储卡" : name
         result = nil
         catalog = Catalog()
-        captures = [:]; ratings = [:]
+        captures = [:]; ratings = [:]; fileEntries = [:]
         cameras = []; lenses = []; days = []
         filter = PhotoFilter()
+        onlyNew = true
+        skippedCopied = 0
         progress = JobProgress(title: "读取存储卡")
         work = Task {
             defer { if !Task.isCancelled { progress = nil; work = nil } }
@@ -160,6 +173,19 @@ final class CardTransfer {
                 let index = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 let photos = index.photos
+                let entries = await Task.detached(priority: .utility) {
+                    var map: [URL: [(name: String, size: Int64)]] = [:]
+                    for photo in photos {
+                        map[photo.id] = photo.files.compactMap { file in
+                            let fresh = URL(filePath: file.path, directoryHint: .notDirectory)
+                            guard let size = try? fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+                            return (file.lastPathComponent, Int64(size))
+                        }
+                    }
+                    return map
+                }.value
+                try Task.checkCancellation()
+                fileEntries = entries
                 for start in stride(from: 0, to: photos.count, by: 96) {
                     let end = min(start + 96, photos.count)
                     let files = photos[start..<end].map(\.preview)
@@ -200,11 +226,13 @@ final class CardTransfer {
         sourceLabel = name
         result = nil
         catalog = Catalog()
-        captures = [:]; ratings = [:]
+        captures = [:]; ratings = [:]; fileEntries = [:]
         cameraEntries = []; cameraMatches = []; matches = []
         cameraThumbnails = [:]
         cameras = []; lenses = []; days = []
         filter = PhotoFilter()
+        onlyNew = true
+        skippedCopied = 0
         progress = JobProgress(title: "读取相机")
         let session = ensureCamera()
         session.start()
@@ -258,13 +286,64 @@ final class CardTransfer {
 
     private func updateMatches() {
         if isCamera {
-            cameraMatches = filter.active ? cameraEntries.filter { filter.matches($0.capture, stars: 0) } : cameraEntries
+            let all = filter.active ? cameraEntries.filter { filter.matches($0.capture, stars: 0) } : cameraEntries
+            if onlyNew {
+                let fresh = all.filter { !ledger.contains(all: fingerprints(for: $0)) }
+                skippedCopied = all.count - fresh.count
+                cameraMatches = fresh
+            } else {
+                skippedCopied = 0
+                cameraMatches = all
+            }
             matches = []
             bytes = cameraMatches.reduce(0) { $0 + $1.bytes }
         } else {
-            matches = filter.active ? catalog.photos.filter { filter.matches(captures[$0.id], stars: ratings[$0.id]) } : catalog.photos
+            let all = filter.active ? catalog.photos.filter { filter.matches(captures[$0.id], stars: ratings[$0.id]) } : catalog.photos
+            if onlyNew {
+                let fresh = all.filter { !ledger.contains(all: fingerprints(for: $0, captures: captures)) }
+                skippedCopied = all.count - fresh.count
+                matches = fresh
+            } else {
+                skippedCopied = 0
+                matches = all
+            }
             cameraMatches = []
             bytes = matches.reduce(0) { $0 + (catalog.storage.sizes[$1.id] ?? 0) }
+        }
+    }
+
+    private func fingerprints(for photo: Photo, captures: [URL: PhotoFilter.Capture]) -> [CardLedger.Fingerprint] {
+        let timestamp = CardLedger.timestamp(for: captures[photo.id])
+        let files: [(name: String, size: Int64)]
+        if let ready = fileEntries[photo.id] {
+            files = ready
+        } else {
+            files = photo.files.compactMap { file in
+                let fresh = URL(filePath: file.path, directoryHint: .notDirectory)
+                guard let size = try? fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+                return (file.lastPathComponent, Int64(size))
+            }
+        }
+        return files.map { CardLedger.Fingerprint(timestamp: timestamp, name: $0.name, size: $0.size) }
+    }
+
+    private func fingerprints(for entry: CameraSession.Entry) -> [CardLedger.Fingerprint] {
+        let timestamp = CardLedger.timestamp(for: entry.capture)
+        return zip(entry.files, entry.filenames).map { file, name in
+            CardLedger.Fingerprint(timestamp: timestamp, name: name, size: Int64(file.fileSize))
+        }
+    }
+
+    @discardableResult
+    private func record(_ list: [CardLedger.Fingerprint]) -> String? {
+        guard !list.isEmpty else { return nil }
+        ledger.insert(list)
+        guard let ledgerFile else { return nil }
+        do {
+            try ledger.save(to: ledgerFile)
+            return nil
+        } catch {
+            return "已拷贝，但无法保存防重记录：\(error.localizedDescription)"
         }
     }
 
@@ -317,7 +396,15 @@ final class CardTransfer {
             progress = nil
             copying = false
             work = nil
-            if completedCopy { onCopySuccess?(destination) }
+            if completedCopy {
+                let completedIDs = Set(report.completedPhotos)
+                var added: [CardLedger.Fingerprint] = []
+                for photo in photos where completedIDs.contains(photo.id) {
+                    added += fingerprints(for: photo, captures: captures)
+                }
+                if let warning = record(added) { result = ((result ?? "") + "\n" + warning) }
+                onCopySuccess?(destination)
+            }
         }
     }
 
@@ -334,6 +421,7 @@ final class CardTransfer {
             var copiedBytes: Int64 = 0
             var failures: [String] = []
             var createdFiles: [URL] = []
+            var copiedFingerprints: [CardLedger.Fingerprint] = []
             var cancelled = false
             for (index, entry) in entries.enumerated() {
                 if Task.isCancelled { cancelled = true; break }
@@ -343,6 +431,7 @@ final class CardTransfer {
                     createdFiles.append(contentsOf: outcome.files)
                     completed += 1
                     files += entry.files.count
+                    copiedFingerprints += fingerprints(for: entry)
                 } catch is CancellationError {
                     cancelled = true; break
                 } catch {
@@ -371,7 +460,10 @@ final class CardTransfer {
             progress = nil
             copying = false
             work = nil
-            if completedCopy { onCopySuccess?(destination) }
+            if completedCopy {
+                if let warning = record(copiedFingerprints) { result = ((result ?? "") + "\n" + warning) }
+                onCopySuccess?(destination)
+            }
         }
     }
 

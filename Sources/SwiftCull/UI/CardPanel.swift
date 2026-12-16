@@ -26,6 +26,14 @@ struct CardPanel: View {
             CardMatchStrip(card: card, cache: cache)
                 .frame(height: 78)
             VStack(alignment: .leading, spacing: 8) {
+                Toggle("仅选择未导入的新照片", isOn: $card.onlyNew)
+                    .toggleStyle(.switch)
+                    .disabled(card.copying)
+                    .help("按拍摄时间、原始文件名和大小跳过已拷贝过的文件")
+                if card.onlyNew && card.skippedCopied > 0 {
+                    Text("已自动跳过 \(card.skippedCopied) 张已导入照片")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("拷贝时按规则重命名", isOn: renameEnabled)
                     .toggleStyle(.switch)
                 if card.naming.enabled {
@@ -141,7 +149,8 @@ private struct CardMatchStrip: View {
         }
         .overlay {
             if card.matchCount == 0 {
-                Text(card.progress != nil ? "正在读取照片…" : "没有符合条件的照片")
+                Text(card.progress != nil ? "正在读取照片…"
+                     : (card.onlyNew && card.skippedCopied > 0 ? "没有未导入的新照片" : "没有符合条件的照片"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

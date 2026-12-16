@@ -44,6 +44,26 @@ enum RecycleBin {
         }
     }
 
+    /// Move only the RAW companion to the bin; the JPEG stays in its folder.
+    static func discardRAW(_ photo: Photo) throws -> (remaining: Photo, discarded: Photo)? {
+        guard let raw = photo.raw else { return nil }
+        try FileIssue.checkFile(raw)
+        let bin = raw.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        try validateFolder(bin)
+        let timestamp = Int64(Date.now.timeIntervalSince1970 * 1000)
+        let folder = bin.appending(path: "\(timestamp)-\(UUID())", directoryHint: .isDirectory)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appending(path: raw.lastPathComponent, directoryHint: .notDirectory)
+        do {
+            try fm.moveItem(at: raw, to: target)
+        } catch {
+            _ = rmdir(folder.path)
+            throw error
+        }
+        return (Photo(preview: photo.preview), Photo(preview: target))
+    }
+
     static func restore(_ photo: Photo) throws -> Photo {
         let folder = photo.preview.deletingLastPathComponent()
         guard validEntry(folder) else { throw FileIssue("回收站路径无效。") }
@@ -54,17 +74,23 @@ enum RecycleBin {
         return restored
     }
 
+    private static func sidecarURL(for photo: Photo) -> URL? {
+        SidecarStore.existingURL(for: photo.raw ?? photo.preview)
+    }
+
     static func delete(_ photo: Photo) throws {
         let folder = photo.preview.deletingLastPathComponent()
         guard validEntry(folder) else { throw FileIssue("回收站路径无效。") }
         try validateFolder(folder.deletingLastPathComponent())
         try validateFolder(folder)
-        for file in photo.files {
+        var all = photo.files
+        if let sidecar = sidecarURL(for: photo) { all.append(sidecar) }
+        for file in all {
             guard file.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
                 throw FileIssue("回收站中的文件分组无效。")
             }
         }
-        for file in photo.files where fm.fileExists(atPath: file.path) {
+        for file in all where fm.fileExists(atPath: file.path) {
             try FileIssue.checkFile(file)
             try fm.removeItem(at: file)
         }
@@ -72,14 +98,16 @@ enum RecycleBin {
     }
 
     private static func move(_ photo: Photo, to folder: URL) throws -> Photo {
-        let targets = photo.files.map { folder.appending(path: $0.lastPathComponent, directoryHint: .notDirectory) }
-        for url in photo.files { try FileIssue.checkFile(url) }
+        var sources = photo.files
+        if let sidecar = sidecarURL(for: photo) { sources.append(sidecar) }
+        let targets = sources.map { folder.appending(path: $0.lastPathComponent, directoryHint: .notDirectory) }
+        for url in sources { try FileIssue.checkFile(url) }
         for url in targets where fm.fileExists(atPath: url.path) {
             throw FileIssue("已有同名文件，未覆盖 \(url.lastPathComponent)。请先在访达中改名。")
         }
         var moved: [(URL, URL)] = []
         do {
-            for (source, target) in zip(photo.files, targets) {
+            for (source, target) in zip(sources, targets) {
                 try fm.moveItem(at: source, to: target)
                 moved.append((source, target))
             }
@@ -90,6 +118,7 @@ enum RecycleBin {
             }
             throw error
         }
-        return Photo(preview: targets[0], raw: targets.count == 2 ? targets[1] : nil)
+        return Photo(preview: targets[0], raw: targets.count >= 2 && !Photo.rawTypes.contains(targets[1].pathExtension.lowercased()) ? nil
+            : (photo.raw == nil ? nil : targets[1]))
     }
 }

@@ -10,6 +10,7 @@ struct Thumbnail: View {
     let marked: Bool
     let rating: Int
     var burstCount: Int = 0
+    var colorLabel: PhotoColorLabel? = nil
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
@@ -35,11 +36,19 @@ struct Thumbnail: View {
                     .padding(5)
             }
             .overlay(alignment: .bottomLeading) {
-                if rating > 0 {
-                    Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.black.opacity(0.78), in: .capsule).padding(4)
-                }
+                HStack(spacing: 4) {
+                    if rating > 0 {
+                        Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.78), in: .capsule)
+                    }
+                    if let colorLabel {
+                        Circle().fill(colorLabel.swatch).frame(width: 9, height: 9)
+                            .overlay { Circle().stroke(.white.opacity(0.95), lineWidth: 1.2) }
+                            .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
+                            .accessibilityLabel(colorLabel.title)
+                    }
+                }.padding(4)
             }
             .overlay(alignment: .topTrailing) {
                 if selecting {
@@ -70,7 +79,8 @@ struct Thumbnail: View {
         Button(action: action) { label(image: thumbnail) }
         .buttonStyle(.plain)
         .focusable(false)
-        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星" + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
+        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星"
+            + (colorLabel.map { "，\($0.title)标签" } ?? "") + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }

@@ -67,6 +67,10 @@ struct Preferences: View {
                 Text("同一相机连续拍摄的照片会按拍摄时间和画面特征折叠成一组。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            Section("元数据") {
+                Text("星级、颜色标签和地址始终写入与原片同名的标准 .xmp 侧车文件，不修改 RAW 或 JPEG 原件的任何字节；Lightroom、Capture One 等软件可优先读取并同步修改。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }

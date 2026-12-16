@@ -21,3 +21,16 @@ struct StarRating: View {
         }
     }
 }
+
+
+extension PhotoColorLabel {
+    var swatch: Color {
+        switch self {
+        case .red: .red
+        case .yellow: .yellow
+        case .green: .green
+        case .blue: .blue
+        case .purple: .purple
+        }
+    }
+}
