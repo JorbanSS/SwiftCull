@@ -9,8 +9,8 @@ struct QuickSwipeHints: View {
             Spacer(minLength: 12)
             hint("右滑保留", icon: "arrow.right", tint: .green, iconFirst: false)
         }
-        .padding(.horizontal, 38)
-        .padding(.bottom, 38)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .opacity(max(0, 1 - abs(progress) * 3))
         .allowsHitTesting(false)

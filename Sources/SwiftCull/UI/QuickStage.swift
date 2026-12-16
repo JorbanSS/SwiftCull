@@ -47,7 +47,7 @@ struct QuickStage: View {
                 }
                 Stage(photo: photo, preview: preview, cache: library.cache, active: !finished,
                       transform: library.transform(for: photo), showOverlay: showOverlay,
-                      card: true, displacement: progress,
+                      card: true, swipeHints: !finished && library.quickHintPhoto == photo.id, displacement: progress,
                       swipe: { track($0, width: width) },
                       dragCard: { delta, ended in
                           guard library.canMove else { return }
@@ -57,9 +57,6 @@ struct QuickStage: View {
                       })
                     .opacity(finished ? 0 : 1)
                     .allowsHitTesting(!finished)
-                if library.quickHintPhoto == photo.id && !finished {
-                    QuickSwipeHints(progress: progress)
-                }
             }
             .clipped()
         }

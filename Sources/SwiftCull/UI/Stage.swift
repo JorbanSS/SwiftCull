@@ -59,6 +59,7 @@ struct Stage: View {
     let transform: PhotoTransform
     let showOverlay: Bool
     var card = false
+    var swipeHints = false
     var displacement: CGFloat = 0
     var swipe: ((NSEvent) -> Void)?
     var dragCard: ((CGFloat, Bool) -> Void)?
@@ -91,6 +92,11 @@ struct Stage: View {
                             if card && showOverlay {
                                 PhotoOverlay(name: photo.name, info: preview?.info)
                                     .padding(16).allowsHitTesting(false)
+                            }
+                        }
+                        .overlay {
+                            if card && swipeHints {
+                                QuickSwipeHints(progress: displacement)
                             }
                         }
                         .clipShape(.rect(cornerRadius: card ? 16 : 0))
