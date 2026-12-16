@@ -16,8 +16,12 @@ final class Library {
     private(set) var allDiscarded: [Photo] = []
     private(set) var ledger: StatsLedger
     @ObservationIgnored private let ledgerFile: URL
-    private(set) var analyticsRevision = 0
-    @ObservationIgnored var analyticsCache: AnalyticsCacheEntry?
+    private(set) var analyticsSnapshot: AnalyticsSnapshot?
+    var analyticsProgress: JobProgress?
+    var showReport = false
+    @ObservationIgnored private var analyticsTask: Task<Void, Never>?
+    @ObservationIgnored private var analyticsGeneration = 0
+    @ObservationIgnored private var analyticsFingerprintStored: Int?
     private(set) var marked = Set<URL>()
     private(set) var selecting = false
     private(set) var readingRatings = false
@@ -243,7 +247,7 @@ final class Library {
                 self.unavailable = catalog.unavailable
                 self.photos.append(contentsOf: added)
                 self.allPhotos.append(contentsOf: addedAll)
-                self.analyticsRevision &+= 1
+                self.scheduleAnalytics()
                 self.refreshOptions()
                 self.updateMatches()
                 if !addedAll.isEmpty {
@@ -438,7 +442,7 @@ final class Library {
         }
         if changed {
             workspace.addresses = values.isEmpty ? nil : values
-            analyticsRevision &+= 1
+            scheduleAnalytics()
             save()
             previewRevision += 1
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }
@@ -492,6 +496,7 @@ final class Library {
         }
         if !urls.isEmpty { open(urls, recursive: arguments.contains("--recursive")) }
         else if !folders.isEmpty { refresh() }
+        else { scheduleAnalytics() }
     }
 
     func open(_ url: URL, recursive: Bool) {
@@ -617,7 +622,7 @@ final class Library {
                 discarded = catalog.discarded
                 allPhotos = catalog.allPhotos
                 allDiscarded = catalog.allDiscarded
-                analyticsRevision &+= 1
+                scheduleAnalytics()
                 savedIndices = [:]
                 ratings = [:]
                 written = []
@@ -683,6 +688,103 @@ final class Library {
         catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
     }
 
+    // MARK: - Analytics background task
+
+    /// Schedules a background analytics pass. Multiple updates are coalesced and an
+    /// unchanged library fingerprint skips recomputation.
+    func scheduleAnalytics() {
+        analyticsGeneration &+= 1
+        let generation = analyticsGeneration
+        analyticsTask?.cancel()
+        analyticsTask = nil
+        analyticsProgress = nil
+        analyticsTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self, generation == self.analyticsGeneration else { return }
+            await self.runAnalytics(generation: generation)
+        }
+    }
+
+    private func runAnalytics(generation: Int) async {
+        while importing || metadataProgress != nil {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, generation == analyticsGeneration else { return }
+        }
+        guard !Task.isCancelled, generation == analyticsGeneration else { return }
+        let fingerprint = analyticsFingerprint()
+        if analyticsSnapshot != nil, analyticsFingerprintStored == fingerprint {
+            analyticsProgress = nil
+            return
+        }
+        analyticsProgress = JobProgress(title: "分析图库", total: 5)
+        let built = await AnalyticsBuilder.build(
+            kept: allPhotos, discarded: allDiscarded,
+            captures: captures, ratings: ratings, pending: pending,
+            sizes: storage.sizes, annotations: annotations,
+            addresses: workspace.addresses ?? [:],
+            ledger: ledger.summary,
+            binBytes: storage.bin.bytes, binCount: storage.bin.count,
+            scopeTitle: "全图库",
+            progress: { [weak self] done, total in
+                guard let self, generation == self.analyticsGeneration else { return }
+                self.analyticsProgress = JobProgress(title: "分析图库", done: done, total: total)
+            })
+        guard !Task.isCancelled, generation == analyticsGeneration else { return }
+        analyticsSnapshot = built
+        analyticsFingerprintStored = fingerprint
+        analyticsProgress = nil
+        analyticsTask = nil
+    }
+
+    private func analyticsFingerprint() -> Int {
+        var hasher = Hasher()
+        hasher.combine(allPhotos.count)
+        hasher.combine(allDiscarded.count)
+        let kept = allPhotos.sorted { $0.id.path < $1.id.path }
+        let discarded = allDiscarded.sorted { $0.id.path < $1.id.path }
+        for photo in kept {
+            hasher.combine(photo.id.path)
+            hasher.combine(0)
+            combineAnalyticsFields(photo, into: &hasher)
+        }
+        for photo in discarded {
+            hasher.combine(photo.id.path)
+            hasher.combine(1)
+            combineAnalyticsFields(photo, into: &hasher)
+        }
+        let summary = ledger.summary
+        hasher.combine(summary.deletedBytes)
+        hasher.combine(summary.deletedCount)
+        hasher.combine(summary.exportSavedBytes)
+        hasher.combine(summary.exportCount)
+        hasher.combine(storage.bin.bytes)
+        hasher.combine(storage.bin.count)
+        hasher.combine(storage.total.bytes)
+        hasher.combine(storage.total.count)
+        return hasher.finalize()
+    }
+
+    private func combineAnalyticsFields(_ photo: Photo, into hasher: inout Hasher) {
+        hasher.combine(storage.sizes[photo.id] ?? 0)
+        hasher.combine(ratings[photo.id])
+        if let capture = captures[photo.id] {
+            hasher.combine(capture.camera)
+            hasher.combine(capture.lens)
+            hasher.combine(capture.day)
+            hasher.combine(capture.taken)
+            hasher.combine(capture.focalLength)
+            hasher.combine(capture.aperture)
+            hasher.combine(capture.exposureTime)
+            hasher.combine(capture.iso)
+            hasher.combine(capture.location)
+        }
+        if let address = workspace.addresses?[photo.id.path] {
+            hasher.combine(address.formatted)
+            hasher.combine(address.latitude)
+            hasher.combine(address.longitude)
+        }
+    }
+
     // MARK: - Stats ledger
 
     private func saveLedger() {
@@ -695,13 +797,13 @@ final class Library {
                                         photos: photos, destination: destination)
         guard saved > 0 else { return }
         saveLedger()
-        analyticsRevision &+= 1
+        scheduleAnalytics()
     }
 
     func resetStatsLedger() {
         ledger.reset()
         saveLedger()
-        analyticsRevision &+= 1
+        scheduleAnalytics()
     }
 
     /// Switches to quick culling with a filter, used by heat-map day and lens drill-downs.
@@ -743,6 +845,10 @@ final class Library {
         burstTask?.cancel()
         semanticQueryTask?.cancel()
         indexGeneration &+= 1
+        analyticsGeneration &+= 1
+        analyticsTask?.cancel()
+        analyticsTask = nil
+        analyticsProgress = nil
         card.finish()
         if saveTask != nil { save() }
         cache.disk.flush()
@@ -768,6 +874,7 @@ final class Library {
                     readingRatings = false
                     metadataProgress = nil
                     scheduleBurstUpdate()
+                    scheduleAnalytics()
                 }
             }
             for start in stride(from: 0, to: all.count, by: 96) {
@@ -779,7 +886,6 @@ final class Library {
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: start + urls.count, total: all.count)
                     captures.merge(batch.captures) { _, new in new }
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
-                    analyticsRevision &+= 1
                     updateMatches()
                 } catch {
                     if !Task.isCancelled { issue = error.localizedDescription }
@@ -820,7 +926,6 @@ final class Library {
     func rate(_ stars: Int) {
         guard canRate, let photo = selected, (0...5).contains(stars) else { return }
         pending[photo.id] = stars
-        analyticsRevision &+= 1
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
@@ -838,7 +943,7 @@ final class Library {
                     storage.resize(item, bytes: size)
                     ratings[url] = value
                     written.insert(url)
-                    analyticsRevision &+= 1
+                    scheduleAnalytics()
                 } catch {
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
@@ -908,7 +1013,7 @@ final class Library {
                 allPhotos.removeAll { $0.id == photo.id }
                 allDiscarded.removeAll { $0.id == moved.id }
                 allDiscarded.insert(moved, at: 0)
-                analyticsRevision &+= 1
+                scheduleAnalytics()
                 moveAddress(from: photo.id, to: moved.id)
                 transferRating(from: photo, to: moved)
             } catch {
@@ -940,7 +1045,7 @@ final class Library {
                 allDiscarded.removeAll { $0.id == photo.id }
                 allPhotos.removeAll { $0.id == original.id }
                 allPhotos.insert(original, at: min(slot, allPhotos.count))
-                analyticsRevision &+= 1
+                scheduleAnalytics()
                 storage.move(photo, to: original, restoring: true)
                 moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
@@ -978,7 +1083,7 @@ final class Library {
                 allPhotos.removeAll { $0.id == photo.id }
                 ledger.recordDeletion(bytes: freedBytes, folder: originalFolder)
                 saveLedger()
-                analyticsRevision &+= 1
+                scheduleAnalytics()
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
                 storage.remove(photo, discarded: true)

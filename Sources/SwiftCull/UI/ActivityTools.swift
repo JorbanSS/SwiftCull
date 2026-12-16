@@ -5,8 +5,8 @@ struct ActivityStatus: View {
     @ViewState private var details = false
 
     var body: some View {
-        if let current = library.card.progress ?? library.scanProgress ?? library.cacheProgress
-            ?? library.metadataProgress ?? library.searchProgress {
+        if let current = library.analyticsProgress ?? library.card.progress ?? library.scanProgress
+            ?? library.cacheProgress ?? library.metadataProgress ?? library.searchProgress {
             Button { details.toggle() } label: {
                 HStack(spacing: 5) {
                     ProgressView(value: current.fraction).progressViewStyle(.circular).controlSize(.small)
@@ -19,6 +19,7 @@ struct ActivityStatus: View {
             .accessibilityLabel("后台任务")
             .popover(isPresented: $details) {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let job = library.analyticsProgress { JobStatus(job: job) }
                     if let job = library.scanProgress { JobStatus(job: job) }
                     if let job = library.metadataProgress { JobStatus(job: job) }
                     if let job = library.cacheProgress { JobStatus(job: job) }

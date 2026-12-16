@@ -1,20 +1,5 @@
 import Foundation
 
-struct AnalyticsSignature: Equatable, Sendable {
-    let revision: Int
-    let photos: Int
-    let discarded: Int
-    let addresses: Int
-    let ledger: Int
-    let ledgerBytes: Int64
-    let binBytes: Int64
-}
-
-struct AnalyticsCacheEntry: Sendable {
-    let signature: AnalyticsSignature
-    let snapshot: AnalyticsSnapshot
-}
-
 struct GeoPlace: Sendable, Equatable {
     let country: String
     let province: String?
@@ -225,7 +210,9 @@ enum AnalyticsBuilder {
                       annotations: [URL: SearchAnnotation],
                       addresses: [String: PhotoAddress] = [:],
                       ledger: StatsLedger.Summary, binBytes: Int64, binCount: Int,
-                      scopeTitle: String) async -> AnalyticsSnapshot {
+                      scopeTitle: String,
+                      progress: (@MainActor @Sendable (Int, Int) -> Void)? = nil) async -> AnalyticsSnapshot {
+        await progress?(0, 5)
         let keptIDs = Set(kept.map(\.id))
         let all = kept + discarded
         let totalCount = all.count
@@ -248,6 +235,7 @@ enum AnalyticsBuilder {
         let funnel = AnalyticsSnapshot.Funnel(totalCount: totalCount, totalBytes: totalBytes,
                                               keptCount: kept.count, keptBytes: keptBytes,
                                               premiumCount: premiumCount, premiumBytes: premiumBytes)
+        await progress?(1, 5)
 
         // AI annotation richness acts as a gentle tie-breaker for representative picks.
         var aiScore: [URL: Double] = [:]
@@ -332,6 +320,7 @@ enum AnalyticsBuilder {
             }
         }
 
+        await progress?(2, 5)
         let focalTotal = max(1, focalCounts.reduce(0, +))
         let focal: [AnalyticsSnapshot.FocalItem] = zip(focalBuckets, focalCounts).map { bucket, count in
             AnalyticsSnapshot.FocalItem(label: bucket.label, shortLabel: bucket.shortLabel,
@@ -370,6 +359,7 @@ enum AnalyticsBuilder {
         let countries = geoItems(countryCounts)
         let provinces = geoItems(provinceCounts)
         let cities = geoItems(cityCounts)
+        await progress?(3, 5)
 
         let days: [AnalyticsSnapshot.DayStat] = dayCounts.keys.sorted().map { day in
             let top = dayTop[day]
@@ -409,7 +399,8 @@ enum AnalyticsBuilder {
             return lhs.id.path < rhs.id.path
         }.prefix(3)
 
-        return AnalyticsSnapshot(
+        await progress?(4, 5)
+        let snapshot = AnalyticsSnapshot(
             funnel: funnel,
             days: days,
             hours: hours,
@@ -435,5 +426,7 @@ enum AnalyticsBuilder {
             binCount: binCount,
             scopeTitle: scopeTitle
         )
+        await progress?(5, 5)
+        return snapshot
     }
 }

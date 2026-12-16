@@ -35,64 +35,8 @@ private func percentText(_ value: Double) -> String {
 }
 
 struct AnalyticsDashboard: View {
-    let library: Library
-    @ViewState private var snapshot: AnalyticsSnapshot?
-    @ViewState private var showReport = false
-    @ViewState private var computing = false
-    @ViewState private var buildProgress = 0.0
+    @Bindable var library: Library
     @Environment(\.colorScheme) private var colorScheme
-
-    private struct BuildKey: Equatable {
-        let loading: Bool
-        let signature: AnalyticsSignature?
-    }
-
-    private struct ProgressInfo {
-        let value: Double?
-        let label: String
-        let detail: String
-    }
-
-    private var loadingLibrary: Bool {
-        library.importing || library.metadataProgress != nil
-    }
-
-    private var signature: AnalyticsSignature {
-        AnalyticsSignature(revision: library.analyticsRevision,
-                           photos: library.allPhotos.count,
-                           discarded: library.allDiscarded.count,
-                           addresses: library.workspace.addresses?.count ?? 0,
-                           ledger: library.ledger.entries.count,
-                           ledgerBytes: library.ledger.totalFreedBytes,
-                           binBytes: library.storage.bin.bytes)
-    }
-
-    private var key: BuildKey {
-        BuildKey(loading: loadingLibrary, signature: loadingLibrary ? nil : signature)
-    }
-
-    private var progressInfo: ProgressInfo? {
-        if library.importing {
-            if let job = library.scanProgress, let fraction = job.fraction {
-                return ProgressInfo(value: fraction, label: job.title,
-                                    detail: "\(job.done) / \(job.total)")
-            }
-            if let detail = library.scanProgress?.detail, !detail.isEmpty {
-                return ProgressInfo(value: nil, label: "正在扫描文件夹", detail: detail)
-            }
-            return ProgressInfo(value: nil, label: "正在扫描文件夹", detail: "")
-        }
-        if let job = library.metadataProgress {
-            let value = job.fraction.map { 0.15 + 0.75 * $0 }
-            return ProgressInfo(value: value, label: "正在读取拍摄信息",
-                                detail: "\(job.done) / \(job.total)")
-        }
-        if computing {
-            return ProgressInfo(value: 0.9 + 0.1 * buildProgress,
-                                label: "正在统计看板数据", detail: "")
-        }
-        return nil
-    }
 
     private var pageBackground: Color {
         colorScheme == .dark
@@ -103,126 +47,26 @@ struct AnalyticsDashboard: View {
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    if let progress = progressInfo {
-                        progressBar(progress)
-                    }
-                    if let snapshot {
-                        content(snapshot, width: proxy.size.width - 40)
-                    } else {
-                        loading
-                    }
+                if let snapshot = library.analyticsSnapshot {
+                    content(snapshot, width: proxy.size.width - 40)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
+                        .frame(maxWidth: 1360)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Text(library.analyticsProgress != nil ? "正在分析图库数据…" : "暂无图库统计数据")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 320)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1360)
-                .frame(maxWidth: .infinity)
             }
             .background(pageBackground)
         }
-        .task(id: key) { await rebuild(key) }
-        .sheet(isPresented: $showReport) {
-            if let snapshot {
+        .sheet(isPresented: $library.showReport) {
+            if let snapshot = library.analyticsSnapshot {
                 ReportSheet(library: library, snapshot: snapshot)
             }
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("摄影看板")
-                    .font(.title2.weight(.semibold))
-                Text("全图库 · \(library.allPhotos.count) 张照片 · \(library.allDiscarded.count) 张在回收站")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Button {
-                showReport = true
-            } label: {
-                Label("生成复盘长图", systemImage: "doc.richtext")
-            }
-            .disabled(snapshot == nil)
-            .help("自动挑选代表作，生成可分享的摄影复盘长图")
-        }
-    }
-
-    private var loading: some View {
-        Text("正在准备看板数据，完成后会自动显示统计。")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 220, alignment: .center)
-    }
-
-    private func progressBar(_ info: ProgressInfo) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(info.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                if !info.detail.isEmpty {
-                    Text(info.detail)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                if let value = info.value {
-                    Text(percentText(value))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 34, alignment: .trailing)
-                }
-            }
-            if let value = info.value {
-                ProgressView(value: min(1, max(0, value)))
-                    .progressViewStyle(.linear)
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-            }
-        }
-        .padding(.horizontal, 2)
-        .animation(.easeInOut(duration: 0.15), value: info.value)
-    }
-
-    private func rebuild(_ key: BuildKey) async {
-        if key.loading {
-            if snapshot == nil, let cached = library.analyticsCache {
-                snapshot = cached.snapshot
-            }
-            return
-        }
-        let currentSignature = signature
-        if let cached = library.analyticsCache, cached.signature == currentSignature {
-            if snapshot != cached.snapshot { snapshot = cached.snapshot }
-            computing = false
-            return
-        }
-        computing = true
-        buildProgress = 0.3
-        let built = await AnalyticsBuilder.build(
-            kept: library.allPhotos, discarded: library.allDiscarded,
-            captures: library.captures, ratings: library.ratings, pending: library.pending,
-            sizes: library.storage.sizes, annotations: library.annotations,
-            addresses: library.workspace.addresses ?? [:],
-            ledger: library.ledger.summary,
-            binBytes: library.storage.bin.bytes, binCount: library.storage.bin.count,
-            scopeTitle: "全图库")
-        guard !Task.isCancelled else {
-            computing = false
-            return
-        }
-        buildProgress = 1
-        computing = false
-        library.analyticsCache = AnalyticsCacheEntry(signature: currentSignature, snapshot: built)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            snapshot = built
         }
     }
 

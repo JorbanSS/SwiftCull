@@ -178,6 +178,12 @@ import Testing
     library.open(photos, recursive: false)
     try await settleAnalytics(library)
     while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    let analyticsDeadline = ContinuousClock.now + .seconds(3)
+    while library.analyticsSnapshot == nil {
+        try #require(ContinuousClock.now < analyticsDeadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(library.analyticsSnapshot?.funnel.totalCount == 2)
     #expect(library.allPhotos.count == 2)
     library.discard(animate: false)
     try await settleAnalytics(library)

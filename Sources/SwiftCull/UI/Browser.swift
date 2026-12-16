@@ -250,6 +250,14 @@ struct Browser: View {
                     .help("显示或隐藏文件夹侧栏")
             }
         }
+        if library.mode == .dashboard {
+            ToolbarItemGroup(placement: .primaryAction) {
+                ActivityStatus(library: library)
+                Button("生成复盘长图", systemImage: "doc.richtext") { library.showReport = true }
+                    .disabled(library.analyticsSnapshot == nil)
+                    .help("自动挑选代表作，生成可分享的摄影复盘长图")
+            }
+        }
         if library.inBin && library.mode != .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
