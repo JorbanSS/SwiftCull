@@ -234,7 +234,8 @@ final class Library {
 
     init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache(),
          indexStore: SearchIndexStore = SearchIndexStore(),
-         semantic: SemanticSearchManager = SemanticSearchManager()) {
+         semantic: SemanticSearchManager = SemanticSearchManager(),
+         cardHistoryURL: URL = CardHistoryStore.file) {
         self.sessionFile = sessionFile
         let ledgerURL = sessionFile.deletingLastPathComponent().appending(path: "StatsLedger.json")
         self.ledgerFile = ledgerURL
@@ -250,7 +251,7 @@ final class Library {
         self.metadataStore = MetadataCacheStore(root: disk.root.appending(path: "Metadata", directoryHint: .isDirectory))
         cache = PreviewCache(disk: disk)
         card = CardTransfer(ledgerFile: sessionFile.deletingLastPathComponent()
-            .appending(path: "CardLedger.json", directoryHint: .notDirectory))
+            .appending(path: "CardLedger.json", directoryHint: .notDirectory), historyURL: cardHistoryURL)
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
         }

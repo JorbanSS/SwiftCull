@@ -4,6 +4,7 @@ struct CardPanel: View {
     @Bindable var card: CardTransfer
     let cache: PreviewCache
     @Environment(\.dismiss) private var dismiss
+    @ViewState private var showHistory = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -52,8 +53,19 @@ struct CardPanel: View {
                             .help(example)
                     }
                 }
+                Divider()
+                Toggle("增量导入：跳过目标中已存在的相同文件", isOn: $card.incremental)
+                Toggle("校验源文件与目标文件 SHA-256", isOn: $card.verifyHash)
+                if card.canEject {
+                    Toggle("导入完成后安全推出存储卡", isOn: $card.ejectAfterCopy)
+                }
+                if let notice = card.duplicateNotice {
+                    Label(notice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .disabled(card.copying)
+            .disabled(card.copying || card.progress != nil)
             if let job = card.progress { JobStatus(job: job) }
             if let result = card.result {
                 Text(result).font(.callout).foregroundStyle(.secondary)
@@ -64,15 +76,23 @@ struct CardPanel: View {
                     Button("取消", action: card.stop)
                     Button("在后台继续") { dismiss() }.keyboardShortcut(.cancelAction)
                 } else {
+                    Button("拷卡记录", systemImage: "clock.arrow.circlepath") { showHistory = true }
+                    if card.canRetry {
+                        Button("重试失败项（\(card.retryCount)）", systemImage: "arrow.clockwise", action: card.retryFailed)
+                    }
+                    Spacer()
                     Button(card.result == nil ? "取消" : "完成") {
                         if card.result == nil { card.stop() }
                         dismiss()
                     }.keyboardShortcut(.cancelAction)
                 }
-                Button("选择位置并拷贝…", action: card.chooseDestination)
-                    .buttonStyle(.borderedProminent).disabled(card.matchCount == 0 || card.progress != nil)
+                if !card.copying {
+                    Button("选择位置并拷贝…", action: card.chooseDestination)
+                        .buttonStyle(.borderedProminent).disabled(card.matchCount == 0 || card.progress != nil)
+                }
             }
         }.padding(18).frame(width: 640)
+        .sheet(isPresented: $showHistory) { CardHistoryView(records: card.history) }
         .background(Color(nsColor: .windowBackgroundColor))
         .task { await card.refreshDevices() }
         .onChange(of: card.copying) { _, copying in if copying { dismiss() } }
