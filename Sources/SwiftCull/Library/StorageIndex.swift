@@ -103,6 +103,28 @@ struct StorageIndex: Sendable {
         }
     }
 
+    /// Remove only the RAW companion of a paired photo, keeping the JPEG in place.
+    mutating func detachRAW(from original: Photo, remaining: Photo, discarded: Photo) {
+        let previous = sizes[original.id] ?? 0
+        let rawSize = StorageIndex.size(of: discarded)
+        let remainingSize = StorageIndex.size(of: remaining)
+        sizes[remaining.id] = remainingSize
+        sizes[discarded.id] = rawSize
+        update(remaining, count: 0, bytes: remainingSize - previous)
+        bin.change(1, rawSize)
+    }
+
+    /// Re-attach a RAW restored from the bin to its surviving JPEG companion.
+    mutating func mergeRestoredRAW(_ merged: Photo, previous: Photo, discarded: Photo) {
+        let previousSize = sizes[previous.id] ?? 0
+        let rawSize = sizes[discarded.id] ?? merged.raw.map { StorageIndex.size(of: Photo(preview: $0)) } ?? 0
+        let mergedSize = StorageIndex.size(of: merged)
+        sizes[merged.id] = mergedSize
+        sizes.removeValue(forKey: discarded.id)
+        update(merged, count: 0, bytes: mergedSize - previousSize)
+        bin.change(-1, -rawSize)
+    }
+
     private mutating func update(_ photo: Photo, count: Int, bytes: Int64) {
         total.change(count, bytes)
         for root in owners[Self.parent(photo, false)] ?? [] {

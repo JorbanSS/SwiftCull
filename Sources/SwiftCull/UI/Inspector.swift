@@ -6,12 +6,18 @@ struct Inspector: View {
     let preview: Preview?
     @AppStorage("expandExif") private var expanded = false
 
+    private var hasSidecar: Bool {
+        SidecarStore.exists(for: photo.raw ?? photo.preview)
+    }
+
     private var address: PhotoAddress? {
-        library.address(for: photo) ?? preview?.info?.embeddedAddress
+        if let address = library.address(for: photo) { return address }
+        return hasSidecar ? nil : preview?.info?.embeddedAddress
     }
 
     private var locationCard: some View {
-        LocationCard(latitude: preview?.info?.latitude, longitude: preview?.info?.longitude,
+        LocationCard(latitude: hasSidecar ? nil : preview?.info?.latitude,
+                     longitude: hasSidecar ? nil : preview?.info?.longitude,
                      address: address, editable: !library.inBin, image: preview?.image,
                      onAdd: { library.requestAddress(for: [photo]) },
                      onRemove: { library.removeAddress(for: photo) })

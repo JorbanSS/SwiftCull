@@ -7,6 +7,11 @@ struct AddressRequest: Identifiable, Sendable {
     let photos: [Photo]
 }
 
+private struct LabelChange: Sendable {
+    let id = UUID()
+    let value: PhotoColorLabel?
+}
+
 @Observable @MainActor
 final class Library {
     private(set) var workspace = Workspace()
@@ -33,7 +38,7 @@ final class Library {
     private(set) var selecting = false
     private(set) var readingRatings = false
     @ObservationIgnored private var anchor: Int?
-    let card = CardTransfer()
+    let card: CardTransfer
     var showCard = false
     var scanProgress: JobProgress?
     var cacheProgress: JobProgress?
@@ -60,6 +65,9 @@ final class Library {
     private(set) var previewRevision = 0
     private(set) var pending: [URL: Int] = [:]
     private(set) var ratings: [URL: Int] = [:]
+    private(set) var labels: [URL: PhotoColorLabel] = [:]
+    @ObservationIgnored private var pendingLabels: [URL: LabelChange] = [:]
+    @ObservationIgnored private var labelWriter: Task<Void, Never>?
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
     private(set) var departing: URL?
@@ -222,6 +230,8 @@ final class Library {
         self.semantic = semantic
         self.metadataStore = MetadataCacheStore(root: disk.root.appending(path: "Metadata", directoryHint: .isDirectory))
         cache = PreviewCache(disk: disk)
+        card = CardTransfer(ledgerFile: sessionFile.deletingLastPathComponent()
+            .appending(path: "CardLedger.json", directoryHint: .notDirectory))
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
         }
@@ -391,7 +401,7 @@ final class Library {
     }
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
-    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty }
+    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty }
     var canExport: Bool {
         !busy && !inBin && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
@@ -640,6 +650,7 @@ final class Library {
                 scheduleAnalytics()
                 savedIndices = [:]
                 ratings = [:]
+                labels = [:]
                 written = []
                 lastPosition = restoredIndex(resume.photo, fallback: resume.index, in: photos)
                 inBin = resume.inBin
@@ -955,6 +966,7 @@ final class Library {
         readingRatings = true
         let store = metadataStore
         readTask = Task {
+            var addressesChanged = false
             defer {
                 if !Task.isCancelled {
                     refreshOptions()
@@ -962,6 +974,7 @@ final class Library {
                     metadataProgress = nil
                     scheduleBurstUpdate()
                     scheduleAnalytics()
+                    if addressesChanged { save() }
                 }
             }
             if !metadataLoaded {
@@ -985,9 +998,12 @@ final class Library {
             var missFingerprints: [String: FileFingerprint] = [:]
             for photo in all {
                 let key = photo.preview.path
+                let currentSidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview).flatMap(FileFingerprint.read)
                 if let fingerprint = fingerprints[key],
                    let record = metadataRecords[key],
-                   record.fingerprint == fingerprint {
+                   record.fingerprint == fingerprint,
+                   record.sidecarChecked == true,
+                   record.sidecarFingerprint == currentSidecar {
                     apply(record, to: photo)
                 } else {
                     misses.append(photo)
@@ -1003,22 +1019,70 @@ final class Library {
                 guard !Task.isCancelled else { return }
                 let chunk = Array(misses[start..<min(start + 96, misses.count)])
                 let batchURLs = chunk.map(\.preview)
+                let storedAddresses = workspace.addresses ?? [:]
                 do {
-                    let batch = try await Task.detached(priority: .utility) {
-                        try RatingStore.readBatch(batchURLs)
+                    let outcome = try await Task.detached(priority: .utility) { () -> (SidecarMigrator.Batch, [URL: SidecarMetadata]) in
+                        let batch = try RatingStore.readBatch(batchURLs)
+                        let migrated = SidecarMigrator.migrate(photos: chunk, batch: batch, storedAddresses: storedAddresses)
+                        return (batch, migrated)
                     }.value
                     guard !Task.isCancelled else { return }
+                    var batch = outcome.0
+                    let migrated = outcome.1
+                    for (url, meta) in migrated {
+                        batch.sidecars.insert(url)
+                        batch.ratings[url] = min(5, max(0, meta.rating ?? 0))
+                        if let label = meta.colorLabel { batch.labels[url] = label } else { batch.labels.removeValue(forKey: url) }
+                        batch.addresses[url] = PhotoAddressStore.Metadata(location: meta.location,
+                                                                          latitude: meta.latitude, longitude: meta.longitude)
+                    }
                     done += chunk.count
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
                     captures.merge(batch.captures) { _, new in new }
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
+                    for url in batch.sidecars { labels.removeValue(forKey: url) }
+                    labels.merge(batch.labels) { _, new in new }
+                    for url in batch.sidecars {
+                        let incoming = batch.addresses[url]?.address
+                        let existing = workspace.addresses?[url.path]
+                        var merged = incoming
+                        if var incoming, let existing, existing.formatted == incoming.formatted {
+                            let sameCoordinates: Bool = {
+                                switch (existing.latitude, existing.longitude, incoming.latitude, incoming.longitude) {
+                                case (nil, nil, nil, nil): return true
+                                case let (a?, b?, c?, d?):
+                                    return abs(a - c) < 0.00001 && abs(b - d) < 0.00001
+                                default: return false
+                                }
+                            }()
+                            if sameCoordinates {
+                                incoming.name = existing.name
+                                merged = incoming
+                            }
+                        }
+                        if merged != existing {
+                            if let merged {
+                                if workspace.addresses == nil { workspace.addresses = [:] }
+                                workspace.addresses?[url.path] = merged
+                            } else {
+                                workspace.addresses?.removeValue(forKey: url.path)
+                                if workspace.addresses?.isEmpty == true { workspace.addresses = nil }
+                            }
+                            addressesChanged = true
+                        }
+                    }
                     var wroteRecords = false
                     for photo in chunk {
                         let key = photo.preview.path
                         guard let fingerprint = missFingerprints[key],
                               let capture = batch.captures[photo.preview],
                               let rating = batch.ratings[photo.preview] else { continue }
-                        metadataRecords[key] = MetadataRecord(fingerprint: fingerprint, rating: rating, capture: capture)
+                        let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
+                            .flatMap(FileFingerprint.read)
+                        metadataRecords[key] = MetadataRecord(fingerprint: fingerprint, rating: rating,
+                                                              capture: capture, label: batch.labels[photo.preview],
+                                                              sidecarChecked: true,
+                                                              sidecarFingerprint: sidecarFingerprint)
                         wroteRecords = true
                     }
                     if wroteRecords { saveMetadataCache() }
@@ -1036,6 +1100,7 @@ final class Library {
         if pending[photo.id] == nil, !written.contains(photo.id) {
             ratings[photo.id] = record.rating
         }
+        if let label = record.label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
     }
 
     private func saveMetadataCache() {
@@ -1064,13 +1129,19 @@ final class Library {
             saveMetadataCache()
             return
         }
+        let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview).flatMap(FileFingerprint.read)
         if var record = metadataRecords[photo.preview.path] {
             record.fingerprint = fingerprint
             record.rating = rating
+            record.sidecarChecked = true
+            record.sidecarFingerprint = sidecarFingerprint
             metadataRecords[photo.preview.path] = record
         } else if let capture = captures[photo.id] {
             metadataRecords[photo.preview.path] = MetadataRecord(fingerprint: fingerprint,
-                                                                 rating: rating, capture: capture)
+                                                                 rating: rating, capture: capture,
+                                                                 label: labels[photo.id],
+                                                                 sidecarChecked: true,
+                                                                 sidecarFingerprint: sidecarFingerprint)
         }
         saveMetadataCache()
     }
@@ -1141,6 +1212,42 @@ final class Library {
                 if filter.rating != nil || searchActive { updateMatches() }
             }
             writer = nil
+        }
+    }
+
+    var labelTargets: [Photo] {
+        guard !inBin else { return [] }
+        if selecting { return photos.filter { marked.contains($0.id) } }
+        return selected.map { [$0] } ?? []
+    }
+
+    func setLabel(_ label: PhotoColorLabel?, for targets: [Photo]) {
+        for photo in targets { setLabel(label, for: photo) }
+    }
+
+    func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
+        guard !inBin, !moving, !addressWriting, !importing, !exporting,
+              photos.contains(where: { $0.id == photo.id }) else { return }
+        if let label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
+        pendingLabels[photo.id] = LabelChange(value: label)
+        guard labelWriter == nil else { return }
+        labelWriter = Task {
+            while let (url, change) = pendingLabels.first {
+                guard let item = photos.first(where: { $0.id == url }) else {
+                    pendingLabels.removeValue(forKey: url)
+                    continue
+                }
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try PhotoLabelStore.write(change.value, to: item)
+                    }.value
+                    invalidateMetadataRecord(for: item)
+                } catch {
+                    issue = "\(item.name) 颜色标签写入失败。\n\(error.localizedDescription)"
+                }
+                if pendingLabels[url]?.id == change.id { pendingLabels.removeValue(forKey: url) }
+            }
+            labelWriter = nil
         }
     }
 
@@ -1222,6 +1329,71 @@ final class Library {
         }
     }
 
+    var filteredRAWTargets: [Photo] {
+        guard !inBin, filter.active || searchActive else { return [] }
+        return currentResults.filter { $0.raw != nil }
+    }
+
+    var markedRAWTargets: [Photo] {
+        guard !inBin, selecting else { return [] }
+        return photos.filter { marked.contains($0.id) && $0.raw != nil }
+    }
+
+    func lowStarRAWTargets(_ stars: Int) -> [Photo] {
+        guard !inBin else { return [] }
+        return photos.filter {
+            $0.raw != nil && (pending[$0.id] ?? ratings[$0.id] ?? 0) == stars
+        }
+    }
+
+    var canCleanupRAW: Bool {
+        !inBin && !moving && !addressWriting && !importing && !exporting && !photos.isEmpty
+    }
+
+    /// Move only RAW companions of paired photos to the recycle bin, leaving JPEG files in place.
+    func cleanupRAW(_ targets: [Photo]) {
+        guard canCleanupRAW else { return }
+        var seen = Set<URL>()
+        var unique: [Photo] = []
+        for target in targets where target.raw != nil && !seen.contains(target.id) {
+            seen.insert(target.id)
+            if let current = photos.first(where: { $0.id == target.id }), current.raw != nil {
+                unique.append(current)
+            }
+        }
+        guard !unique.isEmpty else { return }
+        moving = true
+        Task {
+            var failures: [String] = []
+            for photo in unique {
+                if Task.isCancelled { break }
+                do {
+                    let outcome = try await Task.detached(priority: .userInitiated) {
+                        try RecycleBin.discardRAW(photo)
+                    }.value
+                    guard let result = outcome else { continue }
+                    guard let slot = photos.firstIndex(where: { $0.id == photo.id }) else { continue }
+                    photos[slot] = result.remaining
+                    discarded.insert(result.discarded, at: 0)
+                    storage.detachRAW(from: photo, remaining: result.remaining, discarded: result.discarded)
+                    fileRevision &+= 1
+                } catch {
+                    failures.append("\(photo.name)：\(error.localizedDescription)")
+                }
+            }
+            moving = false
+            if filter.active || searchActive {
+                rebuild(keeping: selected?.id, fallback: index)
+            } else {
+                select(index, remember: false)
+            }
+            rememberSelection()
+            if !failures.isEmpty {
+                issue = "部分 RAW 未能清理。\n" + failures.prefix(3).joined(separator: "\n")
+            }
+        }
+    }
+
     func restore(_ photo: Photo) {
         guard !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
         moving = true
@@ -1230,6 +1402,30 @@ final class Library {
             do {
                 let original = try await Task.detached { try RecycleBin.restore(photo) }.value
                 let current = selected?.id
+                // A restored RAW may belong to a JPEG that stayed in the library.
+                if original.raw == nil, Photo.rawTypes.contains(original.preview.pathExtension.lowercased()) {
+                    let folder = original.preview.deletingLastPathComponent()
+                    let stem = original.preview.deletingPathExtension().lastPathComponent.lowercased()
+                    if let slot = photos.firstIndex(where: {
+                        $0.preview.deletingLastPathComponent() == folder
+                            && $0.preview.deletingPathExtension().lastPathComponent.lowercased() == stem
+                            && Photo.jpegTypes.contains($0.preview.pathExtension.lowercased())
+                    }) {
+                        let previous = photos[slot]
+                        let merged = Photo(preview: previous.preview, raw: original.preview)
+                        photos[slot] = merged
+                        discarded.removeAll { $0 == photo }
+                        savedIndices.removeValue(forKey: photo.id)
+                        storage.mergeRestoredRAW(merged, previous: previous, discarded: photo)
+                        moveAddress(from: photo.id, to: merged.id)
+                        lastPosition = slot
+                        refreshOptions()
+                        rebuild(keeping: inBin ? current : merged.id, fallback: inBin ? index : slot)
+                        scheduleBurstUpdate()
+                        rememberSelection()
+                        return
+                    }
+                }
                 discarded.removeAll { $0 == photo }
                 let slot = min(savedIndices.removeValue(forKey: photo.id) ?? photos.count, photos.count)
                 photos.insert(original, at: slot)
@@ -1279,6 +1475,7 @@ final class Library {
                 scheduleAnalytics()
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
+                labels.removeValue(forKey: photo.id)
                 storage.remove(photo, discarded: true)
                 if var addresses = workspace.addresses, addresses.removeValue(forKey: photo.id.path) != nil {
                     workspace.addresses = addresses.isEmpty ? nil : addresses
@@ -1296,6 +1493,7 @@ final class Library {
             workspace.transforms?[new.id.path] = edit
         }
         captures[new.id] = captures.removeValue(forKey: old.id)
+        if let label = labels.removeValue(forKey: old.id) { labels[new.id] = label }
         if let stars = ratings.removeValue(forKey: old.id) {
             ratings[new.id] = stars
             written.insert(new.id)

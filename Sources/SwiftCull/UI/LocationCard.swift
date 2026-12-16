@@ -42,7 +42,8 @@ struct LocationCard: View {
             Button("移除地址", role: .destructive, action: onRemove)
             Button("取消", role: .cancel) {}
         } message: {
-            Text((address?.formatted ?? "") + (address == nil ? "" : "\n\n原始照片中的地址与 GPS 位置也会一并清除。"))
+            Text((address?.formatted ?? "") + (address == nil ? ""
+                 : "\n\n同名 .xmp 侧车中的地址与 GPS 位置也会一并清除，原件保持不变。"))
         }
     }
 

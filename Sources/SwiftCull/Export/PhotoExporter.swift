@@ -29,6 +29,7 @@ enum PhotoExporter {
         var failures: [String] = []
         var created: [URL] = []
         var completedPhotos: [Photo] = []
+        var completedIDs: [URL] = []
         var cancelled = false
     }
 
@@ -99,6 +100,7 @@ enum PhotoExporter {
                     }
                     report.bytes += written.bytes
                     report.created.append(contentsOf: written.files)
+                    report.completedIDs.append(photo.id)
                     report.completed += 1
                     report.files += outputs.count
                     if report.completedPhotos.count < 4096 { report.completedPhotos.append(photo) }

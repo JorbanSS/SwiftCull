@@ -143,7 +143,8 @@ private struct ThumbnailRows: View {
                       cache: library.cache, index: i, selecting: library.selecting,
                       marked: library.marked.contains(item.id),
                       rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
-                      burstCount: library.burstBadge(for: item) ?? 0) {
+                      burstCount: library.burstBadge(for: item) ?? 0,
+                      colorLabel: library.labels[item.id]) {
                 let flags = NSEvent.modifierFlags
                 let plain = grid && flags.intersection([.command, .shift, .option, .control]).isEmpty
                 let now = ProcessInfo.processInfo.systemUptime
@@ -174,6 +175,16 @@ private struct ThumbnailRows: View {
                     Divider()
                 }
                 EditorMenu(photo: item, library: library)
+                if !library.inBin {
+                    Menu("颜色标签", systemImage: "circle.fill") {
+                        ForEach(PhotoColorLabel.allCases, id: \.self) { label in
+                            Button(label.title) { library.setLabel(label, for: [item]) }
+                        }
+                        Divider()
+                        Button("无标签") { library.setLabel(nil, for: [item]) }
+                    }
+                    .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+                }
                 Divider()
                 Button("在访达中显示", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting(item.files)
@@ -182,6 +193,12 @@ private struct ThumbnailRows: View {
                     let board = NSPasteboard.general
                     board.clearContents()
                     board.writeObjects(item.files.map { $0 as NSURL })
+                }
+                if !library.inBin && item.raw != nil {
+                    Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash") {
+                        library.cleanupRAW([item])
+                    }
+                    .disabled(!library.canCleanupRAW || !library.canDiscard(item))
                 }
                 Divider()
                 Button(library.inBin ? "彻底删除…" : "删除", systemImage: "trash", role: .destructive) {
