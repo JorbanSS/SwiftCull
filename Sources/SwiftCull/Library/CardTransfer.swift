@@ -397,7 +397,7 @@ final class CardTransfer {
             copying = false
             work = nil
             if completedCopy {
-                let completedIDs = Set(report.completedPhotos)
+                let completedIDs = Set(report.completedIDs)
                 var added: [CardLedger.Fingerprint] = []
                 for photo in photos where completedIDs.contains(photo.id) {
                     added += fingerprints(for: photo, captures: captures)

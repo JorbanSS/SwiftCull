@@ -20,6 +20,9 @@ struct MetadataRecord: Codable, Sendable {
     var fingerprint: FileFingerprint
     var rating: Int
     var capture: PhotoFilter.Capture
+    var label: PhotoColorLabel? = nil
+    var sidecarChecked: Bool? = nil
+    var sidecarFingerprint: FileFingerprint? = nil
 }
 
 /// Persists EXIF/rating results keyed by path and file fingerprint so unchanged
