@@ -17,6 +17,41 @@ struct StorageIndex: Sendable {
     var folders: [URL: Usage] = [:]
     var sizes: [URL: Int64] = [:]
     private var owners: [URL: Set<URL>] = [:]
+    private(set) var children: [URL?: [URL]] = [:]
+
+    // Reuse the catalog walk. A nested directory can be browsed without adding a new import.
+    mutating func buildTree(roots: [Workspace.Folder]) {
+        let imported = Set(roots.map(\.id))
+        let directories = imported.union(owners.keys)
+        var links: [URL?: [URL]] = [:]
+        var parents: [URL: URL] = [:]
+        for directory in directories {
+            var parent: URL?
+            var ancestor = directory
+            while ancestor.path != "/" {
+                let next = ancestor.deletingLastPathComponent()
+                guard next != ancestor else { break }
+                ancestor = next
+                if directories.contains(ancestor) {
+                    parent = ancestor
+                    break
+                }
+            }
+            parents[directory] = parent
+            links[parent, default: []].append(directory)
+        }
+        for key in links.keys {
+            links[key]?.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
+        children = links
+        for directory in Array(owners.keys) {
+            var current: URL? = directory
+            while let folder = current {
+                if !imported.contains(folder) { owners[directory]?.insert(folder) }
+                current = parents[folder]
+            }
+        }
+    }
 
     mutating func register(_ directory: URL, in root: URL) {
         owners[directory, default: []].insert(root)

@@ -18,6 +18,16 @@ struct Workspace: Codable, Sendable {
 
     var folders: [Folder] = []
     var active: URL?
+    var excluded: Set<URL>?
+
+    mutating func exclude(_ url: URL) {
+        if excluded == nil { excluded = [] }
+        excluded?.insert(url)
+        folders.removeAll { $0.url.pathComponents.starts(with: url.pathComponents) }
+        if active?.pathComponents.starts(with: url.pathComponents) == true { active = nil }
+        if folders.isEmpty { positions = [:] }
+    }
+    var transforms: [String: PhotoTransform]?
     var addresses: [String: PhotoAddress]?
     private var positions: [String: Position] = [:]
     private var scope: String { active?.path ?? "*" }
@@ -28,12 +38,15 @@ struct Workspace: Codable, Sendable {
     }
 
     var sources: [Folder] {
-        folders.filter { active == nil || active == $0.url }
+        guard let active else { return folders }
+        if let exact = folders.first(where: { $0.id == active }) { return [exact] }
+        return folders.filter { $0.recursive && active.pathComponents.starts(with: $0.id.pathComponents) }
     }
 
     mutating func add(_ urls: [URL], recursive: Bool) {
         for url in urls {
             let directory = URL(filePath: url.path, directoryHint: .isDirectory)
+            excluded?.remove(directory)
             if let i = folders.firstIndex(where: { $0.url == directory }) {
                 folders[i].recursive = recursive
             } else {
@@ -47,7 +60,7 @@ struct Workspace: Codable, Sendable {
     mutating func remove(_ folder: Folder) {
         folders.removeAll { $0.id == folder.id }
         positions[folder.url.path] = nil
-        if active == folder.url { active = nil }
+        if active == folder.url || sources.isEmpty { active = nil }
         if folders.isEmpty { positions = [:] }
     }
 

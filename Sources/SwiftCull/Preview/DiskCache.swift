@@ -57,6 +57,19 @@ final class DiskCache {
         return result.preview
     }
 
+    func warm(_ url: URL, kind: Kind) async {
+        let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
+        let generation = generations[kind, default: 0]
+        let hit = await Task.detached(priority: .utility) {
+            guard let key = Self.key(for: url, small: kind == .thumbnails) else { return true }
+            return FileManager.default.fileExists(atPath: directory.appending(path: key + ".scache").path)
+        }.value
+        guard !hit, !Task.isCancelled, generation == generations[kind, default: 0] else { return }
+        _ = await load(url, kind: kind)
+        // Keep no more than one speculative image waiting for the disk writer.
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+    }
+
     private struct Result: Sendable {
         let preview: Preview
         let file: URL?
@@ -67,7 +80,7 @@ final class DiskCache {
     private static func read(_ url: URL, directory: URL, small: Bool) async -> Result? {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
-            let file = key(for: url).map { directory.appending(path: $0 + ".scache", directoryHint: .notDirectory) }
+            let file = key(for: url, small: small).map { directory.appending(path: $0 + ".scache", directoryHint: .notDirectory) }
             if let file, let bytes = try? Data(contentsOf: file), let preview = Preview(record: bytes) {
                 return Result(preview: preview, file: file, hit: true)
             }
@@ -75,11 +88,11 @@ final class DiskCache {
         }
     }
 
-    private nonisolated static func key(for url: URL) -> String? {
+    private nonisolated static func key(for url: URL, small: Bool) -> String? {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         let time = info.st_mtimespec
-        let id = "v2|\(info.st_ino)|\(info.st_size)|\(time.tv_sec)|\(time.tv_nsec)|\(url.path)"
+        let id = (small ? "v3" : "v2") + "|\(info.st_ino)|\(info.st_size)|\(time.tv_sec)|\(time.tv_nsec)|\(url.path)"
         return SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 

@@ -22,7 +22,7 @@ struct Preferences: View {
             }
             Section("浏览") {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
-                Toggle("移入回收站时播放动效", isOn: $animate)
+                Toggle("网格移入回收站时播放动效", isOn: $animate)
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Text("回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -54,11 +54,27 @@ struct Preferences: View {
             } footer: {
                 Text("清理会保留照片、星级、回收站和浏览位置。再次浏览时会按需生成缓存。")
             }
+            Section("关于 SwiftCull") {
+                HStack {
+                    policy("隐私政策", "PRIVACY")
+                    policy("第三方组件", "THIRD_PARTY_NOTICES")
+                    policy("MIT 许可", "LICENSE")
+                }
+            }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
         .frame(width: 460, height: 540)
         .task { await update() }
+    }
+
+    private func policy(_ title: String, _ name: String) -> some View {
+        Button(title) {
+            let file = Bundle.main.url(forResource: name, withExtension: "txt")
+                ?? URL(filePath: FileManager.default.currentDirectoryPath)
+                    .appending(path: name == "LICENSE" ? name : name + ".md")
+            if !NSWorkspace.shared.open(file) { error = "无法打开" + title }
+        }
     }
 
     private func update(_ kinds: Set<DiskCache.Kind> = []) async {

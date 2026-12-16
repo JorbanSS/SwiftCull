@@ -20,7 +20,8 @@ struct Catalog: Sendable {
         return result
     }
 
-    static func scan(_ folders: [Workspace.Folder], active: URL? = nil) throws -> Self {
+    static func scan(_ folders: [Workspace.Folder], active: URL? = nil, excluded: Set<URL> = [],
+                     progress: @Sendable (Int) -> Void = { _ in }) throws -> Self {
         var result = Catalog()
         var directories: [URL: Directory] = [:]
         var order: [URL] = []
@@ -29,11 +30,13 @@ struct Catalog: Sendable {
             var stack = [folder.url]
             while let url = stack.popLast() {
                 try Task.checkCancellation()
+                if excluded.contains(url) { continue }
                 do {
                     let key = url.resolvingSymlinksInPath()
                     if directories[key] == nil {
                         directories[key] = try result.readDirectory(url)
                         order.append(key)
+                        if order.count % 32 == 1 { progress(order.count) }
                     }
                     guard let entry = directories[key] else { continue }
                     result.storage.register(entry.url, in: folder.url)
@@ -44,6 +47,7 @@ struct Catalog: Sendable {
                 }
             }
         }
+        result.storage.buildTree(roots: folders)
         for key in order {
             guard let entry = directories[key] else { continue }
             for photo in entry.photos {

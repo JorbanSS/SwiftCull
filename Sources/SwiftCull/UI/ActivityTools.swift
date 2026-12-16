@@ -1,0 +1,66 @@
+import SwiftUI
+
+struct ActivityStatus: View {
+    let library: Library
+    @ViewState private var details = false
+
+    var body: some View {
+        if let current = library.card.progress ?? library.scanProgress ?? library.cacheProgress ?? library.metadataProgress {
+            Button { details.toggle() } label: {
+                HStack(spacing: 5) {
+                    ProgressView(value: current.fraction).progressViewStyle(.circular).controlSize(.small)
+                    if let fraction = current.fraction {
+                        Text(fraction.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().font(.caption)
+                    }
+                }
+            }
+            .help(current.title + (current.detail.isEmpty ? "" : " " + current.detail))
+            .accessibilityLabel("后台任务")
+            .popover(isPresented: $details) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let job = library.scanProgress { JobStatus(job: job) }
+                    if let job = library.metadataProgress { JobStatus(job: job) }
+                    if let job = library.cacheProgress { JobStatus(job: job) }
+                    if let job = library.card.progress {
+                        JobStatus(job: job)
+                        Button("取消\(job.title)", action: library.card.stop)
+                    }
+                }.padding(16).frame(width: 300)
+            }
+        }
+    }
+}
+
+struct ActivityTools: ToolbarContent {
+    let library: Library
+    @AppStorage("animateDeletion") private var animate = true
+    @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage("showQuickFolders") private var showFolders = true
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu("更多", systemImage: "ellipsis.circle") {
+                if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
+                Toggle("显示叠加信息", isOn: $showOverlay)
+                Toggle("网格删除动效", isOn: $animate)
+                Divider()
+                SettingsLink { Text("设置…") }
+            }.help("更多选项")
+        }
+    }
+}
+
+struct JobStatus: View {
+    let job: JobProgress
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(job.title).font(.headline)
+                Spacer()
+                if job.total > 0 { Text("\(job.done) / \(job.total)").monospacedDigit() }
+            }
+            ProgressView(value: job.fraction).progressViewStyle(.linear)
+            if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}

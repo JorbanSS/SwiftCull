@@ -50,8 +50,8 @@ final class Preview: Sendable {
             kCGImageSourceThumbnailMaxPixelSize: small ? 220 : 2880,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailFromImageAlways: jpeg && !small,
-            kCGImageSourceCreateThumbnailFromImageIfAbsent: !jpeg || small
+            kCGImageSourceCreateThumbnailFromImageAlways: jpeg,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: !jpeg
         ]
         image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         info = small ? nil : PhotoInfo(source: source)

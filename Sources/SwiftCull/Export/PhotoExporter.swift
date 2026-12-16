@@ -6,69 +6,83 @@ enum PhotoExporter {
     enum Format: String, CaseIterable, Sendable {
         case originals = "全部原件"
         case raw = "RAW"
+        case heic = "HEIC"
+        case tiff = "TIFF"
         case png = "PNG"
         case rawPNG = "RAW + PNG"
         case jpeg = "JPEG"
         case rawJPEG = "RAW + JPEG"
 
+        var supportsRedaction: Bool { converts && !requiresRaw }
+        var lossy: Bool { self == .jpeg || self == .rawJPEG || self == .heic }
+        var converts: Bool { self != .raw && self != .originals }
         var requiresRaw: Bool { self == .raw || self == .rawPNG || self == .rawJPEG }
-        var description: String {
-            switch self {
-            case .originals: "按原格式复制，配对照片会导出两份原件。"
-            case .raw: "仅复制 RAW 原件，跳过没有 RAW 的照片。"
-            case .png, .rawPNG: "从全尺寸 JPEG 生成 PNG，只有 RAW 时由系统显影。"
-            case .jpeg, .rawJPEG: "已有 JPEG 时直接复制，只有 RAW 时生成全尺寸 JPEG。"
-            }
-        }
     }
 
     struct Report: Sendable {
         var completed = 0
         var files = 0
+        var bytes: Int64 = 0
         var missingRaw = 0
         var failures: [String] = []
+        var created: [URL] = []
         var cancelled = false
     }
 
     private enum Output {
         case copy(URL)
-        case render(URL, png: Bool)
+        case render(URL, Format, PhotoTransform)
         var ext: String {
             switch self {
             case .copy(let file): file.pathExtension
-            case .render(_, let png): png ? "png" : "jpg"
+            case .render(_, let format, _):
+                switch format {
+                case .heic: "heic"
+                case .tiff: "tiff"
+                case .png, .rawPNG: "png"
+                default: "jpg"
+                }
             }
         }
     }
 
-    private static func outputs(for photo: Photo, format: Format) -> [Output] {
+    private static func outputs(for photo: Photo, format: Format, transform: PhotoTransform, recompress: Bool) -> [Output] {
         if format == .originals { return photo.files.map(Output.copy) }
         var parts: [Output] = []
         if format.requiresRaw, let raw = photo.rawSource { parts.append(.copy(raw)) }
-        switch format {
-        case .png, .rawPNG: parts.append(.render(photo.preview, png: true))
-        case .jpeg, .rawJPEG:
-            parts.append(photo.hasJPEG ? .copy(photo.preview) : .render(photo.preview, png: false))
-        case .raw, .originals: break
+        if format.converts {
+            if !recompress && (format == .jpeg || format == .rawJPEG) && photo.hasJPEG && transform == PhotoTransform() {
+                parts.append(.copy(photo.preview))
+            } else {
+                parts.append(.render(photo.preview, format, transform))
+            }
         }
         return parts
     }
 
     @concurrent
     static func run(_ photos: [Photo], format: Format, destination: URL,
-                    progress: @MainActor @Sendable (Int) -> Void = { _ in }) async -> Report {
+                    transforms: [String: PhotoTransform] = [:],
+                    options: ImageEncoder.Options? = nil,
+                    progress: @MainActor @Sendable (Int) -> Void = { _ in },
+                    cardProgress: (@MainActor @Sendable (Int, Int64) -> Void)? = nil) async -> Report {
         var report = Report()
-        let context = CIContext(options: [.cacheIntermediates: false])
+        if options?.redact == true && !format.supportsRedaction {
+            report.failures = photos.map { "\($0.name) · 脱敏导出不包含原件，请选择转换格式。" }
+            return report
+        }
         for (i, photo) in photos.enumerated() {
             if Task.isCancelled { report.cancelled = true; break }
-            let outputs = outputs(for: photo, format: format)
+            let outputs = outputs(for: photo, format: format, transform: transforms[photo.id.path] ?? PhotoTransform(), recompress: options != nil)
             if format.requiresRaw && photo.rawSource == nil { report.missingRaw += 1 }
             if !outputs.isEmpty {
                 do {
-                    try autoreleasepool {
+                    let written: (bytes: Int64, files: [URL]) = try autoreleasepool {
                         try write(outputs, stem: photo.preview.deletingPathExtension().lastPathComponent,
-                                  to: destination, context: context)
+                                  to: destination, options: options ?? .init(quality: 97), cardCopy: cardProgress != nil)
                     }
+                    report.bytes += written.bytes
+                    report.created.append(contentsOf: written.files)
                     report.completed += 1
                     report.files += outputs.count
                 } catch is CancellationError {
@@ -78,12 +92,14 @@ enum PhotoExporter {
                     report.failures.append("\(photo.name) · \(error.localizedDescription)")
                 }
             }
+            await cardProgress?(i + 1, report.bytes)
             await progress(i + 1)
+            if Task.isCancelled { report.cancelled = true; break }
         }
         return report
     }
 
-    private static func write(_ outputs: [Output], stem: String, to folder: URL, context: CIContext) throws {
+    private static func write(_ outputs: [Output], stem: String, to folder: URL, options: ImageEncoder.Options, cardCopy: Bool) throws -> (bytes: Int64, files: [URL]) {
         let fm = FileManager.default
         let staging = folder.appending(path: ".SwiftCull-export-\(UUID())", directoryHint: .isDirectory)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
@@ -103,13 +119,30 @@ enum PhotoExporter {
             switch output {
             case .copy(let source):
                 try FileIssue.checkFile(source)
-                try fm.copyItem(at: source, to: file)
-            case .render(let source, let png):
-                try render(source, png: png, to: file, context: context)
+                if cardCopy {
+                    let task = Process()
+                    task.executableURL = URL(filePath: "/bin/cp")
+                    task.arguments = ["-p", source.path, file.path]
+                    task.qualityOfService = .utility
+                    try task.run()
+                    task.waitUntilExit()
+                    guard task.terminationStatus == 0,
+                          try source.resourceValues(forKeys: [.fileSizeKey]).fileSize == file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+                        throw FileIssue("拷贝失败，请检查设备和剩余空间。")
+                    }
+                } else { try fm.copyItem(at: source, to: file) }
+            case .render(let source, let format, let transform):
+                let image = try ImageEncoder.load(source, transform: transform)
+                let raw = Photo.rawTypes.contains(source.pathExtension.lowercased())
+                let result = try ImageEncoder.encode(image, format: format, raw: raw, options: options, original: source)
+                try result.data.write(to: file)
             }
             staged.append(file)
         }
         try Task.checkCancellation()
+        let bytes = try staged.reduce(Int64.zero) { total, url in
+            total + Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        }
         var committed: [URL] = []
         do {
             for (temp, target) in zip(staged, targets) {
@@ -121,28 +154,6 @@ enum PhotoExporter {
             for (file, temp) in zip(committed, staged) { try? fm.moveItem(at: file, to: temp) }
             throw error
         }
-    }
-
-    private static func render(_ source: URL, png: Bool, to target: URL, context: CIContext) throws {
-        try FileIssue.checkFile(source)
-        let raw = Photo.rawTypes.contains(source.pathExtension.lowercased())
-        let image: CIImage?
-        if raw {
-            image = CIRAWFilter(imageURL: source)?.outputImage
-        } else {
-            image = CIImage(contentsOf: source, options: [.applyOrientationProperty: true])
-        }
-        guard let image, let space = CGColorSpace(name: CGColorSpace.sRGB) else {
-            throw FileIssue("系统无法解码此照片，可选择导出原件。")
-        }
-        // Pixel orientation has already been applied. Avoid a second rotation in other viewers.
-        let oriented = image.settingProperties([:])
-        if png {
-            try context.writePNGRepresentation(of: oriented, to: target,
-                                               format: raw ? .RGBA16 : .RGBA8, colorSpace: space)
-        } else {
-            try context.writeJPEGRepresentation(of: oriented, to: target, colorSpace: space,
-                                                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.97])
-        }
+        return (bytes, committed)
     }
 }

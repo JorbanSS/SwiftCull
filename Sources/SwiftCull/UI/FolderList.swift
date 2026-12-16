@@ -2,89 +2,142 @@ import SwiftUI
 
 struct FolderList: View {
     let library: Library
-    @Environment(\.dismiss) private var dismiss
+    @ViewState private var expanded: Set<URL> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("文件夹").font(.title3.bold())
-                Spacer()
-                Button("重新读取", systemImage: "arrow.clockwise") {
-                    dismiss()
-                    library.refresh()
-                }.buttonStyle(.borderless).help("重新读取当前视图")
+        List {
+            Section("图库") {
+                collection("全部照片", icon: "photo.stack", usage: library.storage.total,
+                           selected: !library.inBin && library.workspace.active == nil) { library.browse(nil) }
+                collection("回收站", icon: "trash", usage: library.storage.bin, selected: library.inBin,
+                           action: library.browseBin)
             }
-            Button {
-                dismiss()
-                library.browse(nil)
-            } label: {
-                HStack {
-                    Label("全部照片", systemImage: "photo.stack")
-                    Spacer()
-                    Text(library.storage.total.summary).font(.callout).foregroundStyle(.secondary)
-                    if library.workspace.active == nil { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                }.contentShape(.rect)
-            }.buttonStyle(.plain).padding(.vertical, 5)
-            Divider()
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(library.folders) { folder in
-                        row(folder)
-                    }
+            Section {
+                Button {
+                    library.showCard = true
+                } label: { Label("拷卡…", systemImage: "sdcard") }
+                ForEach(library.card.devices) { device in
+                    Button {
+                        if !library.card.copying { library.card.scan(device) }
+                        library.showCard = true
+                    } label: {
+                        Label(device.name, systemImage: device.kind == .camera ? "camera" : "externaldrive").lineLimit(1)
+                    }.help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
                 }
+            } header: { Text("设备") }
+            Section {
+                ForEach(library.storage.children[nil] ?? [], id: \.self) { url in
+                    FolderBranch(library: library, url: url, expanded: $expanded)
+                }
+            } header: {
+                HStack(spacing: 8) {
+                    Text("文件夹")
+                    Spacer()
+                    Button("重新读取", systemImage: "arrow.clockwise", action: library.refresh)
+                        .help("重新读取文件夹")
+                    Button("添加文件夹", systemImage: "folder.badge.plus") {
+                        Task {
+                            while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
+                            library.chooseFolder()
+                        }
+                    }.help("添加文件夹 ⌘O")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .font(.system(size: 13, weight: .medium))
+                .padding(.trailing, 12)
+                .padding(.vertical, 4)
             }
-            .frame(height: min(CGFloat(library.folders.count) * 74, 370))
-            if library.storage.bin.count > 0 {
-                LabeledContent("回收站另占", value: library.storage.bin.summary)
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Divider()
-            Button("添加文件夹…", systemImage: "folder.badge.plus") {
-                dismiss()
-                library.chooseFolder()
-            }.buttonStyle(.borderless)
         }
-        .disabled(!library.canImport)
-        .padding(16).frame(width: 388)
+        .listStyle(.sidebar).scrollContentBackground(.hidden)
+        .buttonStyle(.plain)
+        .task { await library.card.refreshDevices() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
+        .onChange(of: library.workspace.active, initial: true) {
+            guard var url = library.workspace.active else { return }
+            while url.path != "/" {
+                url = url.deletingLastPathComponent()
+                expanded.insert(url)
+            }
+        }
     }
 
-    private func row(_ folder: Workspace.Folder) -> some View {
-        let offline = library.unavailable.contains(folder.id)
-        return HStack {
-            Button {
-                dismiss()
-                library.browse(folder)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: offline ? "exclamationmark.triangle" : "folder")
-                        .foregroundStyle(offline ? Color.orange : Color.accentColor)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(folder.url.lastPathComponent).font(.headline).lineLimit(1)
-                            if offline { Text("不可用").foregroundStyle(.orange).font(.caption) }
-                            else if folder.recursive { Text("含子文件夹").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        if !offline {
-                            Text((library.storage.folders[folder.id] ?? .init()).summary)
-                                .font(.callout).monospacedDigit()
-                        }
-                        Text(folder.url.path).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle)
+    private func collection(_ title: String, icon: String, usage: StorageIndex.Usage,
+                            selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                Text(usage.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+            }.contentShape(.rect)
+        }.help(usage.summary)
+        .listRowSeparator(.hidden)
+        .listRowBackground(selectionBackground(selected))
+    }
+
+    private func selectionBackground(_ selected: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+    }
+}
+
+private struct FolderBranch: View {
+    let library: Library
+    let url: URL
+    @Binding var expanded: Set<URL>
+
+    var body: some View {
+        let children = library.storage.children[url] ?? []
+        let selected = !library.inBin && library.workspace.active == url
+        Group {
+            if children.isEmpty { row } else {
+                DisclosureGroup(isExpanded: Binding(get: { expanded.contains(url) }, set: { open in
+                    if open { expanded.insert(url) } else { expanded.remove(url) }
+                })) {
+                    ForEach(children, id: \.self) { child in
+                        FolderBranch(library: library, url: child, expanded: $expanded)
                     }
-                    Spacer()
-                    if library.workspace.active == folder.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                }.contentShape(.rect)
-            }.buttonStyle(.plain).help(folder.url.path)
-            Menu("文件夹选项", systemImage: "ellipsis.circle") {
-                Button("在访达中显示", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([folder.url])
+                } label: { row }
+            }
+        }.listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+        )
+    }
+
+    private var row: some View {
+        let offline = library.unavailable.contains(url)
+        let imported = library.folders.first { $0.id == url }
+        let folder = imported ?? Workspace.Folder(url: url, recursive: true)
+        let usage = library.storage.folders[url] ?? .init()
+        return Button { library.browse(folder) } label: {
+            HStack {
+                Label(url.lastPathComponent, systemImage: offline ? "exclamationmark.triangle" : "folder")
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(offline ? "不可用" : usage.count.formatted()).foregroundStyle(.secondary).monospacedDigit()
+            }.contentShape(.rect)
+        }.help("\(url.path)\n\(usage.summary)")
+        .listRowSeparator(.hidden)
+        .contextMenu {
+            if let imported {
+                Button(imported.recursive ? "仅显示本层" : "包括子文件夹") {
+                    library.open(url, recursive: !imported.recursive)
                 }
-                Divider()
-                Button("从列表移除（保留原件）", systemImage: "minus.circle") {
-                    dismiss()
-                    library.remove(folder)
-                }
-            }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        }.frame(height: 68)
+            }
+            Button("从列表移除（保留原件）", systemImage: "minus.circle") { library.remove(folder) }
+                .disabled(!library.canImport)
+        }
     }
 }

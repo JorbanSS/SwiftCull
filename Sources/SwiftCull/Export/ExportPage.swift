@@ -1,0 +1,363 @@
+import SwiftUI
+
+struct ExportPage: View {
+    let library: Library
+    let available: CGFloat
+    @AppStorage("exportSidebarWidth") private var sidebarWidth = 320.0
+    @Bindable var config: ExportOptions
+    @FocusState private var editing: Bool
+    @ViewState private var compareMark = false
+    @ViewState private var expanded = false
+    @AppStorage("exportFormat") private var format = PhotoExporter.Format.jpeg
+    @AppStorage("redactExport") private var redact = false
+    @ViewState private var destination: URL?
+    @ViewState private var done = 0
+    @ViewState private var total = 0
+    @ViewState private var job: Task<Void, Never>?
+    @ViewState private var report: PhotoExporter.Report?
+    @ViewState private var isAirDrop = false
+    @ViewState private var error: String?
+
+    private struct Request: Equatable {
+        let id: URL
+        let format: PhotoExporter.Format
+        let options: ImageEncoder.Options
+    }
+
+    private struct Batch: Equatable {
+        let photos: [Photo]
+        let sizes: [URL: Int64]
+    }
+    @ViewState private var pair: ImageEncoder.Comparison?
+    @ViewState private var rendered: Request?
+    @ViewState private var original: CGImage?
+    @ViewState private var previewError: String?
+    @ViewState private var rawBytes: Int64?
+    @ViewState private var sourceSize: Int64 = 0
+    private var selection: [Photo] { library.exportPhotos }
+    @ViewState private var bytes: Int64 = 0
+    @ViewState private var rawCount = 0
+
+    private var settings: ImageEncoder.Options {
+        ImageEncoder.Options(quality: Int(config.quality), limitKB: config.bySize && format.lossy ? config.limit : nil,
+                             watermark: format.converts ? config.watermark : Watermark(), redact: redact)
+    }
+
+    private var canExport: Bool {
+        guard library.canExport, (!redact || format.supportsRedaction), settings.watermark.valid else { return false }
+        if format.lossy && config.bySize && !(1...1_000_000).contains(config.limit) { return false }
+        return format != .raw || selection.contains { $0.rawSource != nil }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let report {
+                result(report).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if library.exporting {
+                ProgressView(value: Double(done), total: Double(max(1, total))) {
+                    Text(isAirDrop ? "正在准备隔空投送 \(done) / \(total) 张" : "正在导出 \(done) / \(total) 张")
+                        .monospacedDigit()
+                }.frame(maxWidth: 420).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                editor
+            }
+            if report != nil || library.exporting {
+                Divider()
+                footer.padding(14)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                ActivityStatus(library: library)
+                if report == nil && !library.exporting {
+                    Button("隔空投送…", systemImage: "dot.radiowaves.left.and.right", action: startAirDrop)
+                        .help("按当前设置隔空投送").disabled(!canExport)
+                    Button("导出 \(selection.count) 张…", systemImage: "square.and.arrow.up", action: start)
+                        .help("选择文件夹并导出 \(selection.count) 张照片").disabled(!canExport)
+                }
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ActivityTools(library: library)
+        }
+        .onChange(of: library.exporting) { if library.exporting { editing = false } }
+        .onChange(of: editing) { library.editingExport = editing }
+        .onDisappear { library.editingExport = false }
+    }
+
+    private var editor: some View {
+        let photos = selection
+        let sample = library.selected.flatMap { !library.selecting || library.marked.contains($0.id) ? $0 : nil } ?? photos.first
+        let request = sample.map { Request(id: $0.id, format: format, options: settings) }
+        let batch = Batch(photos: photos, sizes: library.storage.sizes)
+        let maximum = max(290, min(520, available - 321))
+        let width = min(maximum, max(290, sidebarWidth))
+        return HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Controls(library: library, gridWidth: available - width - 1)
+                Divider()
+                if expanded, let request {
+                    preview(request)
+                    Button("返回网格", systemImage: "square.grid.3x3") { expanded = false }.padding(10)
+                } else {
+                    Filmstrip(library: library, grid: true)
+                        .simultaneousGesture(TapGesture().onEnded { editing = false })
+                        .overlay {
+                            if library.items.isEmpty { Text("没有符合条件的照片").foregroundStyle(.secondary) }
+                        }
+                }
+            }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1).clipped()
+            Divider().overlay {
+                ResizeEdge(value: $sidebarWidth, range: 290...maximum, initial: 320).frame(width: 10)
+            }.zIndex(1)
+            VStack(spacing: 0) {
+                if let request, !expanded {
+                    preview(request)
+                        .frame(height: 168)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+                }
+                if let sample {
+                    HStack(spacing: 10) {
+                        Text(sample.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 6)
+                        if settings.watermark.kind != .off && !expanded {
+                            Button(compareMark ? "看水印" : "对比") { compareMark.toggle() }.buttonStyle(.borderless)
+                        }
+                        Button {
+                            expanded.toggle()
+                        } label: {
+                            Label(expanded ? "返回网格" : "放大预览", systemImage: expanded ? "square.grid.3x3" : "arrow.up.left.and.arrow.down.right")
+                        }.buttonStyle(.borderless)
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                }
+                Divider()
+                ExportSettingsView(format: $format, redact: $redact, config: config, editing: $editing,
+                                   photosCount: photos.count, rawCount: rawCount, totalBytes: bytes,
+                                   estimateText: estimate(request, count: photos.count),
+                                   pair: pair, prepared: rendered == request, sourceSize: sourceSize, error: error)
+            }.frame(width: width).frame(maxHeight: .infinity)
+                .clipped()
+        }
+        .task(id: request) {
+            guard let sample, let request else { pair = nil; original = nil; rendered = nil; expanded = false; return }
+            await update(sample, request)
+        }
+        .task(id: batch) {
+            bytes = photos.reduce(0) { $0 + (batch.sizes[$1.id] ?? 0) }
+            rawCount = photos.count { $0.rawSource != nil }
+            rawBytes = nil
+            rawBytes = await Self.rawTotal(photos)
+        }
+    }
+
+    @concurrent
+    private static func rawTotal(_ photos: [Photo]) async -> Int64 {
+        var sum: Int64 = 0
+        for photo in photos {
+            if Task.isCancelled { break }
+            if let raw = photo.rawSource { sum += StorageIndex.size(of: Photo(preview: raw)) }
+        }
+        return sum
+    }
+
+    private func update(_ photo: Photo, _ request: Request) async {
+        previewError = nil
+        if rendered == request && (pair != nil || original != nil) { return }
+        if rendered?.id != photo.id { pair = nil; original = nil }
+        do {
+            try await Task.sleep(for: .milliseconds(160))
+            if let limit = request.options.limitKB, !(1...1_000_000).contains(limit) {
+                throw FileIssue("请输入 1 到 1,000,000 KB 的上限。")
+            }
+            if request.format.converts {
+                let result = try await ImageEncoder.compare(photo, transform: library.transform(for: photo),
+                                                            format: request.format, options: request.options)
+                try Task.checkCancellation()
+                pair = result
+                original = nil
+            } else {
+                let url = request.format == .raw ? photo.rawSource : photo.preview
+                guard let url else { throw FileIssue("这张照片没有 RAW 原件") }
+                let frame = await Task.detached { Preview(url: url, small: false) }.value
+                try Task.checkCancellation()
+                guard let image = frame.image else { throw FileIssue("无法显示此原件") }
+                original = image
+                pair = nil
+            }
+            sourceSize = StorageIndex.size(of: Photo(preview: photo.preview))
+            rendered = request
+        } catch {
+            if !Task.isCancelled { previewError = error.localizedDescription }
+        }
+    }
+
+    private func preview(_ request: Request) -> some View {
+        ZStack {
+            Color(white: 0.095)
+            if let previewError {
+                Text(previewError).foregroundStyle(.white).padding()
+            } else {
+                if format.converts, let pair {
+                    if request.options.watermark.kind != .off && !compareMark && !expanded {
+                        Image(decorative: pair.after, scale: 1).resizable().scaledToFit()
+                    } else {
+                        ComparisonView(pair: pair).id(request.id)
+                    }
+                } else if let original {
+                    Image(decorative: original, scale: 1).resizable().scaledToFit()
+                }
+                if rendered != request {
+                    ProgressView().padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
+                }
+            }
+        }
+    }
+
+    private func size(_ value: Int64) -> String {
+        value.formatted(.byteCount(style: .file))
+    }
+
+    private func estimate(_ request: Request?, count: Int) -> String {
+        guard let request else { return "—" }
+        if format == .originals { return size(bytes) }
+        if format == .raw { return rawBytes.map(size) ?? "计算中" }
+        guard rendered == request, let pair, !format.requiresRaw || rawBytes != nil else { return "—" }
+        let estimate = Int64(pair.bytes) * Int64(count) + (format.requiresRaw ? rawBytes ?? 0 : 0)
+        return (count > 1 ? "约 " : "") + size(estimate)
+    }
+
+    private var footer: some View {
+        HStack {
+            Spacer()
+            if report != nil {
+                if let destination, !isAirDrop {
+                    Button("打开输出文件夹") { NSWorkspace.shared.open(destination) }
+                }
+                Button("完成") { self.report = nil; error = nil; done = 0 }.keyboardShortcut(.defaultAction)
+            } else if library.exporting {
+                Button("停止导出") { job?.cancel() }.keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+
+    private func result(_ report: PhotoExporter.Report) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(resultTitle(report)).font(.headline)
+            if isAirDrop && report.cancelled {
+                Text("已停止导出，没有发送文件。")
+            } else if isAirDrop && report.files == 0 {
+                Text("没有可隔空投送的文件。")
+            } else if isAirDrop {
+                Text("已准备 \(report.files) 个文件。")
+            } else {
+                Text("成功导出 \(report.completed) 张照片，共 \(report.files) 个文件。")
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            if report.files > 0 {
+                Text("导出总大小 \(report.bytes.formatted(.byteCount(style: .file)))")
+            }
+            if report.missingRaw > 0 { Text("\(report.missingRaw) 张照片缺少 RAW 原件。").foregroundStyle(.secondary) }
+            if !report.failures.isEmpty {
+                Text("\(report.failures.count) 张导出失败").foregroundStyle(.red)
+                ScrollView { Text(report.failures.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 128)
+            }
+        }
+    }
+
+    private func resultTitle(_ report: PhotoExporter.Report) -> String {
+        if report.cancelled {
+            return isAirDrop ? "已停止，未打开隔空投送" : "已停止，保留已导出的文件。"
+        }
+        if isAirDrop {
+            if report.files == 0 { return "没有可隔空投送的文件" }
+            return "未能打开隔空投送"
+        }
+        return "导出结束"
+    }
+
+    private func start() {
+        guard canExport else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "导出"
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        isAirDrop = false
+        error = nil
+        destination = folder
+        let photos = selection
+        total = photos.count
+        pair = nil
+        original = nil
+        library.exporting = true
+        job = Task {
+            report = await PhotoExporter.run(photos, format: format, destination: folder,
+                                              transforms: library.workspace.transforms ?? [:], options: settings) { done = $0 }
+            library.exporting = false
+            job = nil
+        }
+    }
+
+    private func startAirDrop() {
+        guard canExport else { return }
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: "SwiftCull-AirDrop-\(UUID().uuidString)",
+                                                        directoryHint: .isDirectory)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            self.error = "无法创建临时导出目录：\(error.localizedDescription)"
+            return
+        }
+        isAirDrop = true
+        error = nil
+        destination = nil
+        let photos = selection
+        total = photos.count
+        done = 0
+        pair = nil
+        original = nil
+        library.exporting = true
+        job = Task {
+            let result = await PhotoExporter.run(photos, format: format, destination: folder,
+                                              transforms: library.workspace.transforms ?? [:], options: settings) { done = $0 }
+            job = nil
+            guard !result.cancelled, result.files > 0 else {
+                library.exporting = false
+                report = result
+                try? fm.removeItem(at: folder)
+                return
+            }
+            let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                     options: [.skipsHiddenFiles]))?
+                .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+            guard !files.isEmpty else {
+                library.exporting = false
+                report = result
+                error = "没有可隔空投送的文件。"
+                try? fm.removeItem(at: folder)
+                return
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                library.exporting = false
+                if AirDropSharer.shared.share(files, cleanup: folder) {
+                    if !result.failures.isEmpty {
+                        library.issue = "\(result.failures.count) 张照片未能准备隔空投送。\n"
+                            + result.failures.prefix(3).joined(separator: "\n")
+                    }
+                } else {
+                    library.issue = "无法打开隔空投送，请确认已开启 Wi-Fi 和蓝牙。"
+                }
+            }
+        }
+    }
+}

@@ -15,18 +15,28 @@ final class Library {
     private(set) var selecting = false
     private(set) var readingRatings = false
     @ObservationIgnored private var anchor: Int?
-    var showExport = false
+    let card = CardTransfer()
+    var showCard = false
+    var scanProgress: JobProgress?
+    var cacheProgress: JobProgress?
+    var metadataProgress: JobProgress?
+    @ObservationIgnored private var warmTask: Task<Void, Never>?
+    var editingExport = false
+    var exportOptions = ExportOptions()
     var addressRequest: AddressRequest?
     var exporting = false
     private(set) var unavailable: Set<URL> = []
     private let sessionFile: URL
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var scanGeneration = 0
     private(set) var photos: [Photo] = []
     private(set) var discarded: [Photo] = []
     private(set) var index = 0
     private(set) var inBin = false
     private(set) var importing = false
+    @ObservationIgnored private var fileRevision = 0
     private(set) var moving = false
     private(set) var addressWriting = false
     private(set) var previewRevision = 0
@@ -34,6 +44,80 @@ final class Library {
     private(set) var ratings: [URL: Int] = [:]
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
+    private(set) var departing: URL?
+    enum Mode { case grid, preview, quick }
+    var mode = Mode.preview {
+        didSet {
+            guard mode != oldValue else { return }
+            quickFinished = false
+            decision = nil
+            if mode != .quick { quickHintPhoto = nil }
+            if !grid { select(index, remember: false) }
+            if mode == .quick { activateQuickHintIfNeeded() }
+        }
+    }
+    var grid: Bool {
+        get { mode == .grid }
+        set { mode = newValue ? .grid : .preview }
+    }
+    var quick: Bool { mode == .quick && !inBin }
+    enum Decision { case discard, keep }
+    var quickFinished = false
+    var decision: Decision?
+    private(set) var quickHintPhoto: URL?
+    @ObservationIgnored private var quickHintShown = false
+
+    private func activateQuickHintIfNeeded() {
+        guard mode == .quick, !inBin, !quickHintShown else { return }
+        quickHintShown = true
+        quickHintPhoto = selected?.id
+    }
+    func requestDecision(_ action: Decision, animate: Bool) {
+        guard canMove, !inBin else { return }
+        if quick {
+            // A second key press commits the outgoing card instead of restarting its animation.
+            if decision == .discard, action == .discard {
+                discard(animate: false)
+                guard canMove else { return }
+            }
+            decision = action
+        } else if action == .discard {
+            discard(animate: grid && animate)
+        }
+    }
+
+    private(set) var cameras = Set<String>()
+    private(set) var lenses = Set<String>()
+    private(set) var days = Set<String>()
+
+    var exportPhotos: [Photo] {
+        selecting ? items.filter { marked.contains($0.id) } : items
+    }
+
+    func transform(for photo: Photo) -> PhotoTransform {
+        workspace.transforms?[photo.id.path] ?? PhotoTransform()
+    }
+
+    func transformCurrent(_ action: PhotoTransform.Action) {
+        guard canRate, let selected else { return }
+        var value = transform(for: selected)
+        value.apply(action)
+        if workspace.transforms == nil { workspace.transforms = [:] }
+        workspace.transforms?[selected.id.path] = value == PhotoTransform() ? nil : value
+        rememberSelection()
+    }
+
+    private(set) var captures: [URL: PhotoFilter.Capture] = [:]
+    private var filtered: [Photo] = []
+    var filter = PhotoFilter() {
+        didSet {
+            guard oldValue != filter, oldValue.active || filter.active else { return }
+            let previous = oldValue.active ? filtered : source
+            let id = previous.indices.contains(index) ? previous[index].id : nil
+            endSelection()
+            rebuild(keeping: id, fallback: 0)
+        }
+    }
     var deleteCandidate: Photo?
     var issue: String?
     var showInspector = true
@@ -47,6 +131,46 @@ final class Library {
     init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache()) {
         self.sessionFile = sessionFile
         cache = PreviewCache(disk: disk)
+        card.onCopySuccess = { [weak self] url in
+            self?.addCopiedFolder(url)
+        }
+    }
+
+    func addCopiedFolder(_ url: URL) {
+        let folder = URL(filePath: url.path, directoryHint: .isDirectory)
+        guard !folders.contains(where: { $0.id == folder }) else { return }
+        let previousActive = workspace.active
+        let previousPosition = workspace.position
+        workspace.add([folder], recursive: false)
+        workspace.active = previousActive
+        workspace.position = previousPosition
+        save()
+        let sources = workspace.folders
+        let generation = scanGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let catalog = try await Task.detached(priority: .utility) {
+                    try Catalog.scan(sources)
+                }.value
+                while self.importing { try? await Task.sleep(for: .milliseconds(40)) }
+                guard generation == self.scanGeneration,
+                      self.folders.contains(where: { $0.id == folder }) else { return }
+                let existing = Set(self.photos.map(\.id))
+                let added = catalog.photos.filter { !existing.contains($0.id) }
+                self.storage = catalog.storage
+                self.discarded = catalog.discarded
+                self.unavailable = catalog.unavailable
+                self.photos.append(contentsOf: added)
+                self.refreshOptions()
+                if !added.isEmpty {
+                    self.loadRatings(added)
+                    self.warmCache(added)
+                }
+            } catch {
+                self.issue = error.localizedDescription
+            }
+        }
     }
 
     var folders: [Workspace.Folder] { workspace.folders }
@@ -57,19 +181,45 @@ final class Library {
         return folders.first?.url.lastPathComponent ?? "SwiftCull"
     }
     var currentOffline: Bool { workspace.sources.contains { unavailable.contains($0.id) } }
-    var items: [Photo] { inBin ? discarded : photos }
+    var source: [Photo] { inBin ? discarded : photos }
+    var items: [Photo] { filter.active ? filtered : source }
+
+    private func rebuild(keeping id: URL?, fallback: Int) {
+        if filter.active {
+            filtered = source.filter {
+                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
+            }
+            marked.formIntersection(filtered.map(\.id))
+        } else {
+            filtered = []
+        }
+        anchor = nil
+        select(restoredIndex(id, fallback: fallback, in: items), remember: false)
+    }
+
+    private func updateMatches() {
+        if filter.active { rebuild(keeping: selected?.id, fallback: index) }
+    }
+
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
     var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty }
-    var canExport: Bool { canImport && !inBin && selected != nil }
-    var canImport: Bool { !importing && !busy }
+    var canExport: Bool {
+        !busy && !inBin && selected != nil && (!selecting || !marked.isEmpty)
+            && !(filter.active && readingRatings)
+    }
+    // Importing runs in the background. Adding, browsing or removing can restart the scan.
+    var canImport: Bool { !busy && !exporting }
     var canMove: Bool {
-        guard let selected else { return false }
-        return !moving && !addressWriting && !importing && !exporting && pending[selected.id] == nil
+        guard !quickFinished, let selected else { return false }
+        return canDiscard(selected)
+    }
+    func canDiscard(_ photo: Photo) -> Bool {
+        (!moving || drainingTrash) && !addressWriting && !exporting && pending[photo.id] == nil
     }
     var canDeletePermanently: Bool {
         inBin && selected != nil && !moving && !addressWriting && !importing && !exporting
     }
-    var canRate: Bool { selected != nil && !inBin && !moving && !addressWriting && !importing && !exporting }
+    var canRate: Bool { !quickFinished && selected != nil && !inBin && !moving && !addressWriting && !exporting }
     var addressTargets: [Photo] {
         guard !inBin else { return [] }
         if selecting { return photos.filter { marked.contains($0.id) } }
@@ -181,52 +331,116 @@ final class Library {
     }
 
     func browse(_ folder: Workspace.Folder?) {
-        guard canImport else { return }
+        guard !busy, !exporting else { return }
         workspace.active = folder?.id
+        workspace.position.inBin = false
+        refresh()
+    }
+
+    func browseBin() {
+        guard !busy, !exporting else { return }
+        // The folder list reports the combined trash usage of all imported folders.
+        if workspace.active == nil {
+            if !inBin { toggleBin() }
+            return
+        }
+        workspace.active = nil
+        workspace.position.inBin = true
         refresh()
     }
 
     func remove(_ folder: Workspace.Folder) {
-        guard canImport else { return }
-        workspace.remove(folder)
+        guard !busy, !exporting else { return }
+        let nested = workspace.folders.contains { $0.id != folder.id && $0.recursive && folder.id.pathComponents.starts(with: $0.id.pathComponents) }
+        if nested { workspace.exclude(folder.id) } else { workspace.remove(folder) }
         unavailable.remove(folder.id)
         refresh()
     }
 
     func refresh() {
-        guard canImport else { return }
+        guard !busy, !exporting else { return }
+        scanTask?.cancel()
+        scanGeneration &+= 1
+        let generation = scanGeneration
         importing = true
-        readTask?.cancel()
-        cache.focus([])
+        warmTask?.cancel()
+        cacheProgress = nil
+        scanProgress = JobProgress(title: "扫描文件夹")
         save()
         let sources = workspace.folders
         let active = workspace.active
-        endSelection()
+        let excluded = workspace.excluded ?? []
         let resume = workspace.position
-        Task {
-            defer { importing = false }
+        let previous = selected?.id
+        scanTask = Task {
+            defer {
+                if generation == self.scanGeneration {
+                    importing = false
+                    scanProgress = nil
+                    scanTask = nil
+                }
+            }
             do {
-                let catalog = try await Task.detached(priority: .userInitiated) {
-                    try Catalog.scan(sources, active: active)
-                }.value
+                var catalog: Catalog
+                // Never replace a live library with a snapshot taken before a rating or trash write.
+                while true {
+                    try Task.checkCancellation()
+                    let revision = fileRevision
+                    let worker = Task.detached(priority: .utility) { [self] in
+                        try Catalog.scan(sources, active: active, excluded: excluded) { count in
+                            Task { @MainActor in
+                                if self.importing && self.scanGeneration == generation {
+                                    self.scanProgress = JobProgress(title: "扫描文件夹", detail: "已扫描 \(count) 个目录")
+                                }
+                            }
+                        }
+                    }
+                    catalog = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                    try Task.checkCancellation()
+                    while busy {
+                        try await Task.sleep(for: .milliseconds(40))
+                        try Task.checkCancellation()
+                    }
+                    if revision == fileRevision { break }
+                }
+                guard generation == scanGeneration else { return }
+                let navigated = previous != selected?.id ? selected?.id : nil
+                readTask?.cancel()
+                cache.focus([])
+                endSelection()
                 unavailable.subtract(sources.map(\.id))
                 unavailable.formUnion(catalog.unavailable)
                 cache = PreviewCache(disk: cache.disk)
                 storage = catalog.storage
+                filter = PhotoFilter()
+                captures = [:]
+                cameras = []
+                lenses = []
+                days = []
                 photos = catalog.photos
                 discarded = catalog.discarded
                 savedIndices = [:]
                 ratings = [:]
                 written = []
                 lastPosition = restoredIndex(resume.photo, fallback: resume.index, in: photos)
-                inBin = resume.inBin && !discarded.isEmpty
+                inBin = resume.inBin
                 let position = inBin ? restoredIndex(resume.discarded, fallback: resume.binIndex, in: discarded) : lastPosition
                 // Keep the original cursor if a drive is temporarily disconnected.
-                select(position, remember: false)
+                select(restoredIndex(navigated, fallback: position, in: items), remember: false)
+                importing = false
                 if !currentOffline && !sources.isEmpty { rememberSelection() }
                 if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
                 loadRatings(photos + discarded)
-            } catch { issue = error.localizedDescription }
+                warmCache(photos)
+            } catch is CancellationError {
+                return
+            } catch {
+                if generation == scanGeneration { issue = error.localizedDescription }
+            }
         }
     }
 
@@ -236,14 +450,20 @@ final class Library {
     }
 
     private func rememberSelection() {
-        let normal = inBin ? lastPosition : index
+        guard !importing else { return }
+        var current = index
+        if filter.active {
+            guard let id = selected?.id, let original = source.firstIndex(where: { $0.id == id }) else { return }
+            current = original
+        }
+        let normal = inBin ? lastPosition : current
         var position = workspace.position
         position.index = normal
         position.photo = photos.indices.contains(normal) ? photos[normal].id : nil
         position.inBin = inBin
         if inBin {
             position.discarded = selected?.id
-            position.binIndex = index
+            position.binIndex = current
         }
         workspace.position = position
         saveTask?.cancel()
@@ -260,22 +480,68 @@ final class Library {
         catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
     }
 
+    private func warmCache(_ batch: [Photo]) {
+        guard !batch.isEmpty else { return }
+        let disk = cache.disk
+        let total = batch.count * 2
+        cacheProgress = JobProgress(title: "生成缩略图", total: total)
+        warmTask = Task(priority: .utility) {
+            var done = 0
+            for kind in [DiskCache.Kind.thumbnails, .previews] {
+                for photo in batch {
+                    guard !Task.isCancelled else { return }
+                    await disk.warm(photo.id, kind: kind)
+                    guard !Task.isCancelled else { return }
+                    done += 1
+                    if done % 8 == 0 || done == batch.count {
+                        cacheProgress = JobProgress(title: kind == .thumbnails ? "生成缩略图" : "生成预览", done: done, total: total)
+                    }
+                }
+            }
+            cacheProgress = nil
+        }
+    }
+
     func finish() {
+        scanTask?.cancel()
+        warmTask?.cancel()
+        readTask?.cancel()
+        card.finish()
         if saveTask != nil { save() }
         cache.disk.flush()
     }
 
+    private func refreshOptions() {
+        let values = source.compactMap { captures[$0.id] }
+        cameras = Set(values.map(\.camera))
+        lenses = Set(values.map(\.lens))
+        days = Set(values.map(\.day))
+        if let camera = filter.camera { cameras.insert(camera) }
+        if let lens = filter.lens { lenses.insert(lens) }
+        days.formUnion(filter.dates)
+    }
+
     private func loadRatings(_ all: [Photo]) {
         readingRatings = true
+        metadataProgress = JobProgress(title: "读取拍摄信息", total: all.count)
         readTask = Task {
-            defer { if !Task.isCancelled { readingRatings = false } }
+            defer {
+                if !Task.isCancelled {
+                    refreshOptions()
+                    readingRatings = false
+                    metadataProgress = nil
+                }
+            }
             for start in stride(from: 0, to: all.count, by: 96) {
                 guard !Task.isCancelled else { return }
                 let urls = all[start..<min(start + 96, all.count)].map(\.preview)
                 do {
-                    let batch = try await Task.detached(priority: .utility) { try RatingStore.read(urls) }.value
+                    let batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(urls) }.value
                     guard !Task.isCancelled else { return }
-                    for (url, value) in batch where !written.contains(url) { ratings[url] = value }
+                    metadataProgress = JobProgress(title: "读取拍摄信息", done: start + urls.count, total: all.count)
+                    captures.merge(batch.captures) { _, new in new }
+                    for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
+                    updateMatches()
                 } catch {
                     if !Task.isCancelled { issue = error.localizedDescription }
                     return
@@ -285,27 +551,34 @@ final class Library {
     }
 
     func select(_ position: Int, remember: Bool = true) {
-        guard !importing || remember == false else { return }
+        quickFinished = false
+        decision = nil
+        let previous = selected?.id
         index = max(0, min(items.count - 1, position))
+        if previous != selected?.id { quickHintPhoto = nil }
         let nearby: [URL] = [0, 1, -1, 2, -2].compactMap { distance in
             let i = index + distance
             return items.indices.contains(i) ? items[i].id : nil
         }
-        cache.focus(nearby)
-        if remember { rememberSelection() }
+        if !grid { cache.focus(nearby) }
+        if remember && !importing { rememberSelection() }
     }
 
     func toggleBin() {
         guard !moving, !addressWriting, !importing, !exporting else { return }
         endSelection()
+        filter = PhotoFilter()
         if !inBin { lastPosition = index }
         inBin.toggle()
+        refreshOptions()
         select(inBin ? 0 : lastPosition)
+        if mode == .quick && !inBin { activateQuickHintIfNeeded() }
     }
 
     func rate(_ stars: Int) {
         guard canRate, let photo = selected, (0...5).contains(stars) else { return }
         pending[photo.id] = stars
+        if filter.rating != nil { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
             while let (url, value) = pending.first {
@@ -318,6 +591,7 @@ final class Library {
                         try RatingStore.write(value, to: item)
                         return StorageIndex.size(of: item)
                     }.value
+                    fileRevision &+= 1
                     storage.resize(item, bytes: size)
                     ratings[url] = value
                     written.insert(url)
@@ -325,31 +599,77 @@ final class Library {
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
                 if pending[url] == value { pending[url] = nil }
+                if filter.rating != nil { updateMatches() }
             }
             writer = nil
         }
     }
 
+    private func animateRemoval(_ photo: Photo, enabled: Bool) async {
+        guard enabled else { return }
+        deletion += 1
+        withAnimation(.easeIn(duration: 0.2)) { departing = photo.id }
+        try? await Task.sleep(for: .milliseconds(210))
+        departing = nil
+    }
+
+    private struct Removal {
+        let photo: Photo
+        let slot: Int
+        let marked: Bool
+    }
+    @ObservationIgnored private var removals: [Removal] = []
+    private var drainingTrash = false
+
     func discard(animate: Bool) {
         guard canMove, !inBin, let photo = selected else { return }
+        let slot = filter.active ? photos.firstIndex(of: photo) : index
+        guard let slot else { return }
+        let lastQuickPhoto = quick && index + 1 == items.count
+        removals.append(Removal(photo: photo, slot: slot, marked: marked.remove(photo.id) != nil))
+        anchor = nil
+        if animate { deletion += 1 }
+        withAnimation(animate ? .easeOut(duration: 0.14) : nil) {
+            photos.remove(at: slot)
+            if filter.active { filtered.remove(at: index) }
+            select(index, remember: false)
+        }
+        quickFinished = lastQuickPhoto && !items.isEmpty
+        guard !drainingTrash else { return }
+        drainingTrash = true
         moving = true
-        Task {
-            defer { moving = false }
+        Task { await drainRemovals() }
+    }
+
+    private func drainRemovals() async {
+        defer {
+            drainingTrash = false
+            moving = false
+            refreshOptions()
+            rememberSelection()
+        }
+        while let removal = removals.first {
+            let photo = removal.photo
             do {
-                let moved = try await Task.detached { try RecycleBin.discard(photo) }.value
-                guard let i = photos.firstIndex(of: photo) else { return }
-                let position = index
-                if animate && position == i { deletion += 1 }
-                savedIndices[moved.id] = i
-                photos.remove(at: i)
-                anchor = nil
-                marked.remove(photo.id)
+                let moved = try await Task.detached(priority: .userInitiated) { try RecycleBin.discard(photo) }.value
+                removals.removeFirst()
+                savedIndices[moved.id] = removal.slot
+                fileRevision &+= 1
                 storage.move(photo, to: moved, restoring: false)
                 discarded.insert(moved, at: 0)
                 moveAddress(from: photo.id, to: moved.id)
                 transferRating(from: photo, to: moved)
-                select(position > i ? position - 1 : position)
-            } catch { issue = error.localizedDescription }
+            } catch {
+                // Undo uncommitted removals in reverse so their original offsets remain valid.
+                for entry in removals.reversed() {
+                    photos.insert(entry.photo, at: entry.slot)
+                    if selecting && entry.marked { marked.insert(entry.photo.id) }
+                }
+                removals.removeAll()
+                rebuild(keeping: photo.id, fallback: index)
+                issue = "\(photo.name) 移入回收站失败，已停止后续删除。\n\(error.localizedDescription)"
+                return
+            }
         }
     }
 
@@ -360,6 +680,7 @@ final class Library {
             defer { moving = false }
             do {
                 let original = try await Task.detached { try RecycleBin.restore(photo) }.value
+                let current = selected?.id
                 discarded.removeAll { $0 == photo }
                 let slot = min(savedIndices.removeValue(forKey: photo.id) ?? photos.count, photos.count)
                 photos.insert(original, at: slot)
@@ -367,7 +688,9 @@ final class Library {
                 moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
                 lastPosition = slot
-                select(inBin ? index : slot)
+                refreshOptions()
+                rebuild(keeping: inBin ? current : original.id, fallback: inBin ? index : slot)
+                rememberSelection()
             } catch { issue = error.localizedDescription }
         }
     }
@@ -377,7 +700,7 @@ final class Library {
         deleteCandidate = photo
     }
 
-    func deletePermanently(_ photo: Photo) {
+    func deletePermanently(_ photo: Photo, animate: Bool = false) {
         guard inBin, !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
         deleteCandidate = nil
         moving = true
@@ -385,7 +708,10 @@ final class Library {
             defer { moving = false }
             do {
                 try await Task.detached { try RecycleBin.delete(photo) }.value
-                let position = discarded.firstIndex(of: photo) ?? index
+                await animateRemoval(photo, enabled: animate)
+                let current = selected?.id
+                workspace.transforms?[photo.id.path] = nil
+                captures[photo.id] = nil
                 discarded.removeAll { $0 == photo }
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
@@ -394,20 +720,30 @@ final class Library {
                     workspace.addresses = addresses.isEmpty ? nil : addresses
                     save()
                 }
-                select(position)
+                refreshOptions()
+                rebuild(keeping: current, fallback: index)
+                rememberSelection()
             } catch { issue = error.localizedDescription }
         }
     }
 
     private func transferRating(from old: Photo, to new: Photo) {
+        if let edit = workspace.transforms?.removeValue(forKey: old.id.path) {
+            workspace.transforms?[new.id.path] = edit
+        }
+        captures[new.id] = captures.removeValue(forKey: old.id)
         if let stars = ratings.removeValue(forKey: old.id) {
             ratings[new.id] = stars
             written.insert(new.id)
         } else {
             let currentCache = cache
             Task {
-                let result = try? await Task.detached { try RatingStore.read([new.id]) }.value
-                if cache === currentCache, ratings[new.id] == nil { ratings[new.id] = result?[new.id] }
+                let result = try? await Task.detached { try RatingStore.readBatch([new.id]) }.value
+                if cache === currentCache, ratings[new.id] == nil {
+                    ratings[new.id] = result?.ratings[new.id]
+                    captures[new.id] = result?.captures[new.id]
+                    updateMatches()
+                }
             }
         }
     }
@@ -420,20 +756,20 @@ final class Library {
     }
 
     func pick(_ position: Int, modifiers: NSEvent.ModifierFlags) {
-        guard !inBin, !importing, photos.indices.contains(position) else { select(position); return }
+        guard !inBin, items.indices.contains(position) else { select(position); return }
         if modifiers.contains(.shift) {
             selecting = true
             let start = anchor ?? index
             anchor = start
             let range = min(start, position)...max(start, position)
             if !modifiers.contains(.command) { marked.removeAll() }
-            marked.formUnion(photos[range].map(\.id))
+            marked.formUnion(items[range].map(\.id))
         } else if selecting || modifiers.contains(.command) {
-            if !selecting && modifiers.contains(.command), let current = selected, current.id != photos[position].id {
+            if !selecting && modifiers.contains(.command), let current = selected, current.id != items[position].id {
                 marked.insert(current.id)
             }
             selecting = true
-            let url = photos[position].id
+            let url = items[position].id
             if !marked.insert(url).inserted { marked.remove(url) }
             anchor = position
         } else {
@@ -443,19 +779,15 @@ final class Library {
     }
 
     func beginSelection(all: Bool = false) {
-        guard !inBin, !photos.isEmpty else { return }
+        guard !inBin, !items.isEmpty else { return }
         selecting = true
         anchor = index
-        marked = all ? Set(photos.map(\.id)) : []
+        marked = all ? Set(items.map(\.id)) : []
     }
 
     func endSelection() {
         selecting = false
         anchor = nil
         marked.removeAll()
-    }
-
-    func reveal() {
-        if let selected { NSWorkspace.shared.activateFileViewerSelecting(selected.files) }
     }
 }

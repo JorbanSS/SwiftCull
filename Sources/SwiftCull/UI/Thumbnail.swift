@@ -2,9 +2,9 @@ import SwiftUI
 
 struct Thumbnail: View {
     let photo: Photo
+    let transform: PhotoTransform
     let selected: Bool
     let cache: PreviewCache
-    let height: Double
     let index: Int
     let selecting: Bool
     let marked: Bool
@@ -12,26 +12,19 @@ struct Thumbnail: View {
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
-    private var blurScale: CGFloat {
-        CGFloat(max(2.2, 1 + 80 / height))
+    private var background: Color {
+        selected || marked
+            ? Color(.sRGB, red: 202/255, green: 202/255, blue: 203/255)
+            : Color(.sRGB, red: 146/255, green: 146/255, blue: 145/255)
     }
 
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Color.secondary.opacity(0.12)
+    func label(image thumbnail: CGImage?) -> some View {
+        background.aspectRatio(1, contentMode: .fit)
+            .overlay {
                 if let thumbnail {
-                    Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
-                        .scaleEffect(blurScale).blur(radius: 10)
-                    Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
+                    OrientedPhoto(image: thumbnail, transform: transform).padding(4)
                 } else {
                     Image(systemName: "photo").foregroundStyle(.secondary)
-                }
-            }.frame(width: height, height: height)
-            .clipShape(.rect(cornerRadius: 6))
-            .overlay {
-                if selected {
-                    RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.56).opacity(0.3))
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -51,16 +44,19 @@ struct Thumbnail: View {
                 if selecting {
                     Image(systemName: marked ? "checkmark.circle.fill" : "circle")
                         .font(.title3).symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color.accentColor)
+                        .foregroundStyle(.white, Color(nsColor: .systemBlue))
                         .background(.black.opacity(0.45), in: .circle).padding(4)
                 }
             }
-            .padding(3)
-        }
+            .contentShape(.rect)
+    }
+
+    var body: some View {
+        Button(action: action) { label(image: thumbnail) }
         .buttonStyle(.plain)
+        .focusable(false)
         .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help("按住 ⌘ 多选，按住 ⇧ 连选。右键在访达中显示。")
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }
 }

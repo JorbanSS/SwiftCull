@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CoreGraphics
+import CoreImage
 import ImageIO
 import MapKit
 @testable import SwiftCull
@@ -39,6 +40,203 @@ private struct Fixture {
         try #require(CGImageDestinationFinalize(dest))
         return url
     }
+}
+
+@Test func privateExportsKeepOnlyOpticsAndExposure() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let source = try f.jpeg("private.jpg")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-LensModel=Test Optics", "-SerialNumber=123456789",
+                               "-LensSerialNumber=987654321", "-GPSLatitude=25", "-GPSLatitudeRef=N",
+                               "-GPSLongitude=119", "-GPSLongitudeRef=E", "-Artist=Secret", "-XMP:Description=Secret"], files: [source])
+    let original = try Data(contentsOf: source)
+    let originalTags = String(decoding: try PhotoMetadata.run(["-j", "-G1", "-a", "-EXIF:all", "-XMP:all", "-GPS:all"], files: [source]), as: UTF8.self)
+    for key in ["GPSLatitude", "SerialNumber", "DateTimeOriginal"] { #expect(originalTags.contains(key), "Fixture lacks \(key): \(originalTags)") }
+    let options = ImageEncoder.Options(redact: true)
+    for format in PhotoExporter.Format.allCases {
+        let directory = f.root.appending(path: format.rawValue, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let report = await PhotoExporter.run([Photo(preview: source)], format: format, destination: directory, options: options)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        if !format.supportsRedaction {
+            #expect(files.isEmpty && report.failures.count == 1)
+            continue
+        }
+        try #require(report.completed == 1)
+        let tags = try PhotoMetadata.run(["-j", "-G1", "-a", "-EXIF:all", "-XMP:all", "-IPTC:all", "-GPS:all", "-MakerNotes:all"], files: files)
+        let text = String(decoding: tags, as: UTF8.self)
+        #expect(text.contains("Test Optics"), "\(format) \(text)")
+        #expect(text.contains("ExposureTime"), "\(format) \(text)")
+        for key in ["GPS", "SerialNumber", "DateTimeOriginal", "Secret", "CreateDate", "ModifyDate"] {
+            #expect(!text.contains(key), "\(format) leaked \(key)")
+        }
+    }
+    #expect(try Data(contentsOf: source) == original)
+}
+
+@MainActor
+private final class ExportJobHolder {
+    var task: Task<PhotoExporter.Report, Never>?
+}
+
+@Test @MainActor func cancelledCardExportTracksCreatedFiles() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<8 { _ = try f.jpeg("\(n).jpg") }
+    let photos = try Catalog.scan(f.root, recursive: false).photos
+    let folder = f.root.appending(path: "copy-out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let holder = ExportJobHolder()
+    let task = Task {
+        await PhotoExporter.run(photos, format: .originals, destination: folder, cardProgress: { completed, _ in
+            if completed == 1 { holder.task?.cancel() }
+        })
+    }
+    holder.task = task
+    let report = await task.value
+    #expect(report.cancelled)
+    #expect(report.files == 1 && report.created.count == 1)
+    #expect(FileManager.default.fileExists(atPath: try #require(report.created.first?.path)))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+}
+
+@Test @MainActor func cardCopyAddsDestinationFolderWithoutChangingBrowse() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let source = f.root.appending(path: "source", directoryHint: .isDirectory)
+    let destination = f.root.appending(path: "copied", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+    _ = try f.jpeg("source/1.jpg")
+    _ = try f.jpeg("source/2.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(source, recursive: false)
+    try await settle(library)
+    library.browse(.init(url: source, recursive: false))
+    try await settle(library)
+    library.filter.dates = ["2026-12-15"]
+    let deadline = ContinuousClock.now + .seconds(12)
+    while library.readingRatings { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(20)) }
+    #expect(library.items.count == 2)
+    let transfer = library.card
+    transfer.scan(source)
+    while (transfer.progress != nil || transfer.matches.count != 2) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(transfer.matches.count == 2)
+    transfer.copy(to: destination)
+    while transfer.copying && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(transfer.result?.contains("拷卡结束") == true)
+    while !(library.folders.contains { $0.id == destination }
+            && library.storage.folders[destination]?.count == 2
+            && library.photos.count == 4) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(library.folders.map(\.id) == [source, destination])
+    #expect(library.storage.folders[destination]?.count == 2)
+    #expect(library.photos.count == 4)
+    #expect(library.workspace.active == source)
+    #expect(library.filter.dates == ["2026-12-15"])
+    #expect(library.issue == nil)
+}
+
+@Test @MainActor func cardCopyAndDateSelection() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let card = f.root.appending(path: "card", directoryHint: .isDirectory)
+    let target = f.root.appending(path: "out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: card.appending(path: "DCIM"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let a = try f.jpeg("card/DCIM/a.jpg")
+    let raw = try f.copy("DNG.dng", as: "card/DCIM/a.dng")
+    let b = try f.jpeg("card/DCIM/b.jpg")
+    let c = try f.jpeg("card/DCIM/c.jpg")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-DateTimeOriginal=2026:12:16 10:30:00"], files: [b])
+    _ = try PhotoMetadata.run(["-overwrite_original", "-DateTimeOriginal=2026:12:17 10:30:00"], files: [c])
+    let transfer = CardTransfer()
+    transfer.scan(card)
+    let deadline = ContinuousClock.now + .seconds(15)
+    while transfer.progress != nil { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
+    #expect(transfer.matches.count == 3)
+    transfer.filter.dates = ["2026-12-15", "2026-12-17"]
+    #expect(transfer.matches.map(\.id) == [a, c])
+    transfer.copy(to: card)
+    #expect(!transfer.copying && transfer.result != nil)
+    for _ in 0..<2 {
+        transfer.copy(to: target)
+        #expect(transfer.copying)
+        while transfer.copying { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 6)
+    #expect(try Data(contentsOf: target.appending(path: "a (2).dng")) == Data(contentsOf: raw))
+    #expect(!FileManager.default.fileExists(atPath: target.appending(path: "b.jpg").path))
+}
+
+@Test @MainActor func excludedSubfolderPersistsAndCanBeReadded() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let child = f.root.appending(path: "nested", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+    let original = try f.jpeg("nested/inside.jpg")
+    _ = try f.jpeg("outside.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: true)
+    try await settle(library)
+    library.remove(.init(url: child, recursive: true))
+    try await settle(library)
+    #expect(library.items.count == 1 && library.storage.total.count == 1)
+    #expect(FileManager.default.fileExists(atPath: original.path))
+    #expect(try Workspace.read(from: f.session).excluded?.contains(child) == true)
+    library.open(child, recursive: true)
+    try await settle(library)
+    #expect(library.items.count == 2)
+}
+
+@Test func gridFillsAvailableWidth() {
+    for width in [320.0, 359, 678.5, 849, 1024, 1650] {
+        for count in [1, 4, 6, 12, 16] {
+            let layout = GridLayout(width: width, requested: count)
+            #expect(layout.columns == min(count, Int((width - 18) / 60)))
+            #expect(abs(CGFloat(layout.columns) * layout.stride + 18 - width) < 0.001)
+            #expect(layout.stride >= 60)
+        }
+    }
+}
+
+@Test @MainActor func recursiveSidebarScopeAndRestore() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let child = f.root.appending(path: "album", directoryHint: .isDirectory)
+    let leaf = child.appending(path: "detail", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+    _ = try f.jpeg("cover.jpg")
+    _ = try f.jpeg("album/frame.jpg")
+    let closeUp = try f.jpeg("album/detail/close.jpg")
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: true)
+    try await settle(model)
+    #expect(model.storage.children[nil] == [f.root])
+    #expect(model.storage.children[f.root] == [child])
+    #expect(model.storage.children[child] == [leaf])
+    #expect(model.storage.folders[child]?.count == 2)
+    model.browse(.init(url: leaf, recursive: true))
+    try await settle(model)
+    #expect(model.items.map(\.id) == [closeUp])
+    #expect(model.folders.count == 1)
+    model.discard(animate: false)
+    try await settle(model)
+    #expect(model.storage.folders[child]?.count == 1)
+    #expect(model.storage.folders[leaf]?.count == 0)
+    model.restore(try #require(model.discarded.first))
+    try await settle(model)
+    #expect(model.storage.folders[child]?.count == 2)
+    model.remove(try #require(model.folders.first))
+    try await settle(model)
+    #expect(model.workspace.active == nil)
+    #expect(model.storage.children.isEmpty)
 }
 
 @Test func scanAndPair() throws {
@@ -269,7 +467,7 @@ private func settle(_ library: Library) async throws {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
-    #expect(library.issue == nil)
+    #expect(library.issue == nil, "\(library.issue ?? "")")
 }
 
 @Test @MainActor func restartAndFolderPositions() async throws {
@@ -354,6 +552,56 @@ private func settle(_ library: Library) async throws {
     third.toggleBin()
     #expect(third.selected?.name == "b.jpg")
     third.finish()
+}
+
+@Test @MainActor func navigationDuringImportRestartsBackgroundScan() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let album = f.root.appending(path: "album", directoryHint: .isDirectory)
+    let extra = f.root.appending(path: "extra", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: extra, withIntermediateDirectories: true)
+    _ = try f.jpeg("album/a.jpg")
+    _ = try f.jpeg("album/b.jpg")
+    _ = try f.jpeg("extra/c.jpg")
+    for n in 0..<80 {
+        try FileManager.default.createDirectory(at: f.root.appending(path: "bulk/\(n)", directoryHint: .isDirectory), withIntermediateDirectories: true)
+    }
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: true)
+    #expect(library.importing)
+    library.open(extra, recursive: false)
+    #expect(library.folders.count == 2)
+    library.browse(.init(url: album, recursive: true))
+    try await settle(library)
+    #expect(library.items.count == 2 && library.items.allSatisfy { $0.id.path.contains("/album/") })
+    #expect(library.folders.count == 2)
+}
+
+@Test @MainActor func importWarmsCachesInBackground() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let first = try f.jpeg("1.jpg", width: 640, height: 480)
+    _ = try f.jpeg("2.jpg", width: 480, height: 640)
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.importing || library.cacheProgress != nil {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.issue == nil)
+    for kind in [DiskCache.Kind.thumbnails, .previews] {
+        let folder = f.cacheRoot.appending(path: kind.rawValue)
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".scache") }
+        #expect(files.count == 2)
+    }
+    let disk = DiskCache(root: f.cacheRoot)
+    #expect(await disk.load(Photo(preview: first).id, kind: .thumbnails)?.image?.width == 220)
+    #expect(await disk.load(Photo(preview: first).id, kind: .previews)?.image?.width == 640)
+    #expect(disk.hits[.thumbnails] == 1 && disk.hits[.previews] == 1)
 }
 
 @Test @MainActor func cacheRoundTripAndCleanup() async throws {
@@ -514,7 +762,7 @@ private func settle(_ library: Library) async throws {
     #expect(reopened.discarded.first != target)
 }
 
-@Test func sixExportFormats() async throws {
+@Test func allExportFormats() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("a.jpg", width: 3500, height: 2100)
@@ -530,7 +778,7 @@ private func settle(_ library: Library) async throws {
         #expect(summary.missingRaw == (format.requiresRaw ? 1 : 0))
         let expected = switch format {
         case .raw: 1
-        case .png, .jpeg: 2
+        case .png, .jpeg, .heic, .tiff: 2
         default: 3
         }
         #expect(summary.files == expected)
@@ -566,14 +814,37 @@ private func settle(_ library: Library) async throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 3)
 }
 
-@Test @MainActor func wheelDirectionAndThreshold() {
-    var wheel = PhotoWheel.Steps()
-    #expect(wheel.consume(delta: -1, precise: false, timestamp: 0, began: false) == 1)
-    #expect(wheel.consume(delta: 1, precise: false, timestamp: 1, began: false) == -1)
-    #expect(wheel.consume(delta: -20, precise: true, timestamp: 2, began: true) == 0)
-    #expect(wheel.consume(delta: -25, precise: true, timestamp: 2.01, began: false) == 1)
-    #expect(wheel.consume(delta: 25, precise: true, timestamp: 3, began: true) == 0)
-    #expect(wheel.consume(delta: 25, precise: true, timestamp: 3.5, began: false) == 0)
+@Test @MainActor func sharedFiltersAndNavigation() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    _ = try f.jpeg("1.jpg")
+    let second = try f.jpeg("2.jpg")
+    let third = try f.jpeg("3.jpg")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-Model=Test Camera", "-LensModel=Test Lens",
+                               "-IFD0:Rating=4"], files: [second, third])
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    while model.importing || model.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    model.filter = PhotoFilter(rating: 4, camera: "Test Camera", lens: "Test Lens", day: "2026-12-15")
+    #expect(model.items.map(\.id) == [second, third])
+    model.grid = true
+    model.pick(1, modifiers: [])
+    #expect(model.selected?.id == third)
+    model.pick(0, modifiers: .shift)
+    #expect(model.marked == [second, third])
+    model.grid = false
+    model.endSelection()
+    model.discard(animate: true)
+    while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.selected?.id == third)
+    #expect(model.deletion == 1)
+    model.rate(1)
+    while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.items.isEmpty)
+    model.filter = PhotoFilter()
+    #expect(model.items.count == 2)
+    #expect(model.issue == nil)
 }
 
 @Test func stageZoomTracksPinchAnchor() {
@@ -867,4 +1138,279 @@ private func settle(_ library: Library) async throws {
     let resolved = await search.resolve(query: "Apple Park Cupertino")
     #expect(resolved != nil)
     #expect(resolved?.coordinate != nil)
+}
+
+@Test func starComparisons() {
+    for (comparison, expected) in [(PhotoFilter.Comparison.equal, [3]), (.atLeast, [3, 4, 5]),
+                                   (.atMost, [0, 1, 2, 3]), (.different, [0, 1, 2, 4, 5])] {
+        let filter = PhotoFilter(comparison: comparison, rating: 3)
+        #expect((0...5).filter { filter.matches(nil, stars: $0) } == expected)
+        #expect(!filter.matches(nil, stars: nil))
+    }
+    #expect(!PhotoFilter(comparison: .different).active)
+}
+
+@Test @MainActor func transformsAndExportSelection() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let first = try f.jpeg("1.jpg")
+    let original = try Data(contentsOf: first)
+    _ = try f.jpeg("2.jpg")
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    while model.importing || model.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.exportPhotos.count == 2)
+    model.pick(0, modifiers: .command)
+    #expect(model.exportPhotos.map(\.id) == [first])
+    let photo = try #require(model.selected)
+    model.transformCurrent(.rotate)
+    model.transformCurrent(.horizontal)
+    #expect(model.transform(for: photo).orientation == .leftMirrored)
+    model.transformCurrent(.vertical)
+    #expect(model.transform(for: photo).orientation == .left)
+    model.save()
+    let saved = try Workspace.read(from: f.session)
+    #expect(saved.transforms?[first.path] == model.transform(for: photo))
+    let folder = f.root.appending(path: "export", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    for format in [PhotoExporter.Format.jpeg, .png, .originals] {
+        let report = await PhotoExporter.run(model.exportPhotos, format: format, destination: folder,
+                                             transforms: saved.transforms ?? [:])
+        #expect(report.completed == 1)
+        let result = folder.appending(path: format == .png ? "1.png" : "1.jpg")
+        let bytes = try Data(contentsOf: result)
+        #expect(report.bytes == Int64(bytes.count))
+        if format == .originals {
+            #expect(bytes == original)
+        } else {
+            let image = try #require(Preview(url: result, small: false).image)
+            #expect(image.width == 180 && image.height == 320)
+        }
+        try FileManager.default.removeItem(at: result)
+    }
+    #expect(try Data(contentsOf: first) == original)
+    model.pick(0, modifiers: .command)
+    #expect(!model.canExport)
+    model.endSelection()
+    model.discard(animate: false)
+    while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    let moved = try #require(model.discarded.first)
+    #expect(model.transform(for: moved).orientation == .left)
+    model.restore(moved)
+    while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    model.transformCurrent(.rotate)
+    #expect(model.transform(for: photo) == PhotoTransform())
+}
+
+@Test @MainActor func folderListBinAndEmptyFilter() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let sub = f.root.appending(path: "other", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+    _ = try f.jpeg("a.jpg")
+    let other = try f.jpeg("other/b.jpg")
+    let model = f.library()
+    defer { model.finish() }
+    model.open([f.root, sub], recursive: false)
+    try await settle(model)
+    model.discard(animate: false)
+    try await settle(model)
+    model.browse(model.folders[1])
+    try await settle(model)
+    #expect(model.selected?.id == other)
+    #expect(model.discarded.isEmpty)
+    #expect(model.storage.bin.count == 1)
+    model.browseBin()
+    try await settle(model)
+    #expect(model.inBin && model.workspace.active == nil)
+    #expect(model.selected?.name == "a.jpg")
+    model.browse(nil)
+    try await settle(model)
+    #expect(!model.inBin && model.selected?.id == other)
+    for grid in [false, true] {
+        model.grid = grid
+        model.filter = PhotoFilter(camera: "missing")
+        #expect(model.selected == nil && model.grid == grid)
+        #expect(!model.canRate && !model.canMove && !model.canExport)
+        model.filter = PhotoFilter()
+        #expect(model.selected?.id == other && model.grid == grid)
+    }
+}
+
+@Test func stagePanAndWheelAnchor() {
+    var zoom = StageZoom()
+    let viewport = CGSize(width: 800, height: 600)
+    zoom.pan(from: .zero, by: CGSize(width: 40, height: -20), viewport: viewport)
+    let center = CGPoint(x: 400, y: 300)
+    zoom.magnify(from: zoom, anchor: CGPoint(x: 440, y: 280), center: center, magnification: 2)
+    #expect(zoom.offset == CGSize(width: 40, height: -20))
+    zoom.pan(from: zoom.offset, by: CGSize(width: 5000, height: -5000), viewport: viewport)
+    #expect(abs(zoom.offset.width) < viewport.width)
+    #expect(abs(zoom.offset.height) < viewport.height)
+    zoom.reset()
+    #expect(zoom.offset == .zero)
+}
+
+@Test @MainActor func quickHintShowsOnceOnFirstPhotoPerLaunch() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<3 { _ = try f.jpeg("\(n).jpg") }
+    let library = f.library()
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let first = try #require(library.selected?.id)
+    library.mode = .quick
+    #expect(library.quickHintPhoto == first)
+    library.select(1)
+    #expect(library.quickHintPhoto == nil)
+    library.select(0)
+    #expect(library.quickHintPhoto == nil)
+    library.mode = .preview
+    library.mode = .quick
+    #expect(library.quickHintPhoto == nil)
+    library.finish()
+
+    let reopened = f.library()
+    defer { reopened.finish() }
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    reopened.mode = .quick
+    #expect(reopened.quickHintPhoto != nil)
+    #expect(reopened.quickHintPhoto == reopened.selected?.id)
+}
+
+@Test @MainActor func quickDecisionRouting() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for i in 1...3 { _ = try f.jpeg("\(i).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    model.requestDecision(.discard, animate: true)
+    try await settle(model)
+    #expect(model.deletion == 0)
+    #expect(model.discarded.count == 1)
+    model.mode = .quick
+    model.requestDecision(.discard, animate: true)
+    #expect(model.decision == .discard)
+    #expect(model.discarded.count == 1)
+    model.mode = .preview
+    #expect(model.decision == nil)
+    model.mode = .quick
+    model.select(1)
+    model.discard(animate: false)
+    try await settle(model)
+    #expect(model.quickFinished && !model.canMove)
+    model.select(0)
+    #expect(!model.quickFinished && model.canMove)
+    model.toggleBin()
+    #expect(!model.quick)
+}
+
+@Test func exportCompressionPreviewAndSizeLimit() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let file = try f.jpeg("image.jpg", width: 1600, height: 1000)
+    let photo = Photo(preview: file)
+    let folder = f.root.appending(path: "converted", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    for format in [PhotoExporter.Format.jpeg, .heic, .png, .tiff] {
+        let options = ImageEncoder.Options(quality: 72, limitKB: format.lossy ? 150 : nil)
+        let preview = try await ImageEncoder.compare(photo, transform: PhotoTransform(), format: format, options: options)
+        #expect(preview.before.width == 1600 && preview.after.height == 1000)
+        let result = await PhotoExporter.run([photo], format: format, destination: folder, options: options)
+        #expect(result.completed == 1)
+        #expect(abs(result.bytes - Int64(preview.bytes)) < 1024)
+        if format.lossy { #expect(result.bytes <= 150_000) }
+    }
+    let scanned = try Catalog.scan(folder, recursive: false)
+    #expect(scanned.photos.count == 4)
+    let png = try #require(scanned.photos.first { $0.format == "PNG" })
+    let converted = await PhotoExporter.run([png], format: .jpeg, destination: folder, options: .init(quality: 80))
+    #expect(converted.files == 1)
+    let failed = await PhotoExporter.run([photo], format: .jpeg, destination: folder, options: .init(limitKB: 1))
+    #expect(failed.files == 0 && failed.failures.count == 1)
+}
+
+@Test @MainActor func rapidRemovalAndRollback() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<7 { _ = try f.jpeg("\(n).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    let original = model.items
+    model.grid = true
+    for n in 0..<4 {
+        #expect(model.selected == original[n])
+        model.requestDecision(.discard, animate: true)
+    }
+    #expect(model.items == Array(original.dropFirst(4)))
+    try await settle(model)
+    #expect(model.discarded.count == 4)
+    #expect(model.storage.total.count == 3)
+    let remaining = model.items
+    try FileManager.default.moveItem(at: remaining[0].id, to: f.root.appending(path: "unavailable.tmp"))
+    model.discard(animate: false)
+    model.discard(animate: false)
+    while model.moving { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.issue != nil)
+    #expect(model.items == remaining)
+    #expect(model.discarded.count == 4)
+    #expect(FileManager.default.fileExists(atPath: remaining[1].id.path))
+}
+
+@Test func watermarkPlacementAlphaAndPresets() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let context = CIContext()
+    let extent = CGRect(x: 0, y: 0, width: 600, height: 400)
+    let base = CIImage(color: .black).cropped(to: extent)
+    let logo = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.5))
+        .cropped(to: CGRect(x: 0, y: 0, width: 40, height: 20))
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    let png = try #require(context.pngRepresentation(of: logo, format: .RGBA8, colorSpace: space))
+    var mark = Watermark(kind: .png, png: png, width: 20)
+    for position in 0..<9 {
+        mark.position = position
+        let frame = mark.frame(in: extent, aspect: 2)
+        #expect(frame.width == 120 && frame.height == 60)
+        #expect(frame.midX == [72.0, 300, 528][position % 3])
+        #expect(frame.midY == [358.0, 200, 42][position / 3])
+        let output = try mark.applying(to: base, context: context)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        context.render(output, toBitmap: &pixel, rowBytes: 4,
+                       bounds: CGRect(x: frame.midX, y: frame.midY, width: 1, height: 1), format: .RGBA8, colorSpace: space)
+        #expect(pixel[0] > 100 && pixel[0] < 240 && pixel[3] == 255)
+    }
+    let store = WatermarkPresets(file: f.root.appending(path: "presets.plist"))
+    try store.save(["Logo": mark])
+    #expect(try store.read()["Logo"] == mark)
+    #expect(throws: FileIssue.self) { try Watermark.decode(Data([1, 2, 3])) }
+}
+
+@Test func adaptiveTextWatermarkAndExport() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let context = CIContext()
+    let extent = CGRect(x: 0, y: 0, width: 600, height: 400)
+    let mark = Watermark(kind: .text, text: "摄影 2026", shadow: true, position: 4, width: 50)
+    for dark in [true, false] {
+        let base = CIImage(color: dark ? .black : .white).cropped(to: extent)
+        let output = try mark.applying(to: base, context: context)
+        let rect = CGRect(x: 150, y: 150, width: 300, height: 100)
+        var pixels = [UInt8](repeating: 0, count: 300 * 100 * 4)
+        context.render(output, toBitmap: &pixels, rowBytes: 1200, bounds: rect, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        #expect(stride(from: 0, to: pixels.count, by: 4).contains { dark ? pixels[$0] > 230 : pixels[$0] < 25 })
+    }
+    let photo = try Photo(preview: f.jpeg("sample.jpg"))
+    let original = try Data(contentsOf: photo.id)
+    let options = ImageEncoder.Options(watermark: mark)
+    let pair = try await ImageEncoder.compare(photo, transform: .init(), format: .png, options: options)
+    let report = await PhotoExporter.run([photo], format: .png, destination: f.root, options: options)
+    #expect(report.completed == 1 && report.bytes == pair.bytes)
+    #expect(try Data(contentsOf: photo.id) == original)
 }

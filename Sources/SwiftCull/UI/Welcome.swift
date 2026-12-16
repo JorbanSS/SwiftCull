@@ -27,12 +27,12 @@ struct Welcome: View {
                 }
             }
             Spacer()
-            HStack(spacing: 26) {
+            HStack(spacing: 12) {
                 Text("←  →  切换照片")
                 Text("1 – 5  评星")
                 Text("0  取消星级")
                 Text("⌫  移入回收站")
-            }.font(.callout).foregroundStyle(.secondary).padding(.bottom, 24)
+            }.font(.callout).foregroundStyle(.secondary).padding(.bottom, 24).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

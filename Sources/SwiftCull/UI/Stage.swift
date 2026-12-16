@@ -34,6 +34,13 @@ struct StageZoom: Equatable {
                 magnification: Self.doubleTapScale / start.scale)
     }
 
+    mutating func pan(from start: CGSize, by delta: CGSize, viewport: CGSize) {
+        let x = viewport.width * (scale - 0.25) / 2
+        let y = viewport.height * (scale - 0.25) / 2
+        offset.width = min(x, max(-x, start.width + delta.width))
+        offset.height = min(y, max(-y, start.height + delta.height))
+    }
+
     mutating func reset() {
         self = StageZoom()
     }
@@ -48,13 +55,16 @@ struct Stage: View {
     let photo: Photo
     let preview: Preview?
     let cache: PreviewCache
-    let deletion: Int
+    let active: Bool
+    let transform: PhotoTransform
     let showOverlay: Bool
+    var card = false
+    var displacement: CGFloat = 0
+    var swipe: ((NSEvent) -> Void)?
+    var dragCard: ((CGFloat, Bool) -> Void)?
     @ViewState private var zoom = StageZoom()
+    @ViewState private var dragStart: CGSize?
     @ViewState private var pinch: PinchSession?
-    @ViewState private var last: CGImage?
-    @ViewState private var outgoing: CGImage?
-    @ViewState private var outgoingID = 0
     @Environment(\.colorScheme) private var colorScheme
 
     private var canvas: Color {
@@ -68,9 +78,23 @@ struct Stage: View {
             let image = preview?.image ?? cache.cached(photo.id, thumbnail: true)?.image
             let center = CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
             ZStack {
-                canvas
+                if !card { canvas } else { Color.clear }
                 if let image {
-                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    OrientedPhoto(image: image, transform: transform)
+                        .overlay {
+                            if card {
+                                (displacement < 0 ? Color.red : Color.green)
+                                    .opacity(min(0.66, abs(displacement) * 1.15))
+                            }
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if card && showOverlay {
+                                PhotoOverlay(name: photo.name, info: preview?.info)
+                                    .padding(16).allowsHitTesting(false)
+                            }
+                        }
+                        .clipShape(.rect(cornerRadius: card ? 16 : 0))
+                        .padding(card ? 22 : 0)
                         .scaleEffect(zoom.scale)
                         .offset(zoom.offset)
                         .accessibilityLabel(photo.name)
@@ -80,29 +104,18 @@ struct Stage: View {
                     ContentUnavailableView("无法预览照片", systemImage: "photo.badge.exclamationmark",
                         description: Text("文件可能损坏，或当前系统不支持此 RAW 格式。"))
                 }
-                if let outgoing {
-                    let version = outgoingID
-                    Image(decorative: outgoing, scale: 1).resizable().scaledToFit()
-                        .keyframeAnimator(initialValue: 1.0, repeating: false) { view, value in
-                            view.scaleEffect(0.86 + 0.14 * value).opacity(value)
-                        } keyframes: { _ in
-                            CubicKeyframe(0, duration: 0.17)
-                        }
-                        .task {
-                            try? await Task.sleep(for: .milliseconds(190))
-                            if !Task.isCancelled, version == outgoingID { self.outgoing = nil }
-                        }
-                        .id(version)
-                }
             }
             .clipped()
             .overlay(alignment: .topLeading) {
-                if showOverlay, image != nil {
+                if !card, showOverlay, image != nil {
                     PhotoOverlay(name: photo.name, info: preview?.info)
                         .padding(20)
                         .allowsHitTesting(false)
                 }
             }
+            .rotationEffect(.degrees(12 * displacement))
+            .offset(x: displacement * proxy.size.width * 1.12,
+                    y: displacement * displacement * proxy.size.height * 0.74)
             .contentShape(.rect)
             .onTapGesture(count: 2) { point in
                 pinch = nil
@@ -131,16 +144,45 @@ struct Stage: View {
                         if !zoom.isZoomed { zoom.reset() }
                     }
             )
-            .help("触控板捏合缩放，双击放大或还原")
+            .simultaneousGesture(DragGesture(minimumDistance: 2)
+                .onChanged { drag in
+                    if let dragCard, !zoom.isZoomed {
+                        dragCard(drag.translation.width, false)
+                        return
+                    }
+                    let start = dragStart ?? zoom.offset
+                    dragStart = start
+                    zoom.pan(from: start, by: drag.translation, viewport: proxy.size)
+                }
+                .onEnded { drag in
+                    if !zoom.isZoomed { dragCard?(drag.translation.width, true) }
+                    dragStart = nil
+                })
+            .background {
+                if active {
+                    let viewport = proxy.size
+                    PhotoWheel { event, point in
+                        if event.modifierFlags.contains(.command) {
+                            let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.008 : 0.12)
+                            zoom.magnify(from: zoom, anchor: point, center: center, magnification: exp(delta))
+                        } else if event.hasPreciseScrollingDeltas {
+                            if !zoom.isZoomed, let swipe {
+                                swipe(event)
+                                return true
+                            }
+                            let delta = CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY)
+                            zoom.pan(from: zoom.offset, by: delta, viewport: viewport)
+                        } else { return false }
+                        return true
+                    }
+                }
+            }
         }
-        .onChange(of: deletion) {
-            outgoing = last
-            outgoingID = deletion
-        }
+        .onChange(of: transform) { pinch = nil; zoom.reset() }
         .onChange(of: photo.id) {
+            dragStart = nil
             pinch = nil
             zoom.reset()
         }
-        .onChange(of: preview?.image, initial: true) { last = preview?.image }
     }
 }

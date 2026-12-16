@@ -14,6 +14,7 @@ struct HistogramView: View {
                 context.stroke(line, with: .color(.white.opacity(0.14)), lineWidth: 0.6)
             }
             guard let histogram else { return }
+            var overlap = context
             context.blendMode = .plusLighter
             for (bins, color) in zip(histogram.channels, colors) {
                 var area = Path()
@@ -25,9 +26,11 @@ struct HistogramView: View {
                 }
                 area.addLine(to: CGPoint(x: size.width, y: size.height))
                 area.closeSubpath()
+                overlap.clip(to: area)
                 context.fill(area, with: .color(color.opacity(0.56)))
                 context.stroke(area, with: .color(color.opacity(0.9)), lineWidth: 0.7)
             }
+            overlap.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.82)))
         }
         .frame(height: 112)
         .background(Color(white: 0.09), in: .rect(cornerRadius: 9))

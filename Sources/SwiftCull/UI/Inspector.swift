@@ -33,8 +33,12 @@ struct Inspector: View {
                         detailsCard(details)
                     }
                 }
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .contentMargins(.top, 0, for: .scrollContent)
     }
 
     private func detailsCard(_ details: [String: String]) -> some View {

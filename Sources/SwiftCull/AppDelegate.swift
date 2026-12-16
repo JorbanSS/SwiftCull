@@ -13,13 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let library else { return .terminateNow }
-        guard library.busy else {
+        guard library.busy || library.card.copying || library.importing else {
             library.finish()
             AirDropSharer.shared.cleanupStale()
             return .terminateNow
         }
         Task {
-            while library.busy { try? await Task.sleep(for: .milliseconds(80)) }
+            while library.busy || library.card.copying || library.importing { try? await Task.sleep(for: .milliseconds(80)) }
             library.finish()
             AirDropSharer.shared.cleanupStale()
             if let issue = library.issue {
