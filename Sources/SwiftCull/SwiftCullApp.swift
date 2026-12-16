@@ -55,6 +55,12 @@ struct SwiftCullApp: App {
                             .disabled(!library.canRate)
                     }
                     Divider()
+                    ForEach(PhotoColorLabel.shortcutOrder, id: \.self) { label in
+                        Button("标为\(label.title)") { library.toggleLabel(label) }
+                            .keyboardShortcut(KeyEquivalent(label.shortcutKey ?? " "), modifiers: [])
+                            .disabled(library.labelTargets.isEmpty)
+                    }
+                    Divider()
                     Button("标为选取") { library.setFlag(.picked, for: library.flagTargets) }
                         .keyboardShortcut("p", modifiers: []).disabled(library.flagTargets.isEmpty)
                     Button("标为排除") { library.setFlag(.rejected, for: library.flagTargets) }

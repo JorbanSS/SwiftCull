@@ -29,6 +29,19 @@ enum PhotoColorLabel: String, Codable, CaseIterable, Sendable {
         case .purple: "紫色"
         }
     }
+
+    /// Lightroom Classic color label shortcuts: 6 Red, 7 Yellow, 8 Green, 9 Blue.
+    static let shortcutOrder: [PhotoColorLabel] = [.red, .yellow, .green, .blue]
+
+    var shortcutKey: Character? {
+        switch self {
+        case .red: "6"
+        case .yellow: "7"
+        case .green: "8"
+        case .blue: "9"
+        case .purple: nil
+        }
+    }
 }
 
 /// Lightroom-compatible pick flag stored as xmpDM:pick (-1 rejected, 0 unflagged, 1 picked).

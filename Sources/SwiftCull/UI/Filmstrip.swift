@@ -187,7 +187,9 @@ private struct ThumbnailRows: View {
                     .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
                     Menu("颜色标签", systemImage: "circle.fill") {
                         ForEach(PhotoColorLabel.allCases, id: \.self) { label in
-                            Button(label.title) { library.setLabel(label, for: [item]) }
+                            Button(label.title + (label.shortcutKey.map { "（\($0)）" } ?? "")) {
+                                library.setLabel(label, for: [item])
+                            }
                         }
                         Divider()
                         Button("无标签") { library.setLabel(nil, for: [item]) }

@@ -1239,6 +1239,14 @@ final class Library {
         for photo in targets { setLabel(label, for: photo) }
     }
 
+    /// Lightroom-style color label shortcut behavior: apply the label, or clear it when all targets already have it.
+    func toggleLabel(_ label: PhotoColorLabel) {
+        let targets = labelTargets
+        guard !targets.isEmpty else { return }
+        let alreadyApplied = targets.allSatisfy { labels[$0.id] == label }
+        setLabel(alreadyApplied ? nil : label, for: targets)
+    }
+
     func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
               photos.contains(where: { $0.id == photo.id }) else { return }

@@ -1822,3 +1822,36 @@ private func settle(_ library: Library) async throws {
     #expect(try PhotoFlagStore.read([jpg])[jpg] == .rejected)
     #expect(try RatingStore.read([jpg])[jpg] == 0)
 }
+
+
+@Test @MainActor func colorLabelLightroomShortcutsAndToggle() async throws {
+    #expect(PhotoColorLabel.shortcutOrder.map(\.shortcutKey) == ["6", "7", "8", "9"])
+    #expect(PhotoColorLabel.shortcutOrder == [.red, .yellow, .green, .blue])
+    #expect(PhotoColorLabel.purple.shortcutKey == nil)
+
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("shortcut.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let photo = try #require(library.photos.first)
+    #expect(library.selected?.id == jpg)
+
+    library.toggleLabel(.red)
+    #expect(library.labels[jpg] == .red)
+    try await settle(library)
+    #expect(try PhotoLabelStore.read([jpg])[jpg] == .red)
+
+    library.toggleLabel(.yellow)
+    #expect(library.labels[jpg] == .yellow)
+    try await settle(library)
+    #expect(try PhotoLabelStore.read([jpg])[jpg] == .yellow)
+
+    library.toggleLabel(.yellow)
+    #expect(library.labels[jpg] == nil)
+    try await settle(library)
+    #expect(try PhotoLabelStore.read([jpg])[jpg] == nil)
+    #expect(try SidecarStore.read(at: SidecarStore.url(for: photo)).colorLabel == nil)
+}

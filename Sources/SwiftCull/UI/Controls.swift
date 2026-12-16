@@ -84,7 +84,8 @@ struct Controls: View {
                 Button {
                     library.setLabel(label, for: targets)
                 } label: {
-                    Label(label.title, systemImage: current == label ? "checkmark.circle.fill" : "circle.fill")
+                    let shortcut = label.shortcutKey.map { "（\($0)）" } ?? ""
+                    Label(label.title + shortcut, systemImage: current == label ? "checkmark.circle.fill" : "circle.fill")
                 }
             }
             Divider()
