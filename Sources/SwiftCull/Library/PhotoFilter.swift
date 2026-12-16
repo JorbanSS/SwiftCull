@@ -36,6 +36,8 @@ struct PhotoFilter: Equatable {
         let lens: String
         let day: String
         let taken: String
+        let make: String
+        let focalLength: Double?
 
         init(row: [String: Any]) {
             func field(_ names: String...) -> String {
@@ -47,6 +49,7 @@ struct PhotoFilter: Equatable {
                 }
                 return ""
             }
+            make = field("IFD0:Make")
             camera = field("IFD0:Model", "IFD0:Make")
             lens = field("ExifIFD:LensModel", "XMP-aux:Lens", "Composite:LensID")
             let date = field("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate")
@@ -57,20 +60,46 @@ struct PhotoFilter: Equatable {
             } else {
                 taken = date
             }
+            focalLength = Self.parseFocalLength(row["ExifIFD:FocalLength"] ?? row["Composite:FocalLength"])
         }
 
-        init(camera: String, lens: String, day: String, taken: String = "") {
+        init(camera: String, lens: String, day: String, taken: String = "",
+             make: String = "", focalLength: Double? = nil) {
             self.camera = camera
             self.lens = lens
             self.day = day
             self.taken = taken
+            self.make = make
+            self.focalLength = focalLength
+        }
+
+        private static func parseFocalLength(_ value: Any?) -> Double? {
+            let parsed: Double?
+            switch value {
+            case let number as NSNumber: parsed = number.doubleValue
+            case let number as Double: parsed = number
+            case let text as String:
+                var buffer = ""
+                var dot = false
+                for character in text {
+                    if character.isNumber { buffer.append(character) }
+                    else if character == ".", !dot, !buffer.isEmpty { buffer.append(character); dot = true }
+                    else if !buffer.isEmpty { break }
+                }
+                parsed = Double(buffer)
+            default: parsed = nil
+            }
+            guard let parsed, parsed.isFinite, parsed > 0 else { return nil }
+            return parsed
         }
 
         func merging(_ other: Capture) -> Capture {
             Capture(camera: other.camera.isEmpty ? camera : other.camera,
                     lens: other.lens.isEmpty ? lens : other.lens,
                     day: other.day.isEmpty ? day : other.day,
-                    taken: other.taken.isEmpty ? taken : other.taken)
+                    taken: other.taken.isEmpty ? taken : other.taken,
+                    make: other.make.isEmpty ? make : other.make,
+                    focalLength: other.focalLength ?? focalLength)
         }
     }
 

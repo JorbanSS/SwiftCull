@@ -141,6 +141,15 @@ private final class ExportJobHolder {
     #expect(library.issue == nil)
 }
 
+@Test @MainActor func mountedCardAndCameraDeviceAreMerged() {
+    let volume = CardTransfer.Device(id: "volume:/Volumes/NIKON Z 5", name: "NIKON Z 5", kind: .volume,
+                                     volume: URL(filePath: "/Volumes/NIKON Z 5", directoryHint: .isDirectory), cameraID: nil)
+    let cardCamera = CardTransfer.Device(id: "camera:card", name: " nikon z 5 ", kind: .camera, volume: nil, cameraID: "card")
+    let otherCamera = CardTransfer.Device(id: "camera:other", name: "NIKON Z 6", kind: .camera, volume: nil, cameraID: "other")
+    let merged = CardTransfer.merged(volumes: [volume], cameras: [cardCamera, otherCamera])
+    #expect(merged.map(\.id) == [volume.id, otherCamera.id])
+}
+
 @Test @MainActor func cardCopyAndDateSelection() async throws {
     let f = try Fixture()
     defer { f.remove() }
@@ -203,6 +212,29 @@ private final class ExportJobHolder {
             #expect(layout.stride >= 60)
         }
     }
+}
+
+@Test func folderSortOrderSupportsNameAndModificationDate() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let urls = try ["b", "A", "c10", "c2"].map { name -> URL in
+        let url = f.root.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        return url
+    }
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let dates = [base.addingTimeInterval(30), base, base.addingTimeInterval(20), base.addingTimeInterval(10)]
+    for (url, date) in zip(urls, dates) {
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+    let byName = FolderSortOrder(field: .name)
+    #expect(byName.sorted(urls).map(\.lastPathComponent) == ["A", "b", "c2", "c10"])
+    #expect(FolderSortOrder(field: .name, descending: true).sorted(urls).map(\.lastPathComponent)
+            == ["c10", "c2", "b", "A"])
+    #expect(FolderSortOrder(field: .modified).sorted(urls).map(\.lastPathComponent)
+            == ["A", "c2", "c10", "b"])
+    #expect(FolderSortOrder(field: .modified, descending: true).sorted(urls).map(\.lastPathComponent)
+            == ["b", "c10", "c2", "A"])
 }
 
 @Test @MainActor func recursiveSidebarScopeAndRestore() async throws {

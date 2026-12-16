@@ -230,16 +230,33 @@ final class CameraSession: NSObject, @preconcurrency ICDeviceBrowserDelegate, @p
             guard let value else { return "" }
             return String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        func number(_ value: Any?) -> Double? {
+            if let value = value as? NSNumber { return value.doubleValue }
+            if let value = value as? Double { return value }
+            let text = text(value)
+            if let direct = Double(text) { return direct }
+            var buffer = ""
+            var dot = false
+            for character in text {
+                if character.isNumber { buffer.append(character) }
+                else if character == ".", !dot, !buffer.isEmpty { buffer.append(character); dot = true }
+                else if !buffer.isEmpty { break }
+            }
+            return Double(buffer)
+        }
         let tiff = section("{TIFF}")
         let exif = section("{Exif}")
-        let camera = text(tiff["Model"]).nilIfEmpty ?? text(tiff["Make"]).nilIfEmpty ?? ""
+        let make = text(tiff["Make"])
+        let camera = text(tiff["Model"]).nilIfEmpty ?? make.nilIfEmpty ?? ""
         let lens = text(exif["LensModel"]).nilIfEmpty ?? text(exif["LensID"]).nilIfEmpty ?? ""
         let date = text(exif["DateTimeOriginal"]).nilIfEmpty ?? text(tiff["DateTime"]).nilIfEmpty ?? ""
         let day = date.count >= 10 ? String(date.prefix(10)).replacingOccurrences(of: ":", with: "-") : ""
         let subsecond = text(exif["SubSecTimeOriginal"]).filter(\.isNumber)
         let taken = !date.isEmpty && !subsecond.isEmpty && date.contains(" ") ? date + "." + subsecond : date
+        let focal = number(exif["FocalLength"])
         guard !camera.isEmpty || !lens.isEmpty || !day.isEmpty else { return nil }
-        return PhotoFilter.Capture(camera: camera, lens: lens, day: day, taken: taken)
+        return PhotoFilter.Capture(camera: camera, lens: lens, day: day, taken: taken,
+                                   make: make, focalLength: focal.flatMap { $0 > 0 ? $0 : nil })
     }
 }
 

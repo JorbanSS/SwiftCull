@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 struct BurstGroup: Equatable, Sendable {
@@ -9,15 +10,34 @@ struct BurstGroup: Equatable, Sendable {
 }
 
 enum BurstDetector {
-    static let minimumFrames = 3
-    static let maximumGap: TimeInterval = 2
-    static let minimumSimilarity: Float = 0.78
+    /// Two frames are enough to form a burst group (for example a two-shot sequence).
+    static let minimumFrames = 2
+    /// Neighbouring frames must be captured within this interval.
+    static let maximumGap: TimeInterval = 1.5
+    /// An anchor-bounded group may not span longer than this, preventing chain drift.
+    static let maximumWindowSpan: TimeInterval = 15
+    /// Vision `VNGenerateImageFeaturePrintRequest` Euclidean distance limits.
+    static let maximumPreviousDistance: Float = 0.45
+    static let maximumAnchorDistance: Float = 0.60
+    /// Metadata-only fallback when a visual feature print is unavailable.
+    static let fallbackMaximumGap: TimeInterval = 0.4
+    /// Adjacent focal lengths may differ by at most this many millimetres.
+    static let focalLengthTolerance: Double = 2.0
+
+    struct ParsedTimestamp: Equatable, Sendable {
+        let value: Double
+        let hasFraction: Bool
+    }
 
     static func timestamp(_ capture: PhotoFilter.Capture) -> Double? {
         timestamp(capture.taken)
     }
 
     static func timestamp(_ text: String) -> Double? {
+        parseTimestamp(text)?.value
+    }
+
+    static func parseTimestamp(_ text: String) -> ParsedTimestamp? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let pattern = #"^(\d{4})[:\-/](\d{1,2})[:\-/](\d{1,2})[ T](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?"#
@@ -50,7 +70,7 @@ enum BurstDetector {
               check.hour == hour, check.minute == minute, check.second == second else { return nil }
         let fraction = value(7)
         let subsecond = fraction.isEmpty ? 0 : (Double("0." + fraction) ?? 0)
-        return date.timeIntervalSince1970 + subsecond
+        return ParsedTimestamp(value: date.timeIntervalSince1970 + subsecond, hasFraction: !fraction.isEmpty)
     }
 
     static func cosine(_ a: [Float], _ b: [Float]) -> Float {
@@ -68,57 +88,109 @@ enum BurstDetector {
         return dot / (na.squareRoot() * nb.squareRoot())
     }
 
-    /// Walks the library in display order, joining consecutive frames from the same camera
-    /// captured within a short interval. When feature prints are available they guard the join.
+    /// Euclidean distance between two Vision feature print vectors.
+    static func distance(_ a: [Float], _ b: [Float]) -> Float? {
+        guard !a.isEmpty, a.count == b.count else { return nil }
+        return a.withUnsafeBufferPointer { left in
+            b.withUnsafeBufferPointer { right in
+                guard let leftBase = left.baseAddress, let rightBase = right.baseAddress else { return nil }
+                var squared: Float = 0
+                vDSP_distancesq(leftBase, 1, rightBase, 1, &squared, vDSP_Length(a.count))
+                return squared.squareRoot()
+            }
+        }
+    }
+
+    private struct Candidate {
+        let photo: Photo
+        let capture: PhotoFilter.Capture
+        let time: Double
+        let vector: [Float]?
+    }
+
+    /// Sorts logical photos (RAW + JPEG already paired) by precise capture time,
+    /// then runs an O(N) anchor-bounded linear scan over metadata and feature distances.
     static func groups(photos: [Photo],
                        captures: [URL: PhotoFilter.Capture],
                        vector: (URL) -> [Float]? = { _ in nil },
-                       minimumFrames: Int = minimumFrames,
-                       maximumGap: TimeInterval = maximumGap,
-                       minimumSimilarity: Float = minimumSimilarity) -> [BurstGroup] {
+                       minimumFrames: Int = BurstDetector.minimumFrames,
+                       maximumGap: TimeInterval = BurstDetector.maximumGap,
+                       maximumWindowSpan: TimeInterval = BurstDetector.maximumWindowSpan,
+                       maximumPreviousDistance: Float = BurstDetector.maximumPreviousDistance,
+                       maximumAnchorDistance: Float = BurstDetector.maximumAnchorDistance) -> [BurstGroup] {
+        var candidates: [Candidate] = []
+        candidates.reserveCapacity(photos.count)
+        for photo in photos {
+            guard let capture = captures[photo.id], !capture.camera.isEmpty,
+                  let parsed = parseTimestamp(capture.taken) else { continue }
+            candidates.append(Candidate(photo: photo, capture: capture, time: parsed.value,
+                                         vector: vector(photo.id)))
+        }
+        candidates.sort { a, b in
+            if a.time != b.time { return a.time < b.time }
+            // Same-second frames without SubSecTimeOriginal fall back to natural filename order.
+            let order = a.photo.name.localizedStandardCompare(b.photo.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            return a.photo.id.path < b.photo.id.path
+        }
+        guard !candidates.isEmpty else { return [] }
+
         var groups: [BurstGroup] = []
-        var current: [Photo] = []
-        var previousTime: Double?
-        var previousCamera: String?
+        var current: [Candidate] = []
+        current.reserveCapacity(8)
 
         func flush() {
             if current.count >= minimumFrames {
-                groups.append(BurstGroup(id: current[0].id, members: current))
+                groups.append(BurstGroup(id: current[0].photo.id, members: current.map(\.photo)))
             }
             current = []
         }
 
-        for photo in photos {
-            guard let capture = captures[photo.id], !capture.camera.isEmpty,
-                  let time = timestamp(capture) else {
+        for candidate in candidates {
+            guard let anchor = current.first, let previous = current.last else {
+                current = [candidate]
+                continue
+            }
+            let gapPrevious = candidate.time - previous.time
+            let gapAnchor = candidate.time - anchor.time
+            guard gapPrevious >= 0, gapPrevious <= maximumGap,
+                  gapAnchor >= 0, gapAnchor <= maximumWindowSpan,
+                  sameGear(candidate.capture, previous.capture),
+                  focalCompatible(candidate.capture.focalLength, previous.capture.focalLength) else {
                 flush()
-                previousTime = nil
-                previousCamera = nil
+                current = [candidate]
                 continue
             }
 
-            var joins = false
-            if let previousTime, previousCamera == capture.camera, let last = current.last {
-                let gap = time - previousTime
-                if gap >= 0, gap <= maximumGap {
-                    if let a = vector(last.id), let b = vector(photo.id) {
-                        joins = cosine(a, b) >= minimumSimilarity
-                    } else {
-                        joins = true
-                    }
-                }
+            let joins: Bool
+            if let currentVector = candidate.vector,
+               let previousVector = previous.vector,
+               let anchorVector = anchor.vector,
+               let previousDistance = distance(currentVector, previousVector),
+               let anchorDistance = distance(currentVector, anchorVector) {
+                joins = previousDistance <= maximumPreviousDistance
+                    && anchorDistance <= maximumAnchorDistance
+            } else {
+                joins = gapPrevious <= fallbackMaximumGap
             }
 
             if joins {
-                current.append(photo)
+                current.append(candidate)
             } else {
                 flush()
-                current = [photo]
+                current = [candidate]
             }
-            previousTime = time
-            previousCamera = capture.camera
         }
         flush()
         return groups
+    }
+
+    private static func sameGear(_ a: PhotoFilter.Capture, _ b: PhotoFilter.Capture) -> Bool {
+        a.make == b.make && a.camera == b.camera && a.lens == b.lens
+    }
+
+    private static func focalCompatible(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b else { return true }
+        return abs(a - b) <= focalLengthTolerance
     }
 }

@@ -74,6 +74,20 @@ struct SearchIndexStore: Sendable {
         try data.write(to: file(for: key), options: .atomic)
     }
 
+    /// Replaces the cached Vision feature print while keeping labels, text and semantic data.
+    @discardableResult
+    func updateFeature(_ vector: [Float], key: String) -> Bool {
+        guard !vector.isEmpty, vector.allSatisfy(\.isFinite), var record = load(key) else { return false }
+        record.feature = vector.withUnsafeBytes { Data($0) }
+        record.dimension = vector.count
+        do {
+            try save(record, key: key)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func vector(for url: URL) -> [Float]? {
         guard let key = Self.key(for: url), let record = load(key) else { return nil }
         return record.vector
@@ -133,6 +147,26 @@ enum SearchAnnotationBuilder {
     @concurrent
     static func build(from image: CGImage) async -> SearchIndexStore.Record {
         autoreleasepool { extract(image) }
+    }
+
+    nonisolated static func featureVector(from image: CGImage) -> [Float]? {
+        autoreleasepool {
+            let request = VNGenerateImageFeaturePrintRequest()
+            request.revision = VNGenerateImageFeaturePrintRequestRevision2
+            request.preferBackgroundProcessing = false
+            do {
+                try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+            } catch {
+                return nil
+            }
+            guard let observation = request.results?.first as? VNFeaturePrintObservation,
+                  observation.elementType == .float, observation.elementCount > 0 else { return nil }
+            let data = observation.data
+            guard data.count == observation.elementCount * MemoryLayout<Float>.stride else { return nil }
+            let vector = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            guard vector.allSatisfy(\.isFinite) else { return nil }
+            return vector
+        }
     }
 
     nonisolated static func extract(_ image: CGImage) -> SearchIndexStore.Record {

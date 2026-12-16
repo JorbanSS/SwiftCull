@@ -3,6 +3,12 @@ import SwiftUI
 struct FolderList: View {
     let library: Library
     @ViewState private var expanded: Set<URL> = []
+    @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
+    @AppStorage("folderSortDescending") private var sortDescending = false
+
+    private var sortOrder: FolderSortOrder {
+        FolderSortOrder(field: FolderSortField(rawValue: sortField) ?? .name, descending: sortDescending)
+    }
 
     var body: some View {
         List {
@@ -26,13 +32,14 @@ struct FolderList: View {
                 }
             } header: { Text("设备") }
             Section {
-                ForEach(library.storage.children[nil] ?? [], id: \.self) { url in
-                    FolderBranch(library: library, url: url, expanded: $expanded)
+                ForEach(sortOrder.sorted(library.storage.children[nil] ?? []), id: \.self) { url in
+                    FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
                 }
             } header: {
                 HStack(spacing: 8) {
                     Text("文件夹")
                     Spacer()
+                    sortMenu
                     Button("重新读取", systemImage: "arrow.clockwise", action: library.refresh)
                         .help("重新读取文件夹")
                     Button("添加文件夹", systemImage: "folder.badge.plus") {
@@ -68,6 +75,27 @@ struct FolderList: View {
         }
     }
 
+    private var sortMenu: some View {
+        Menu {
+            Picker("排序依据", selection: $sortField) {
+                ForEach(FolderSortField.allCases) { field in
+                    Text(field.title).tag(field.rawValue)
+                }
+            }
+            Divider()
+            Picker("排列顺序", selection: $sortDescending) {
+                Text("升序").tag(false)
+                Text("倒序").tag(true)
+            }
+        } label: {
+            Label("文件夹排序", systemImage: "arrow.up.arrow.down")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("按名称或最后修改时间排序文件夹")
+    }
+
     private func collection(_ title: String, icon: String, usage: StorageIndex.Usage,
                             selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -93,9 +121,10 @@ private struct FolderBranch: View {
     let library: Library
     let url: URL
     @Binding var expanded: Set<URL>
+    let sortOrder: FolderSortOrder
 
     var body: some View {
-        let children = library.storage.children[url] ?? []
+        let children = sortOrder.sorted(library.storage.children[url] ?? [])
         let selected = !library.inBin && library.workspace.active == url
         Group {
             if children.isEmpty { row } else {
@@ -103,7 +132,7 @@ private struct FolderBranch: View {
                     if open { expanded.insert(url) } else { expanded.remove(url) }
                 })) {
                     ForEach(children, id: \.self) { child in
-                        FolderBranch(library: library, url: child, expanded: $expanded)
+                        FolderBranch(library: library, url: child, expanded: $expanded, sortOrder: sortOrder)
                     }
                 } label: { row }
             }
