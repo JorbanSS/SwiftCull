@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 enum AnalyticsDate {
@@ -127,6 +128,18 @@ struct AnalyticsDashboard: View {
                 LensCard(snapshot: snapshot) { lens in
                     library.applyQuickFilter(PhotoFilter(lens: lens))
                 }
+            }
+
+            if wide {
+                HStack(alignment: .top, spacing: 16) {
+                    FocalEvolutionCard(snapshot: snapshot)
+                        .frame(maxWidth: .infinity)
+                    GearEfficiencyCard(snapshot: snapshot)
+                        .frame(width: max(360, available * 0.39))
+                }
+            } else {
+                FocalEvolutionCard(snapshot: snapshot)
+                GearEfficiencyCard(snapshot: snapshot)
             }
 
             AnnualActivityCard(snapshot: snapshot) { day in
@@ -990,6 +1003,340 @@ private struct LensCard: View {
     private func stars(_ average: Double) -> String {
         let filled = max(0, min(5, Int(average.rounded())))
         return String(repeating: "★", count: filled) + String(repeating: "☆", count: 5 - filled)
+    }
+}
+
+// MARK: - Focal evolution
+
+private struct FocalEvolutionCard: View {
+    let snapshot: AnalyticsSnapshot
+    @ViewState private var period: Period = .year
+
+    private enum Period: String, CaseIterable, Identifiable {
+        case year = "年"
+        case quarter = "季度"
+        case month = "月"
+
+        var id: String { rawValue }
+    }
+
+    private struct Segment: Identifiable {
+        let id: String
+        let label: String
+        let buckets: [Int]
+        let color: Color
+    }
+
+    private struct Point: Identifiable {
+        let id: String
+        let period: String
+        let series: String
+        let share: Double
+    }
+
+    private let segments: [Segment] = [
+        Segment(id: "le24", label: "≤24mm", buckets: [0, 1],
+                color: Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255)),
+        Segment(id: "35", label: "35mm", buckets: [2],
+                color: Color(red: 192 / 255, green: 108 / 255, blue: 84 / 255)),
+        Segment(id: "50", label: "50mm", buckets: [3],
+                color: Color(red: 181 / 255, green: 141 / 255, blue: 106 / 255)),
+        Segment(id: "85", label: "85mm", buckets: [4],
+                color: Color(red: 138 / 255, green: 154 / 255, blue: 134 / 255)),
+        Segment(id: "135", label: "135mm", buckets: [5],
+                color: Color(red: 90 / 255, green: 107 / 255, blue: 124 / 255)),
+        Segment(id: "200", label: "200mm", buckets: [6],
+                color: Color(red: 124 / 255, green: 147 / 255, blue: 168 / 255)),
+        Segment(id: "300", label: "≥300mm", buckets: [7],
+                color: Color(red: 154 / 255, green: 154 / 255, blue: 158 / 255))
+    ]
+
+    private var periods: [AnalyticsSnapshot.FocalPeriodPoint] {
+        switch period {
+        case .year: return snapshot.focalEvolution.yearly
+        case .quarter: return Array(snapshot.focalEvolution.quarterly.suffix(8))
+        case .month: return Array(snapshot.focalEvolution.monthly.suffix(12))
+        }
+    }
+
+    private func count(for segment: Segment, in item: AnalyticsSnapshot.FocalPeriodPoint) -> Int {
+        segment.buckets.reduce(0) { total, index in
+            total + (item.counts.indices.contains(index) ? item.counts[index] : 0)
+        }
+    }
+
+    private var points: [Point] {
+        var result: [Point] = []
+        for item in periods where item.total > 0 {
+            for segment in segments {
+                let value = count(for: segment, in: item)
+                guard value > 0 else { continue }
+                result.append(Point(id: "\(item.label)|\(segment.id)", period: item.label,
+                                    series: segment.label,
+                                    share: Double(value) / Double(item.total)))
+            }
+        }
+        return result
+    }
+
+    private var subtitle: String {
+        switch period {
+        case .year: return "按年查看 · 经典焦段按焦距排序"
+        case .quarter: return "按季度查看 · 最近 8 个季度"
+        case .month: return "按月查看 · 最近 12 个月"
+        }
+    }
+
+    var body: some View {
+        DashboardCard(title: "焦段偏好的演变", subtitle: subtitle, minHeight: 392) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Picker("周期", selection: $period) {
+                        ForEach(Period.allCases) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 168)
+                    Spacer()
+                }
+                if periods.isEmpty || points.isEmpty {
+                    Text("暂无可按时间统计的焦距数据")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 240, alignment: .center)
+                } else {
+                    Chart(points) { point in
+                        BarMark(
+                            x: .value("占比", point.share),
+                            y: .value("周期", point.period)
+                        )
+                        .foregroundStyle(by: .value("焦段", point.series))
+                    }
+                    .chartXScale(domain: 0...1)
+                    .chartYScale(domain: periods.map(\.label))
+                    .chartForegroundStyleScale(domain: segments.map(\.label),
+                                               range: segments.map(\.color))
+                    .chartLegend(.hidden)
+                    .chartXAxis {
+                        AxisMarks(values: [0, 0.25, 0.5, 0.75, 1.0]) { value in
+                            AxisGridLine().foregroundStyle(Color.secondary.opacity(0.12))
+                            AxisValueLabel {
+                                if let share = value.as(Double.self) {
+                                    Text(percentText(share))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks { value in
+                            AxisValueLabel {
+                                if let label = value.as(String.self) {
+                                    Text(label)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 220)
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 10, alignment: .leading)],
+                              alignment: .leading, spacing: 6) {
+                        ForEach(segments) { segment in
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(segment.color)
+                                    .frame(width: 7, height: 7)
+                                Text(segment.label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Gear efficiency scatter
+
+private struct GearEfficiencyCard: View {
+    let snapshot: AnalyticsSnapshot
+
+    private var lenses: [AnalyticsSnapshot.LensStat] {
+        Array(snapshot.lenses.filter { !$0.name.isEmpty }.prefix(8))
+    }
+
+    private var xMax: Double {
+        niceCeiling(lenses.map(\.share).max() ?? 0.1)
+    }
+
+    private var yMax: Double {
+        niceCeiling(lenses.map(\.hitRate).max() ?? 0.1)
+    }
+
+    private func niceCeiling(_ value: Double) -> Double {
+        let step = value <= 0.2 ? 0.05 : (value <= 0.5 ? 0.1 : 0.2)
+        return min(1, max(0.1, (ceil(value / step) * step)))
+    }
+
+    private var mainLens: AnalyticsSnapshot.LensStat? {
+        lenses.max { $0.share < $1.share }
+    }
+
+    private var nicheLens: AnalyticsSnapshot.LensStat? {
+        lenses.filter { $0.share < xMax / 2 && $0.hitRate >= yMax / 2 }
+            .max { $0.hitRate < $1.hitRate }
+    }
+
+    private func shortName(_ name: String) -> String {
+        if name.count <= 18 { return name }
+        return String(name.prefix(17)) + "…"
+    }
+
+    var body: some View {
+        DashboardCard(title: "器材出片效率",
+                      subtitle: "使用占比 × 出片率 · 气泡越大张数越多", minHeight: 392) {
+            if lenses.isEmpty {
+                Text("还没有镜头信息")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    GearEfficiencyCanvas(lenses: lenses, xMax: xMax, yMax: yMax)
+                        .frame(height: 254)
+                    HStack(alignment: .top, spacing: 18) {
+                        summaryColumn("主力镜头", mainLens)
+                        summaryColumn("低频高产", nicheLens)
+                    }
+                }
+            }
+        }
+    }
+
+    private func summaryColumn(_ title: String, _ lens: AnalyticsSnapshot.LensStat?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(lens.map { shortName($0.name) } ?? "—")
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct GearEfficiencyCanvas: View {
+    let lenses: [AnalyticsSnapshot.LensStat]
+    let xMax: Double
+    let yMax: Double
+
+    private let sage = Color(red: 0.42, green: 0.60, blue: 0.50)
+    private let slate = Color(red: 0.40, green: 0.49, blue: 0.59)
+    private let gray = Color(red: 0.58, green: 0.58, blue: 0.61)
+
+    var body: some View {
+        Canvas { context, size in
+            let plot = CGRect(x: 40, y: 22, width: size.width - 54, height: size.height - 54)
+            guard plot.width > 40, plot.height > 40 else { return }
+            let midX = plot.midX, midY = plot.midY
+            let labelColor = Color(nsColor: .secondaryLabelColor)
+            let faint = Color(nsColor: .tertiaryLabelColor)
+
+            // Highlight the main-lens quadrant.
+            context.fill(Path(CGRect(x: midX, y: plot.minY, width: plot.width / 2, height: plot.height / 2)),
+                         with: .color(AnalyticsPalette.accent.opacity(0.05)))
+
+            // Grid and axis labels.
+            for index in 0...4 {
+                let fraction = CGFloat(index) / 4
+                let y = plot.maxY - plot.height * fraction
+                var horizontal = Path()
+                horizontal.move(to: CGPoint(x: plot.minX, y: y))
+                horizontal.addLine(to: CGPoint(x: plot.maxX, y: y))
+                context.stroke(horizontal, with: .color(Color.secondary.opacity(index == 0 ? 0.3 : 0.16)),
+                               style: StrokeStyle(lineWidth: 0.7, dash: [4, 4]))
+                let yLabel = context.resolve(Text(percentText(yMax * Double(fraction)))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(labelColor))
+                context.draw(yLabel, at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
+
+                let x = plot.minX + plot.width * fraction
+                var vertical = Path()
+                vertical.move(to: CGPoint(x: x, y: plot.minY))
+                vertical.addLine(to: CGPoint(x: x, y: plot.maxY))
+                context.stroke(vertical, with: .color(Color.secondary.opacity(index == 0 ? 0.3 : 0.16)),
+                               style: StrokeStyle(lineWidth: 0.7, dash: [4, 4]))
+                let xLabel = context.resolve(Text(percentText(xMax * Double(fraction)))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(labelColor))
+                context.draw(xLabel, at: CGPoint(x: x, y: plot.maxY + 12), anchor: .center)
+            }
+
+            // Quadrant midlines.
+            var midVertical = Path()
+            midVertical.move(to: CGPoint(x: midX, y: plot.minY))
+            midVertical.addLine(to: CGPoint(x: midX, y: plot.maxY))
+            context.stroke(midVertical, with: .color(Color.secondary.opacity(0.4)),
+                           style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
+            var midHorizontal = Path()
+            midHorizontal.move(to: CGPoint(x: plot.minX, y: midY))
+            midHorizontal.addLine(to: CGPoint(x: plot.maxX, y: midY))
+            context.stroke(midHorizontal, with: .color(Color.secondary.opacity(0.4)),
+                           style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
+
+            let quadrants: [(String, CGPoint, UnitPoint)] = [
+                ("低频高产", CGPoint(x: plot.minX + 6, y: plot.minY + 4), .topLeading),
+                ("主力镜头", CGPoint(x: plot.maxX - 6, y: plot.minY + 4), .topTrailing),
+                ("低频低产", CGPoint(x: plot.minX + 6, y: plot.maxY - 4), .bottomLeading),
+                ("高频低产", CGPoint(x: plot.maxX - 6, y: plot.maxY - 4), .bottomTrailing)
+            ]
+            for (title, point, anchor) in quadrants {
+                let text = context.resolve(Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(title == "主力镜头" ? AnalyticsPalette.accent : labelColor))
+                context.draw(text, at: point, anchor: anchor)
+            }
+
+            // Bubbles.
+            let maxCount = max(1, lenses.map(\.count).max() ?? 1)
+            for lens in lenses {
+                let x = plot.minX + plot.width * CGFloat(min(1, max(0, lens.share / xMax)))
+                let y = plot.maxY - plot.height * CGFloat(min(1, max(0, lens.hitRate / yMax)))
+                let radius = 7 + 15 * sqrt(CGFloat(lens.count) / CGFloat(maxCount))
+                let color: Color = lens.hitRate >= yMax / 2 ? sage : (lens.share >= xMax / 2 ? slate : gray)
+                let bubbleRect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                context.fill(Path(ellipseIn: bubbleRect), with: .color(color.opacity(0.55)))
+                context.stroke(Path(ellipseIn: bubbleRect), with: .color(color), lineWidth: 1.5)
+
+                var label = lens.name
+                if label.count > 18 { label = String(label.prefix(17)) + "…" }
+                let resolved = context.resolve(Text(label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: .labelColor)))
+                let labelY = y - radius - 10 < plot.minY + 12 ? y + radius + 11 : y - radius - 10
+                let labelX = min(max(x, plot.minX + 44), plot.maxX - 44)
+                context.draw(resolved, at: CGPoint(x: labelX, y: labelY))
+            }
+
+            let axisTitle = context.resolve(Text("使用占比")
+                .font(.system(size: 10))
+                .foregroundStyle(labelColor))
+            context.draw(axisTitle, at: CGPoint(x: plot.midX, y: size.height - 6))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("器材出片效率气泡图，横轴使用占比，纵轴出片率")
     }
 }
 

@@ -152,6 +152,20 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var firstShotHitRate: Double { totalRuns > 0 ? Double(firstShotRated) / Double(totalRuns) : 0 }
     }
 
+    struct FocalPeriodPoint: Identifiable, Sendable, Equatable {
+        let key: String
+        let label: String
+        let total: Int
+        let counts: [Int]
+        var id: String { key }
+    }
+
+    struct FocalEvolution: Sendable, Equatable {
+        let yearly: [FocalPeriodPoint]
+        let quarterly: [FocalPeriodPoint]
+        let monthly: [FocalPeriodPoint]
+    }
+
     struct DayStat: Identifiable, Sendable, Equatable {
         let day: String
         let count: Int
@@ -179,6 +193,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
     let hours: [HourStat]
     let focal: [FocalItem]
     let topFocal: FocalItem?
+    let focalEvolution: FocalEvolution
     let lenses: [LensStat]
     let aperture: [CountItem]
     let shutter: [CountItem]
@@ -303,6 +318,7 @@ enum AnalyticsBuilder {
         var shutterCounts = Array(repeating: 0, count: shutterLabels.count)
         var isoCounts = Array(repeating: 0, count: isoLabels.count)
         var hourCounts = Array(repeating: 0, count: 24)
+        var dayFocalCounts: [String: [Int]] = [:]
         var dayCounts: [String: Int] = [:]
         var dayBytes: [String: Int64] = [:]
         var dayTop: [String: (url: URL, stars: Int, ai: Double, bytes: Int64)] = [:]
@@ -343,6 +359,11 @@ enum AnalyticsBuilder {
                 let value = capture.focalLength
                 let index = focalBuckets.firstIndex { value < $0.upper } ?? (focalBuckets.count - 1)
                 focalCounts[index] += 1
+                if !capture.day.isEmpty {
+                    var counts = dayFocalCounts[capture.day] ?? Array(repeating: 0, count: focalBuckets.count)
+                    counts[index] += 1
+                    dayFocalCounts[capture.day] = counts
+                }
             }
             if capture.aperture > 0 {
                 let value = capture.aperture
@@ -391,6 +412,39 @@ enum AnalyticsBuilder {
                                         personality: bucket.personality)
         }
         let topFocal = focal.max { $0.count < $1.count }.flatMap { $0.count > 0 ? $0 : nil }
+
+        var yearBuckets: [String: [Int]] = [:]
+        var quarterBuckets: [String: [Int]] = [:]
+        var monthBuckets: [String: [Int]] = [:]
+        for (day, counts) in dayFocalCounts {
+            let parts = day.split(separator: "-")
+            guard parts.count >= 2, let year = Int(parts[0]), let month = Int(parts[1]) else { continue }
+            let yearKey = String(year)
+            let monthKey = String(format: "%04d-%02d", year, month)
+            let quarterKey = String(format: "%04d-Q%d", year, (month - 1) / 3 + 1)
+            func merge(_ key: String, into dict: inout [String: [Int]]) {
+                var current = dict[key] ?? Array(repeating: 0, count: focalBuckets.count)
+                for index in counts.indices where current.indices.contains(index) {
+                    current[index] += counts[index]
+                }
+                dict[key] = current
+            }
+            merge(yearKey, into: &yearBuckets)
+            merge(quarterKey, into: &quarterBuckets)
+            merge(monthKey, into: &monthBuckets)
+        }
+        func evolutionPoints(_ dict: [String: [Int]], quarter: Bool = false) -> [AnalyticsSnapshot.FocalPeriodPoint] {
+            dict.keys.sorted().map { key in
+                let counts = dict[key] ?? []
+                return AnalyticsSnapshot.FocalPeriodPoint(key: key,
+                                                          label: quarter ? key.replacingOccurrences(of: "-Q", with: " Q") : key,
+                                                          total: counts.reduce(0, +), counts: counts)
+            }
+        }
+        let focalEvolution = AnalyticsSnapshot.FocalEvolution(
+            yearly: evolutionPoints(yearBuckets),
+            quarterly: evolutionPoints(quarterBuckets, quarter: true),
+            monthly: evolutionPoints(monthBuckets))
 
         var countryCounts: [String: Int] = [:]
         var provinceCounts: [String: Int] = [:]
@@ -570,6 +624,7 @@ enum AnalyticsBuilder {
             hours: hours,
             focal: focal,
             topFocal: topFocal,
+            focalEvolution: focalEvolution,
             lenses: Array(lenses.prefix(8)),
             aperture: items(apertureLabels, apertureCounts),
             shutter: items(shutterLabels, shutterCounts),

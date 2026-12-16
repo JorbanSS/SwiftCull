@@ -273,9 +273,17 @@ struct Browser: View {
         if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
-                Button("导出报告长图", systemImage: "doc.richtext") { library.showReport = true }
-                    .disabled(library.analyticsSnapshot == nil)
-                    .help("导出摄影复盘长图（PNG / 隔空投送）")
+                Button {
+                    library.showReport = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.richtext")
+                        Text("导出报告长图")
+                    }
+                    .fixedSize()
+                }
+                .disabled(library.analyticsSnapshot == nil)
+                .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
         }
         if library.inBin && library.mode != .dashboard {
