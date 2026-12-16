@@ -8,11 +8,13 @@ struct Browser: View {
     @ViewState private var showFolders = false
     @AppStorage("recursive") private var recursive = false
     @AppStorage("animateDeletion") private var animate = true
+    @AppStorage("showOverlay") private var showOverlay = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct LoadKey: Equatable {
         var cache: ObjectIdentifier
         var url: URL?
+        var revision: Int
     }
 
     var body: some View {
@@ -42,14 +44,30 @@ struct Browser: View {
         }
         .navigationSubtitle(subtitle)
         .toolbar { tools }
-        .task(id: LoadKey(cache: ObjectIdentifier(library.cache), url: library.selected?.id)) {
+        .task(id: LoadKey(cache: ObjectIdentifier(library.cache), url: library.selected?.id,
+                          revision: library.previewRevision)) {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
         .alert("操作未完成", isPresented: Binding(
             get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
         ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
+        .background {
+            Color.clear.alert("彻底删除这张照片？", isPresented: Binding(
+                get: { library.deleteCandidate != nil },
+                set: { if !$0 { library.deleteCandidate = nil } }
+            ), presenting: library.deleteCandidate) { photo in
+                Button("彻底删除", role: .destructive) { library.deletePermanently(photo) }
+                Button("取消", role: .cancel) {}
+            } message: { photo in
+                let subject = photo.files.count > 1 ? "“\(photo.name)”及配对文件" : "“\(photo.name)”"
+                Text("\(subject)将从磁盘永久删除，且无法恢复。")
+            }
+        }
         .sheet(isPresented: $library.showExport) { ExportSheet(library: library) }
+        .sheet(item: $library.addressRequest) { request in
+            AddressSheet(library: library, targets: request.photos)
+        }
     }
 
     private var subtitle: String {
@@ -61,7 +79,8 @@ struct Browser: View {
     private func workspace(_ photo: Photo) -> some View {
         let frame = previewID == photo.id ? preview : library.cache.cached(photo.id)
         return VStack(spacing: 0) {
-            Stage(photo: photo, preview: frame, cache: library.cache, deletion: library.deletion)
+            Stage(photo: photo, preview: frame, cache: library.cache,
+                  deletion: library.deletion, showOverlay: showOverlay)
                 .contextMenu {
                     Button("在访达中显示", systemImage: "folder") {
                         NSWorkspace.shared.activateFileViewerSelecting(photo.files)
@@ -121,6 +140,9 @@ struct Browser: View {
                         Button("恢复", systemImage: "arrow.uturn.backward") {
                             if let photo = library.selected { library.restore(photo) }
                         }.disabled(!library.canMove).help("恢复到原文件夹")
+                        Button("彻底删除", systemImage: "trash", role: .destructive) {
+                            library.requestDeletePermanently()
+                        }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
                     } else {
                         Button("批量导出", systemImage: "square.and.arrow.up") { library.showExport = true }
                             .disabled(!library.canExport).help("批量导出 ⌘E")
@@ -140,6 +162,7 @@ struct Browser: View {
         }
         ToolbarItem {
             Menu("更多", systemImage: "ellipsis.circle") {
+                Toggle("显示叠加信息", isOn: $showOverlay)
                 Toggle("删除动效", isOn: $animate)
                 Button("在访达中显示", systemImage: "folder", action: library.reveal)
                     .disabled(library.selected == nil)

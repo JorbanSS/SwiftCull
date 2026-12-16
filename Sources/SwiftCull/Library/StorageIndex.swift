@@ -59,6 +59,15 @@ struct StorageIndex: Sendable {
         update(photo, count: 0, bytes: bytes - previous)
     }
 
+    mutating func remove(_ photo: Photo, discarded: Bool) {
+        let size = sizes.removeValue(forKey: photo.id) ?? 0
+        if discarded {
+            bin.change(-1, -size)
+        } else {
+            update(photo, count: -1, bytes: -size)
+        }
+    }
+
     private mutating func update(_ photo: Photo, count: Int, bytes: Int64) {
         total.change(count, bytes)
         for root in owners[Self.parent(photo, false)] ?? [] {

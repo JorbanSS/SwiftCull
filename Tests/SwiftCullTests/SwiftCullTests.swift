@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import CoreGraphics
 import ImageIO
+import MapKit
 @testable import SwiftCull
 
 private struct Fixture {
@@ -53,6 +54,8 @@ private struct Fixture {
     let flat = try Catalog.scan(f.root, recursive: false)
     #expect(flat.photos.count == 2)
     #expect(flat.photos.first?.files == [jpg, raw])
+    #expect(flat.photos.first?.name == "照片2.cr2")
+    #expect(flat.photos.first?.format == "CR2 + JPEG")
     let tree = try Catalog.scan(f.root, recursive: true)
     #expect(tree.photos.count == 3)
     #expect(tree.photos.last?.format == "NEF")
@@ -78,6 +81,26 @@ private struct Fixture {
     let restored = try RecycleBin.restore(moved)
     #expect(restored == photo)
     #expect(try restored.files.map { try Data(contentsOf: $0) } == bytes)
+}
+
+@Test func permanentDeleteGroup() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let photo = try Photo(preview: f.jpeg("a.jpg"), raw: f.copy("DNG.dng", as: "a.dng"))
+    let moved = try RecycleBin.discard(photo)
+    let entry = moved.preview.deletingLastPathComponent()
+    #expect(FileManager.default.fileExists(atPath: moved.preview.path))
+    #expect(FileManager.default.fileExists(atPath: try #require(moved.raw).path))
+
+    try RecycleBin.delete(moved)
+    #expect(!FileManager.default.fileExists(atPath: moved.preview.path))
+    #expect(!FileManager.default.fileExists(atPath: try #require(moved.raw).path))
+    #expect(!FileManager.default.fileExists(atPath: entry.path))
+    #expect(try Catalog.scan(f.root, recursive: false).discarded.isEmpty)
+
+    let normal = try Photo(preview: f.jpeg("normal.jpg"))
+    #expect(throws: FileIssue.self) { try RecycleBin.delete(normal) }
+    #expect(FileManager.default.fileExists(atPath: normal.preview.path))
 }
 
 @Test func ratingRoundTrip() throws {
@@ -114,6 +137,7 @@ private struct Fixture {
     let info = try #require(preview.info)
     #expect(info.dimensions == "320 × 180")
     #expect([info.focal, info.aperture, info.shutter, info.iso] == ["70mm", "ƒ/2.8", "1/200s", "ISO400"])
+    #expect(info.overlayParameters == "ISO400 · 70mm · ƒ/2.8 · 1/200s")
     #expect(info.details["FNumber"] == nil)
     #expect(info.details["白平衡"] == "自动")
     #expect(info.details["拍摄模式"] == "光圈优先")
@@ -424,7 +448,6 @@ private func settle(_ library: Library) async throws {
     #expect(library.marked.isEmpty)
     #expect(library.storage.total.bytes == all)
     #expect(library.photos.count == 1)
-    library.setKeywords(["建筑", "散步"], for: try #require(library.selected))
     library.discard(animate: false)
     try await settle(library)
     #expect(library.storage.total.bytes == all - pair)
@@ -440,7 +463,55 @@ private func settle(_ library: Library) async throws {
     #expect(library.storage.total.bytes == all)
     #expect(library.storage.bin.bytes == 0)
     #expect(library.storage.folders[sub]?.count == 1)
-    #expect(try Workspace.read(from: f.session).keywords?[c.path] == ["建筑", "散步"])
+}
+
+@Test @MainActor func permanentDeleteLifecycle() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    _ = try f.jpeg("a.jpg")
+    _ = try f.jpeg("b.jpg")
+    let library = f.library()
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    let address = PhotoAddress(formatted: "福建省厦门市思明区思明南路 422 号")
+    let pointed = try #require(library.photos.last)
+    try await library.setAddress(address, for: [pointed])
+    #expect(library.address(for: pointed) == address)
+    library.discard(animate: false)
+    try await settle(library)
+    library.discard(animate: false)
+    try await settle(library)
+    #expect(library.discarded.count == 2)
+    #expect(library.photos.isEmpty)
+    let binBytes = library.storage.bin.bytes
+
+    library.toggleBin()
+    #expect(library.inBin)
+    let target = try #require(library.selected)
+    #expect(target.name == pointed.name)
+    #expect(library.address(for: target) == address)
+
+    library.requestDeletePermanently()
+    #expect(library.deleteCandidate == target)
+    library.deletePermanently(target)
+    try await settle(library)
+    #expect(library.deleteCandidate == nil)
+    #expect(library.discarded.count == 1)
+    #expect(library.selected == library.discarded.first)
+    #expect(!FileManager.default.fileExists(atPath: target.preview.path))
+    #expect(library.address(for: target) == nil)
+    #expect(library.storage.bin.count == 1)
+    #expect(library.storage.bin.bytes < binBytes)
+
+    library.finish()
+    let reopened = f.library()
+    defer { reopened.finish() }
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    while reopened.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(reopened.discarded.count == 1)
+    #expect(reopened.discarded.first != target)
 }
 
 @Test func sixExportFormats() async throws {
@@ -505,6 +576,78 @@ private func settle(_ library: Library) async throws {
     #expect(wheel.consume(delta: 25, precise: true, timestamp: 3.5, began: false) == 0)
 }
 
+@Test func stageZoomTracksPinchAnchor() {
+    let center = CGPoint(x: 500, y: 300)
+    let firstAnchor = CGPoint(x: 200, y: 150)
+    var zoom = StageZoom()
+    let start = zoom
+    zoom.magnify(from: start, anchor: firstAnchor, center: center, magnification: 2)
+    #expect(zoom.scale == 2)
+    #expect(zoom.offset == CGSize(width: 300, height: 150))
+
+    func screenPoint(_ point: CGPoint, in zoom: StageZoom) -> CGPoint {
+        CGPoint(x: center.x + zoom.scale * (point.x - center.x) + zoom.offset.width,
+                y: center.y + zoom.scale * (point.y - center.y) + zoom.offset.height)
+    }
+    let first = screenPoint(firstAnchor, in: zoom)
+    #expect(abs(first.x - firstAnchor.x) < 0.001)
+    #expect(abs(first.y - firstAnchor.y) < 0.001)
+
+    let secondAnchor = CGPoint(x: 700, y: 400)
+    let prior = zoom
+    zoom.magnify(from: prior, anchor: secondAnchor, center: center, magnification: 1.5)
+    #expect(zoom.scale == 3)
+    let pinned = CGPoint(x: center.x + (secondAnchor.x - center.x - prior.offset.width) / prior.scale,
+                         y: center.y + (secondAnchor.y - center.y - prior.offset.height) / prior.scale)
+    let before = screenPoint(pinned, in: prior)
+    let after = screenPoint(pinned, in: zoom)
+    #expect(abs(before.x - secondAnchor.x) < 0.001)
+    #expect(abs(before.y - secondAnchor.y) < 0.001)
+    #expect(abs(after.x - secondAnchor.x) < 0.001)
+    #expect(abs(after.y - secondAnchor.y) < 0.001)
+
+    var limited = zoom
+    let largeStart = limited
+    limited.magnify(from: largeStart, anchor: center, center: center, magnification: 100)
+    #expect(limited.scale == StageZoom.maxScale)
+    var minimum = limited
+    let minimumStart = minimum
+    minimum.magnify(from: minimumStart, anchor: firstAnchor, center: center, magnification: 0.01)
+    #expect(minimum.scale == StageZoom.minScale && minimum.offset == .zero)
+
+    var doubleTap = StageZoom()
+    doubleTap.toggle(at: firstAnchor, center: center)
+    #expect(doubleTap.scale == StageZoom.doubleTapScale)
+    doubleTap.toggle(at: firstAnchor, center: center)
+    #expect(doubleTap == StageZoom())
+}
+
+@Test func appearanceOptions() {
+    #expect(AppAppearance.allCases == [.system, .light, .dark])
+    #expect(AppAppearance.allCases.first == .system)
+    #expect(AppAppearance.system.title == "跟随系统")
+    #expect(AppAppearance.light.title == "浅色")
+    #expect(AppAppearance.dark.title == "深色")
+    #expect(AppAppearance.system.colorScheme == nil)
+    #expect(AppAppearance.light.colorScheme == .light)
+    #expect(AppAppearance.dark.colorScheme == .dark)
+    #expect(AppAppearance.system.nativeAppearance == nil)
+    #expect(AppAppearance.light.nativeAppearance?.name == .aqua)
+    #expect(AppAppearance.dark.nativeAppearance?.name == .darkAqua)
+}
+
+@Test @MainActor func airDropCleanupKeepsActiveExport() throws {
+    let root = FileManager.default.temporaryDirectory
+    let stale = root.appending(path: "SwiftCull-AirDrop-\(UUID())", directoryHint: .isDirectory)
+    let active = root.appending(path: "SwiftCull-AirDrop-\(UUID())", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(at: active, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: active) }
+    AirDropSharer.shared.cleanupStale(keeping: active)
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(FileManager.default.fileExists(atPath: active.path))
+}
+
 @Test func orientedPNGAndCancellation() async throws {
     let f = try Fixture()
     defer { f.remove() }
@@ -529,4 +672,199 @@ private func settle(_ library: Library) async throws {
     let report = await cancelled.value
     #expect(report.cancelled)
     #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: "first.png").path))
+}
+
+@Test func addressModelAndFactory() throws {
+    let mapAddress = try #require(MKAddress(fullAddress: "1 Apple Park Way, Cupertino, CA 95014", shortAddress: nil))
+    let item = MKMapItem(location: CLLocation(latitude: 37.3349, longitude: -122.0090), address: mapAddress)
+    item.name = "Apple Park"
+    let map = try #require(PhotoAddressFactory.mapItem(item))
+    #expect(map.name == "Apple Park")
+    #expect(map.formatted == "1 Apple Park Way, Cupertino, CA 95014")
+    #expect(map.latitude == 37.3349)
+    #expect(map.longitude == -122.0090)
+    #expect(map.coordinate != nil)
+
+    let invalid = PhotoAddress(formatted: "测试地址", latitude: 120, longitude: 0)
+    #expect(invalid.latitude == nil && invalid.longitude == nil)
+    #expect(invalid.coordinate == nil)
+}
+
+@Test func addressMetadataWritesOriginals() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("a.jpg")
+    let dng = try f.copy("DNG.dng", as: "a.dng")
+    let photo = Photo(preview: jpg, raw: dng)
+    let address = PhotoAddress(name: "悉尼歌剧院", formatted: "悉尼歌剧院",
+                               latitude: -33.8688, longitude: -151.2093)
+    try PhotoAddressStore.write(address, to: photo)
+
+    let values = try PhotoAddressStore.read(photo.files)
+    #expect(values.count == 2)
+    for file in photo.files {
+        let value = try #require(values[file])
+        #expect(value.location == address.formatted)
+        #expect(abs((value.latitude ?? 0) + 33.8688) < 0.00001)
+        #expect(abs((value.longitude ?? 0) + 151.2093) < 0.00001)
+    }
+    let preview = try #require(Preview(url: jpg, small: false).info)
+    #expect(preview.embeddedAddress?.formatted == address.formatted)
+    #expect(abs((preview.latitude ?? 0) + 33.8688) < 0.00001)
+    #expect(abs((preview.longitude ?? 0) + 151.2093) < 0.00001)
+
+    let plain = PhotoAddress(formatted: "福州三坊七巷")
+    try PhotoAddressStore.write(plain, to: photo)
+    let plainValues = try PhotoAddressStore.read(photo.files)
+    for file in photo.files {
+        let value = try #require(plainValues[file])
+        #expect(value.location == plain.formatted)
+        #expect(value.latitude == nil && value.longitude == nil)
+    }
+    let plainPreview = try #require(Preview(url: jpg, small: false).info)
+    #expect(plainPreview.embeddedAddress?.formatted == plain.formatted)
+    #expect(plainPreview.latitude == nil && plainPreview.longitude == nil)
+
+    try PhotoAddressStore.write(nil, to: photo)
+    let cleared = try PhotoAddressStore.read(photo.files)
+    for file in photo.files {
+        let value = try #require(cleared[file])
+        #expect(value.location == nil && value.latitude == nil && value.longitude == nil)
+    }
+    #expect(Preview(url: jpg, small: false).info?.embeddedAddress == nil)
+}
+
+@Test func noPartialAddress() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("bad.jpg")
+    let raw = f.root.appending(path: "bad.nef")
+    try Data("not a RAW".utf8).write(to: raw)
+    let photo = Photo(preview: jpg, raw: raw)
+    let bytes = try photo.files.map { try Data(contentsOf: $0) }
+    let address = PhotoAddress(formatted: "福建省厦门市思明区思明南路 422 号",
+                               latitude: 24.438, longitude: 118.096)
+    #expect(throws: (any Error).self) { try PhotoAddressStore.write(address, to: photo) }
+    #expect(try photo.files.map { try Data(contentsOf: $0) } == bytes)
+    #expect(try PhotoAddressStore.read([jpg])[jpg]?.location == nil)
+}
+
+@Test @MainActor func libraryAddressWritesOriginalsAndRefreshesPreview() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("a.jpg")
+    let dng = try f.copy("DNG.dng", as: "a.dng")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let photo = try #require(library.selected)
+    #expect(photo.files == [jpg, dng])
+    let initial = try #require(await library.cache.load(photo.id))
+    #expect(initial.info?.embeddedAddress == nil)
+
+    let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
+                               latitude: 24.438, longitude: 118.096)
+    try await library.setAddress(address, for: [photo])
+    #expect(library.address(for: photo) == address)
+    #expect(library.previewRevision == 1)
+    #expect(library.storage.sizes[photo.id] == StorageIndex.size(of: photo))
+    let values = try PhotoAddressStore.read(photo.files)
+    #expect(values.count == 2)
+    for file in photo.files {
+        let value = try #require(values[file])
+        #expect(value.location == address.formatted)
+        #expect(abs((value.latitude ?? 0) - 24.438) < 0.00001)
+        #expect(abs((value.longitude ?? 0) - 118.096) < 0.00001)
+    }
+    let refreshed = try #require(await library.cache.load(photo.id))
+    #expect(refreshed.info?.embeddedAddress?.formatted == address.formatted)
+    #expect(abs((refreshed.info?.latitude ?? 0) - 24.438) < 0.00001)
+    #expect(abs((refreshed.info?.longitude ?? 0) - 118.096) < 0.00001)
+
+    try await library.setAddress(nil, for: [photo])
+    #expect(library.address(for: photo) == nil)
+    #expect(library.previewRevision == 2)
+    let cleared = try PhotoAddressStore.read(photo.files)
+    #expect(cleared.values.allSatisfy { $0.location == nil && $0.latitude == nil && $0.longitude == nil })
+    let clearedPreview = try #require(await library.cache.load(photo.id))
+    #expect(clearedPreview.info?.embeddedAddress == nil)
+    #expect(clearedPreview.info?.latitude == nil && clearedPreview.info?.longitude == nil)
+}
+
+@Test func addressWorkspaceRoundTrip() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    var workspace = Workspace()
+    let photo = f.root.appending(path: "a.jpg")
+    let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
+                               latitude: 24.438, longitude: 118.096)
+    workspace.addresses = [photo.path: address]
+    try workspace.save(to: f.session)
+    let restored = try Workspace.read(from: f.session)
+    #expect(restored.addresses?[photo.path] == address)
+
+    let legacy = #"{"folders":[],"active":null,"positions":{}}"#
+    try Data(legacy.utf8).write(to: f.session)
+    #expect(try Workspace.read(from: f.session).addresses == nil)
+}
+
+@Test @MainActor func batchAddressLifecycle() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let a = try f.jpeg("a.jpg")
+    let b = try f.jpeg("b.jpg")
+    let c = try f.jpeg("c.jpg")
+    let library = f.library()
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    library.beginSelection()
+    library.pick(0, modifiers: .command)
+    library.pick(2, modifiers: .command)
+    #expect(library.addressTargets.map(\.id) == [a, c])
+
+    library.requestAddress(for: library.addressTargets)
+    let targets = try #require(library.addressRequest?.photos)
+    #expect(targets.map(\.id) == [a, c])
+    let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
+                               latitude: 24.438, longitude: 118.096)
+    try await library.setAddress(address, for: targets)
+    #expect(library.address(for: Photo(preview: a)) == address)
+    #expect(library.address(for: Photo(preview: b)) == nil)
+    #expect(library.address(for: Photo(preview: c)) == address)
+
+    library.endSelection()
+    #expect(library.addressTargets.map(\.id) == [c])
+    library.finish()
+
+    let reopened = f.library()
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    #expect(reopened.address(for: Photo(preview: a)) == address)
+    #expect(reopened.address(for: Photo(preview: b)) == nil)
+    #expect(reopened.address(for: Photo(preview: c)) == address)
+    try await reopened.setAddress(nil, for: [Photo(preview: a)])
+    #expect(reopened.address(for: Photo(preview: a)) == nil)
+    #expect(reopened.address(for: Photo(preview: c)) == address)
+    reopened.finish()
+
+    let remaining = try Workspace.read(from: f.session)
+    #expect(remaining.addresses?.count == 1)
+    #expect(remaining.addresses?[c.path] == address)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTCULL_NETWORK"] != nil))
+@MainActor func addressSearchSuggestions() async throws {
+    let search = AddressSearch()
+    search.query = "Apple Park Cupertino"
+    let deadline = ContinuousClock.now + .seconds(10)
+    while search.suggestions.isEmpty && search.error == nil && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(search.error == nil)
+    #expect(!search.suggestions.isEmpty)
+    #expect(search.suggestions.allSatisfy { !$0.formatted.isEmpty })
+    let resolved = await search.resolve(query: "Apple Park Cupertino")
+    #expect(resolved != nil)
+    #expect(resolved?.coordinate != nil)
 }

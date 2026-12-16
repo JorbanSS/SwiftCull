@@ -45,6 +45,12 @@ final class PreviewCache {
         return await loading[url]?.value
     }
 
+    func invalidatePreview(_ url: URL) {
+        nearby[url] = nil
+        loading[url]?.cancel()
+        loading[url] = nil
+    }
+
     func thumbnail(_ url: URL) async -> CGImage? {
         if let ready = cached(url, thumbnail: true) { return ready.image }
         guard let value = await disk.load(url, kind: .thumbnails), !Task.isCancelled else { return nil }

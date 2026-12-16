@@ -2,6 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
+struct AddressRequest: Identifiable, Sendable {
+    let id = UUID()
+    let photos: [Photo]
+}
+
 @Observable @MainActor
 final class Library {
     private(set) var workspace = Workspace()
@@ -11,6 +16,7 @@ final class Library {
     private(set) var readingRatings = false
     @ObservationIgnored private var anchor: Int?
     var showExport = false
+    var addressRequest: AddressRequest?
     var exporting = false
     private(set) var unavailable: Set<URL> = []
     private let sessionFile: URL
@@ -22,10 +28,13 @@ final class Library {
     private(set) var inBin = false
     private(set) var importing = false
     private(set) var moving = false
+    private(set) var addressWriting = false
+    private(set) var previewRevision = 0
     private(set) var pending: [URL: Int] = [:]
     private(set) var ratings: [URL: Int] = [:]
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
+    var deleteCandidate: Photo?
     var issue: String?
     var showInspector = true
     var showFilmstrip = true
@@ -50,14 +59,80 @@ final class Library {
     var currentOffline: Bool { workspace.sources.contains { unavailable.contains($0.id) } }
     var items: [Photo] { inBin ? discarded : photos }
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
-    var busy: Bool { moving || exporting || !pending.isEmpty }
+    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty }
     var canExport: Bool { canImport && !inBin && selected != nil }
     var canImport: Bool { !importing && !busy }
     var canMove: Bool {
         guard let selected else { return false }
-        return !moving && !importing && !exporting && pending[selected.id] == nil
+        return !moving && !addressWriting && !importing && !exporting && pending[selected.id] == nil
     }
-    var canRate: Bool { selected != nil && !inBin && !moving && !importing && !exporting }
+    var canDeletePermanently: Bool {
+        inBin && selected != nil && !moving && !addressWriting && !importing && !exporting
+    }
+    var canRate: Bool { selected != nil && !inBin && !moving && !addressWriting && !importing && !exporting }
+    var addressTargets: [Photo] {
+        guard !inBin else { return [] }
+        if selecting { return photos.filter { marked.contains($0.id) } }
+        return selected.map { [$0] } ?? []
+    }
+
+    func address(for photo: Photo) -> PhotoAddress? {
+        workspace.addresses?[photo.id.path]
+    }
+
+    func requestAddress(for photos: [Photo]) {
+        guard !photos.isEmpty else { return }
+        addressRequest = AddressRequest(photos: photos)
+    }
+
+    func setAddress(_ address: PhotoAddress?, for photos: [Photo]) async throws {
+        guard !photos.isEmpty else { return }
+        if let address, address.formatted.isEmpty { throw FileIssue("地址不能为空。") }
+        guard !inBin else { throw FileIssue("回收站中的照片不能修改地址。") }
+        guard !moving, !addressWriting, !importing, !exporting else {
+            throw FileIssue("正在处理其他操作，请稍后再试。")
+        }
+        addressWriting = true
+        defer { addressWriting = false }
+        var values = workspace.addresses ?? [:]
+        var failures: [String] = []
+        var changed = false
+        for photo in photos {
+            do {
+                let size = try await Task.detached(priority: .userInitiated) {
+                    try PhotoAddressStore.write(address, to: photo)
+                    return StorageIndex.size(of: photo)
+                }.value
+                storage.resize(photo, bytes: size)
+                if let address {
+                    values[photo.id.path] = address
+                } else {
+                    values.removeValue(forKey: photo.id.path)
+                }
+                cache.invalidatePreview(photo.id)
+                changed = true
+            } catch {
+                failures.append("\(photo.name)：\(error.localizedDescription)")
+            }
+        }
+        if changed {
+            workspace.addresses = values.isEmpty ? nil : values
+            save()
+            previewRevision += 1
+            select(index, remember: false)
+        }
+        if !failures.isEmpty {
+            let prefix = failures.count == photos.count ? "地址未能写入原始照片。" : "部分地址未能写入原始照片。"
+            throw FileIssue(prefix + "\n" + failures.prefix(4).joined(separator: "\n"))
+        }
+    }
+
+    func removeAddress(for photo: Photo) {
+        Task {
+            do { try await setAddress(nil, for: [photo]) }
+            catch { issue = error.localizedDescription }
+        }
+    }
 
     func chooseFolder() {
         guard canImport else { return }
@@ -221,7 +296,7 @@ final class Library {
     }
 
     func toggleBin() {
-        guard !moving, !importing, !exporting else { return }
+        guard !moving, !addressWriting, !importing, !exporting else { return }
         endSelection()
         if !inBin { lastPosition = index }
         inBin.toggle()
@@ -271,6 +346,7 @@ final class Library {
                 marked.remove(photo.id)
                 storage.move(photo, to: moved, restoring: false)
                 discarded.insert(moved, at: 0)
+                moveAddress(from: photo.id, to: moved.id)
                 transferRating(from: photo, to: moved)
                 select(position > i ? position - 1 : position)
             } catch { issue = error.localizedDescription }
@@ -278,7 +354,7 @@ final class Library {
     }
 
     func restore(_ photo: Photo) {
-        guard !moving, !importing, !exporting, discarded.contains(photo) else { return }
+        guard !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
         moving = true
         Task {
             defer { moving = false }
@@ -288,9 +364,37 @@ final class Library {
                 let slot = min(savedIndices.removeValue(forKey: photo.id) ?? photos.count, photos.count)
                 photos.insert(original, at: slot)
                 storage.move(photo, to: original, restoring: true)
+                moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
                 lastPosition = slot
                 select(inBin ? index : slot)
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    func requestDeletePermanently(_ photo: Photo? = nil) {
+        guard inBin, let photo = photo ?? selected, discarded.contains(photo) else { return }
+        deleteCandidate = photo
+    }
+
+    func deletePermanently(_ photo: Photo) {
+        guard inBin, !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
+        deleteCandidate = nil
+        moving = true
+        Task {
+            defer { moving = false }
+            do {
+                try await Task.detached { try RecycleBin.delete(photo) }.value
+                let position = discarded.firstIndex(of: photo) ?? index
+                discarded.removeAll { $0 == photo }
+                savedIndices.removeValue(forKey: photo.id)
+                ratings.removeValue(forKey: photo.id)
+                storage.remove(photo, discarded: true)
+                if var addresses = workspace.addresses, addresses.removeValue(forKey: photo.id.path) != nil {
+                    workspace.addresses = addresses.isEmpty ? nil : addresses
+                    save()
+                }
+                select(position)
             } catch { issue = error.localizedDescription }
         }
     }
@@ -306,6 +410,13 @@ final class Library {
                 if cache === currentCache, ratings[new.id] == nil { ratings[new.id] = result?[new.id] }
             }
         }
+    }
+
+    private func moveAddress(from old: URL, to new: URL) {
+        guard var addresses = workspace.addresses, let address = addresses.removeValue(forKey: old.path) else { return }
+        addresses[new.path] = address
+        workspace.addresses = addresses.isEmpty ? nil : addresses
+        save()
     }
 
     func pick(_ position: Int, modifiers: NSEvent.ModifierFlags) {
@@ -342,13 +453,6 @@ final class Library {
         selecting = false
         anchor = nil
         marked.removeAll()
-    }
-
-    func setKeywords(_ keywords: [String], for photo: Photo) {
-        guard !inBin else { return }
-        if workspace.keywords == nil { workspace.keywords = [:] }
-        workspace.keywords?[photo.id.path] = keywords.isEmpty ? nil : keywords
-        save()
     }
 
     func reveal() {

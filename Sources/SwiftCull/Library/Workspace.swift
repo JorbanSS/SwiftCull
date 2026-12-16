@@ -16,9 +16,9 @@ struct Workspace: Codable, Sendable {
         var binIndex = 0
     }
 
-    var keywords: [String: [String]]?
     var folders: [Folder] = []
     var active: URL?
+    var addresses: [String: PhotoAddress]?
     private var positions: [String: Position] = [:]
     private var scope: String { active?.path ?? "*" }
 

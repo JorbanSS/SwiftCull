@@ -54,6 +54,23 @@ enum RecycleBin {
         return restored
     }
 
+    static func delete(_ photo: Photo) throws {
+        let folder = photo.preview.deletingLastPathComponent()
+        guard validEntry(folder) else { throw FileIssue("回收站路径无效。") }
+        try validateFolder(folder.deletingLastPathComponent())
+        try validateFolder(folder)
+        for file in photo.files {
+            guard file.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
+                throw FileIssue("回收站中的文件分组无效。")
+            }
+        }
+        for file in photo.files where fm.fileExists(atPath: file.path) {
+            try FileIssue.checkFile(file)
+            try fm.removeItem(at: file)
+        }
+        _ = rmdir(folder.path) // Only remove an empty group.
+    }
+
     private static func move(_ photo: Photo, to folder: URL) throws -> Photo {
         let targets = photo.files.map { folder.appending(path: $0.lastPathComponent, directoryHint: .notDirectory) }
         for url in photo.files { try FileIssue.checkFile(url) }

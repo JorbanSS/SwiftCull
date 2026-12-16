@@ -7,8 +7,10 @@ struct Photo: Identifiable, Hashable, Sendable {
     var files: [URL] { [preview] + [raw].compactMap { $0 } }
     var rawSource: URL? { raw ?? (Self.rawTypes.contains(preview.pathExtension.lowercased()) ? preview : nil) }
     var hasJPEG: Bool { Self.jpegTypes.contains(preview.pathExtension.lowercased()) }
-    var name: String { preview.lastPathComponent }
-    var format: String { raw == nil ? preview.pathExtension.uppercased() : "RAW + JPEG" }
+    var name: String { (raw ?? preview).lastPathComponent }
+    var format: String {
+        raw == nil ? preview.pathExtension.uppercased() : "\(raw?.pathExtension.uppercased() ?? "RAW") + JPEG"
+    }
 
     static let jpegTypes: Set<String> = ["jpg", "jpeg", "jpe"]
     static let rawTypes: Set<String> = [

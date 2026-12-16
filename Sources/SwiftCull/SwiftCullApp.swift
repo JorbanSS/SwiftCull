@@ -5,10 +5,12 @@ struct SwiftCullApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ViewState private var library = Library()
     @AppStorage("animateDeletion") private var animate = true
+    @AppStorage("showOverlay") private var showOverlay = true
 
     var body: some Scene {
         Window("SwiftCull", id: "browser") {
             Browser(library: library)
+                .appAppearance()
                 .onAppear {
                     delegate.library = library
                     library.start(arguments: CommandLine.arguments)
@@ -23,6 +25,9 @@ struct SwiftCullApp: App {
                     .keyboardShortcut("o").disabled(!library.canImport)
                 Button("批量导出…") { library.showExport = true }
                     .keyboardShortcut("e").disabled(!library.canExport)
+                Button("添加照片地址…") {
+                    library.requestAddress(for: library.addressTargets)
+                }.disabled(library.addressTargets.isEmpty)
                 Button("在访达中显示", action: library.reveal)
                     .keyboardShortcut("r").disabled(library.selected == nil)
             }
@@ -51,14 +56,18 @@ struct SwiftCullApp: App {
                 Divider()
                 Button("移入回收站") { library.discard(animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) }
                     .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || !library.canMove)
+                Button("彻底删除…", role: .destructive) { library.requestDeletePermanently() }
+                    .disabled(!library.canDeletePermanently)
                 Button(library.inBin ? "返回照片" : "查看回收站", action: library.toggleBin)
                     .keyboardShortcut("b").disabled(library.folders.isEmpty || library.moving || library.importing)
                 Toggle("显示照片信息", isOn: $library.showInspector).keyboardShortcut("i")
                 Toggle("显示缩略图", isOn: $library.showFilmstrip).keyboardShortcut("t")
+                Toggle("显示叠加信息", isOn: $showOverlay)
             }
         }
         Settings {
             Preferences(library: library)
+                .appAppearance()
         }
     }
 }

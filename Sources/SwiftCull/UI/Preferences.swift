@@ -3,21 +3,27 @@ import SwiftUI
 struct Preferences: View {
     let library: Library
     @AppStorage("animateDeletion") private var animate = true
-    @AppStorage("stripHeight") private var height = 74.0
+    @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("recursive") private var recursive = false
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
     @ViewState private var sizes: [DiskCache.Kind: Int64] = [:]
     @ViewState private var working = false
     @ViewState private var error: String?
 
     var body: some View {
         Form {
+            Section("外观") {
+                Picker("颜色模式", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
             Section("浏览") {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
                 Toggle("移入回收站时播放动效", isOn: $animate)
-                LabeledContent("缩略图高度") {
-                    Slider(value: $height, in: 48...180, step: 1).frame(width: 170)
-                    Text("\(Int(height)) pt").monospacedDigit().frame(width: 50)
-                }
+                Toggle("显示叠加信息", isOn: $showOverlay)
                 Text("回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -51,7 +57,7 @@ struct Preferences: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 462)
+        .frame(width: 460, height: 540)
         .task { await update() }
     }
 

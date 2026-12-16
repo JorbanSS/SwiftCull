@@ -14,7 +14,12 @@ struct PhotoInfo: Codable, Sendable {
     var compensation = "—"
     var latitude: Double?
     var longitude: Double?
+    var embeddedAddress: PhotoAddress?
     var details: [String: String] = [:]
+
+    var overlayParameters: String {
+        [iso, focal, aperture, shutter].joined(separator: " · ")
+    }
 
     init(source: CGImageSource) {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return }
@@ -59,6 +64,13 @@ struct PhotoInfo: Codable, Sendable {
            let lon = gps["Longitude"] as? Double, abs(lat) <= 90, abs(lon) <= 180 {
             latitude = gps["LatitudeRef"] as? String == "S" ? -abs(lat) : lat
             longitude = gps["LongitudeRef"] as? String == "W" ? -abs(lon) : lon
+        }
+        if let iptc = props["{IPTC}"] as? [String: Any],
+           let value = iptc["SubLocation"] as? String ?? iptc["Sub-location"] as? String {
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                embeddedAddress = PhotoAddress(formatted: text, latitude: latitude, longitude: longitude)
+            }
         }
     }
 

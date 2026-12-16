@@ -10,7 +10,8 @@ struct Filmstrip: View {
                 LazyHStack(spacing: 7) {
                     ForEach(library.items.enumerated(), id: \.element.id) { i, item in
                         Thumbnail(photo: item, selected: i == library.index, cache: library.cache,
-                                  height: height, selecting: library.selecting, marked: library.marked.contains(item.id),
+                                  height: height, index: i, selecting: library.selecting,
+                                  marked: library.marked.contains(item.id),
                                   rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0) {
                             library.pick(i, modifiers: NSEvent.modifierFlags)
                         }
