@@ -11,6 +11,13 @@ struct AddressRequest: Identifiable, Sendable {
 final class Library {
     private(set) var workspace = Workspace()
     private(set) var storage = StorageIndex()
+    /// Every imported photo/discarded photo across all folders, used by the analytics board.
+    private(set) var allPhotos: [Photo] = []
+    private(set) var allDiscarded: [Photo] = []
+    private(set) var ledger: StatsLedger
+    @ObservationIgnored private let ledgerFile: URL
+    private(set) var analyticsRevision = 0
+    @ObservationIgnored var analyticsCache: AnalyticsCacheEntry?
     private(set) var marked = Set<URL>()
     private(set) var selecting = false
     private(set) var readingRatings = false
@@ -45,7 +52,7 @@ final class Library {
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
     private(set) var departing: URL?
-    enum Mode { case grid, preview, quick }
+    enum Mode { case grid, preview, quick, dashboard }
     var mode = Mode.preview {
         didSet {
             guard mode != oldValue else { return }
@@ -65,6 +72,13 @@ final class Library {
     var grid: Bool {
         get { mode == .grid }
         set { mode = newValue ? .grid : .preview }
+    }
+
+    /// Leaves the analytics board and opens the in-app recycle bin in quick view.
+    func showRecycleBin() {
+        guard !busy, !exporting else { return }
+        mode = .quick
+        if !inBin { toggleBin() }
     }
     var quick: Bool { mode == .quick && !inBin }
     enum Decision { case discard, keep }
@@ -184,6 +198,9 @@ final class Library {
          indexStore: SearchIndexStore = SearchIndexStore(),
          semantic: SemanticSearchManager = SemanticSearchManager()) {
         self.sessionFile = sessionFile
+        let ledgerURL = sessionFile.deletingLastPathComponent().appending(path: "StatsLedger.json")
+        self.ledgerFile = ledgerURL
+        self.ledger = StatsLedger.load(from: ledgerURL)
         self.indexStore = indexStore
         self.semantic = semantic
         cache = PreviewCache(disk: disk)
@@ -217,14 +234,20 @@ final class Library {
                       self.folders.contains(where: { $0.id == folder }) else { return }
                 let existing = Set(self.photos.map(\.id))
                 let added = catalog.photos.filter { !existing.contains($0.id) }
+                let existingAll = Set(self.allPhotos.map(\.id))
+                let addedAll = catalog.allPhotos.filter { !existingAll.contains($0.id) }
+                let existingDiscarded = Set(self.allDiscarded.map(\.id))
                 self.storage = catalog.storage
                 self.discarded = catalog.discarded
+                self.allDiscarded.append(contentsOf: catalog.allDiscarded.filter { !existingDiscarded.contains($0.id) })
                 self.unavailable = catalog.unavailable
                 self.photos.append(contentsOf: added)
+                self.allPhotos.append(contentsOf: addedAll)
+                self.analyticsRevision &+= 1
                 self.refreshOptions()
                 self.updateMatches()
-                if !added.isEmpty {
-                    self.loadRatings(added)
+                if !addedAll.isEmpty {
+                    self.loadRatings(addedAll)
                     self.warmCache(added)
                     self.scheduleBurstUpdate()
                     self.startSearchIndex()
@@ -415,6 +438,7 @@ final class Library {
         }
         if changed {
             workspace.addresses = values.isEmpty ? nil : values
+            analyticsRevision &+= 1
             save()
             previewRevision += 1
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }
@@ -591,6 +615,9 @@ final class Library {
                 searchFallback = false
                 photos = catalog.photos
                 discarded = catalog.discarded
+                allPhotos = catalog.allPhotos
+                allDiscarded = catalog.allDiscarded
+                analyticsRevision &+= 1
                 savedIndices = [:]
                 ratings = [:]
                 written = []
@@ -602,7 +629,7 @@ final class Library {
                 importing = false
                 if !currentOffline && !sources.isEmpty { rememberSelection() }
                 if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
-                loadRatings(photos + discarded)
+                loadRatings(allPhotos + allDiscarded)
                 warmCache(photos)
                 scheduleBurstUpdate()
                 startSearchIndex()
@@ -654,6 +681,36 @@ final class Library {
         saveTask = nil
         do { try workspace.save(to: sessionFile) }
         catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
+    }
+
+    // MARK: - Stats ledger
+
+    private func saveLedger() {
+        do { try ledger.save(to: ledgerFile) }
+        catch { issue = "无法保存清理战果。\n\(error.localizedDescription)" }
+    }
+
+    func recordExport(originalBytes: Int64, exportedBytes: Int64, photos: Int, destination: String = "") {
+        let saved = ledger.recordExport(originalBytes: originalBytes, exportedBytes: exportedBytes,
+                                        photos: photos, destination: destination)
+        guard saved > 0 else { return }
+        saveLedger()
+        analyticsRevision &+= 1
+    }
+
+    func resetStatsLedger() {
+        ledger.reset()
+        saveLedger()
+        analyticsRevision &+= 1
+    }
+
+    /// Switches to quick culling with a filter, used by heat-map day and lens drill-downs.
+    func applyQuickFilter(_ filter: PhotoFilter) {
+        guard !busy, !exporting else { return }
+        if inBin { toggleBin() }
+        mode = .quick
+        searchQuery = ""
+        self.filter = filter
     }
 
     private func warmCache(_ batch: [Photo]) {
@@ -722,6 +779,7 @@ final class Library {
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: start + urls.count, total: all.count)
                     captures.merge(batch.captures) { _, new in new }
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
+                    analyticsRevision &+= 1
                     updateMatches()
                 } catch {
                     if !Task.isCancelled { issue = error.localizedDescription }
@@ -762,6 +820,7 @@ final class Library {
     func rate(_ stars: Int) {
         guard canRate, let photo = selected, (0...5).contains(stars) else { return }
         pending[photo.id] = stars
+        analyticsRevision &+= 1
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
@@ -779,6 +838,7 @@ final class Library {
                     storage.resize(item, bytes: size)
                     ratings[url] = value
                     written.insert(url)
+                    analyticsRevision &+= 1
                 } catch {
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
@@ -845,6 +905,10 @@ final class Library {
                 fileRevision &+= 1
                 storage.move(photo, to: moved, restoring: false)
                 discarded.insert(moved, at: 0)
+                allPhotos.removeAll { $0.id == photo.id }
+                allDiscarded.removeAll { $0.id == moved.id }
+                allDiscarded.insert(moved, at: 0)
+                analyticsRevision &+= 1
                 moveAddress(from: photo.id, to: moved.id)
                 transferRating(from: photo, to: moved)
             } catch {
@@ -873,6 +937,10 @@ final class Library {
                 discarded.removeAll { $0 == photo }
                 let slot = min(savedIndices.removeValue(forKey: photo.id) ?? photos.count, photos.count)
                 photos.insert(original, at: slot)
+                allDiscarded.removeAll { $0.id == photo.id }
+                allPhotos.removeAll { $0.id == original.id }
+                allPhotos.insert(original, at: min(slot, allPhotos.count))
+                analyticsRevision &+= 1
                 storage.move(photo, to: original, restoring: true)
                 moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
@@ -894,6 +962,8 @@ final class Library {
         guard inBin, !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
         deleteCandidate = nil
         moving = true
+        let freedBytes = storage.sizes[photo.id] ?? StorageIndex.size(of: photo)
+        let originalFolder = StorageIndex.parent(photo, true).path
         Task {
             defer { moving = false }
             do {
@@ -904,6 +974,11 @@ final class Library {
                 captures[photo.id] = nil
                 annotations.removeValue(forKey: photo.id)
                 discarded.removeAll { $0 == photo }
+                allDiscarded.removeAll { $0.id == photo.id }
+                allPhotos.removeAll { $0.id == photo.id }
+                ledger.recordDeletion(bytes: freedBytes, folder: originalFolder)
+                saveLedger()
+                analyticsRevision &+= 1
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
                 storage.remove(photo, discarded: true)

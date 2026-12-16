@@ -36,6 +36,11 @@ struct PhotoFilter: Equatable {
         let lens: String
         let day: String
         let taken: String
+        let focalLength: Double
+        let aperture: Double
+        let exposureTime: Double
+        let iso: Int
+        let location: String
 
         init(row: [String: Any]) {
             func field(_ names: String...) -> String {
@@ -47,6 +52,21 @@ struct PhotoFilter: Equatable {
                 }
                 return ""
             }
+            func number(_ names: String...) -> Double {
+                for name in names {
+                    guard let value = row[name] else { continue }
+                    if let number = value as? Double { return number }
+                    if let number = value as? Int { return Double(number) }
+                    if let list = value as? [Any] {
+                        for item in list {
+                            if let number = item as? Double { return number }
+                            if let number = item as? Int { return Double(number) }
+                        }
+                    }
+                    if let text = value as? String, let number = Double(text) { return number }
+                }
+                return 0
+            }
             camera = field("IFD0:Model", "IFD0:Make")
             lens = field("ExifIFD:LensModel", "XMP-aux:Lens", "Composite:LensID")
             let date = field("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate")
@@ -57,20 +77,46 @@ struct PhotoFilter: Equatable {
             } else {
                 taken = date
             }
+            focalLength = number("ExifIFD:FocalLength", "Composite:FocalLength")
+            aperture = number("ExifIFD:FNumber", "Composite:FNumber")
+            exposureTime = number("ExifIFD:ExposureTime", "Composite:ExposureTime")
+            iso = Int(number("ExifIFD:ISOSpeedRatings", "ExifIFD:ISO", "Composite:ISO").rounded())
+            location = field("XMP-iptcCore:Location")
         }
 
-        init(camera: String, lens: String, day: String, taken: String = "") {
+        init(camera: String, lens: String, day: String, taken: String = "",
+             focalLength: Double = 0, aperture: Double = 0, exposureTime: Double = 0, iso: Int = 0,
+             location: String = "") {
             self.camera = camera
             self.lens = lens
             self.day = day
             self.taken = taken
+            self.focalLength = focalLength
+            self.aperture = aperture
+            self.exposureTime = exposureTime
+            self.iso = iso
+            self.location = location
+        }
+
+        /// Hour of day from the EXIF timestamp (`YYYY:MM:DD HH:MM:SS`).
+        var hour: Int? {
+            let parts = taken.split(separator: " ")
+            guard parts.count >= 2,
+                  let first = parts[1].split(separator: ":").first,
+                  let hour = Int(first), (0..<24).contains(hour) else { return nil }
+            return hour
         }
 
         func merging(_ other: Capture) -> Capture {
             Capture(camera: other.camera.isEmpty ? camera : other.camera,
                     lens: other.lens.isEmpty ? lens : other.lens,
                     day: other.day.isEmpty ? day : other.day,
-                    taken: other.taken.isEmpty ? taken : other.taken)
+                    taken: other.taken.isEmpty ? taken : other.taken,
+                    focalLength: other.focalLength > 0 ? other.focalLength : focalLength,
+                    aperture: other.aperture > 0 ? other.aperture : aperture,
+                    exposureTime: other.exposureTime > 0 ? other.exposureTime : exposureTime,
+                    iso: other.iso > 0 ? other.iso : iso,
+                    location: other.location.isEmpty ? location : other.location)
         }
     }
 

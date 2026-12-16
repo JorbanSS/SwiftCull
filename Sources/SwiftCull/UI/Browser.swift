@@ -19,19 +19,30 @@ struct Browser: View {
         var url: URL?
         var revision: Int
         var grid: Bool
+        var mode: Library.Mode
     }
 
-    var body: some View {
+    private var mainContent: some View {
         GeometryReader { bounds in
             page(available: bounds.size.width)
                 .frame(width: bounds.size.width, height: bounds.size.height)
                 .clipped()
         }
+    }
+
+    var body: some View {
+        Group {
+            if library.mode == .dashboard {
+                mainContent
+            } else {
+                mainContent
+                    .searchable(text: $library.searchQuery, placement: .toolbar,
+                                prompt: "描述画面、场景、文字或日期")
+            }
+        }
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < folderWidth + 590 } action: { compact = $0 }
         .navigationTitle(library.title)
-        .searchable(text: $library.searchQuery, placement: .toolbar,
-                    prompt: "描述画面、场景、文字或日期")
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
         }
@@ -52,7 +63,7 @@ struct Browser: View {
             await library.card.refreshDevices()
         }
         .task(id: LoadKey(cache: ObjectIdentifier(library.cache), url: library.selected?.id,
-                          revision: library.previewRevision, grid: library.grid)) {
+                          revision: library.previewRevision, grid: library.grid, mode: library.mode)) {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
@@ -78,7 +89,7 @@ struct Browser: View {
     }
 
     private var showsWorkspace: Bool {
-        library.selected != nil || library.filter.active || library.searchActive
+        library.mode != .dashboard && (library.selected != nil || library.filter.active || library.searchActive)
     }
 
     private var emptyResults: some View {
@@ -116,7 +127,9 @@ struct Browser: View {
 
     @ViewBuilder
     private func page(available: CGFloat) -> some View {
-        if library.grid && !library.inBin && !library.folders.isEmpty {
+        if library.mode == .dashboard {
+            AnalyticsDashboard(library: library)
+        } else if library.grid && !library.inBin && !library.folders.isEmpty {
             ExportPage(library: library, available: available, config: library.exportOptions)
         } else if !showsWorkspace && library.mode != .quick {
             Welcome(library: library)
@@ -209,7 +222,7 @@ struct Browser: View {
     }
 
     private func updatePreview() async {
-        guard !library.grid else { return }
+        guard !library.grid, library.mode != .dashboard else { return }
         guard let url = library.selected?.id else {
             previewID = nil
             preview = nil
@@ -228,7 +241,8 @@ struct Browser: View {
                 Text("快筛").tag(Library.Mode.quick)
                 Text("预览").tag(Library.Mode.preview)
                 Text("导出").tag(Library.Mode.grid)
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 152, height: 28).disabled(library.exporting)
+                Text("看板").tag(Library.Mode.dashboard)
+            }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
         }.sharedBackgroundVisibility(.visible)
         if library.mode == .quick && !compact {
             ToolbarItem(placement: .navigation) {
@@ -236,7 +250,7 @@ struct Browser: View {
                     .help("显示或隐藏文件夹侧栏")
             }
         }
-        if library.inBin {
+        if library.inBin && library.mode != .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
                 Button("恢复", systemImage: "arrow.uturn.backward") {

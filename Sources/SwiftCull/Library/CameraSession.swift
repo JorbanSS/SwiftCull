@@ -230,6 +230,11 @@ final class CameraSession: NSObject, @preconcurrency ICDeviceBrowserDelegate, @p
             guard let value else { return "" }
             return String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        func number(_ value: Any?) -> Double {
+            if let number = value as? NSNumber { return number.doubleValue }
+            if let text = value as? String { return Double(text) ?? 0 }
+            return 0
+        }
         let tiff = section("{TIFF}")
         let exif = section("{Exif}")
         let camera = text(tiff["Model"]).nilIfEmpty ?? text(tiff["Make"]).nilIfEmpty ?? ""
@@ -239,7 +244,11 @@ final class CameraSession: NSObject, @preconcurrency ICDeviceBrowserDelegate, @p
         let subsecond = text(exif["SubSecTimeOriginal"]).filter(\.isNumber)
         let taken = !date.isEmpty && !subsecond.isEmpty && date.contains(" ") ? date + "." + subsecond : date
         guard !camera.isEmpty || !lens.isEmpty || !day.isEmpty else { return nil }
-        return PhotoFilter.Capture(camera: camera, lens: lens, day: day, taken: taken)
+        return PhotoFilter.Capture(camera: camera, lens: lens, day: day, taken: taken,
+                                   focalLength: number(exif["FocalLength"]),
+                                   aperture: number(exif["FNumber"]),
+                                   exposureTime: number(exif["ExposureTime"]),
+                                   iso: Int(number(exif["ISOSpeedRatings"]).rounded()))
     }
 }
 

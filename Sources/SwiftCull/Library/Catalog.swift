@@ -3,6 +3,9 @@ import Foundation
 struct Catalog: Sendable {
     var photos: [Photo] = []
     var discarded: [Photo] = []
+    /// Every imported photo, independent of the active folder, for library-wide analytics.
+    var allPhotos: [Photo] = []
+    var allDiscarded: [Photo] = []
     var warnings: [String] = []
     var unavailable: Set<URL> = []
     var storage = StorageIndex()
@@ -55,14 +58,20 @@ struct Catalog: Sendable {
                     $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                 }
                 result.storage.add(photo, bytes: size, discarded: false)
+                result.allPhotos.append(photo)
                 if result.storage.includes(photo, root: active) { result.photos.append(photo) }
             }
             for photo in entry.discarded {
                 result.storage.add(photo, bytes: StorageIndex.size(of: photo), discarded: true)
+                result.allDiscarded.append(photo)
                 if result.storage.includes(photo, root: active, discarded: true) { result.discarded.append(photo) }
             }
         }
-        result.discarded.sort { $0.id.deletingLastPathComponent().lastPathComponent > $1.id.deletingLastPathComponent().lastPathComponent }
+        let newestFirst: (Photo, Photo) -> Bool = {
+            $0.id.deletingLastPathComponent().lastPathComponent > $1.id.deletingLastPathComponent().lastPathComponent
+        }
+        result.discarded.sort(by: newestFirst)
+        result.allDiscarded.sort(by: newestFirst)
         return result
     }
 

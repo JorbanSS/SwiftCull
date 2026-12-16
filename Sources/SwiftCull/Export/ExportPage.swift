@@ -315,10 +315,15 @@ struct ExportPage: View {
         original = nil
         library.exporting = true
         job = Task {
-            report = await PhotoExporter.run(photos, format: format, destination: folder,
+            let result = await PhotoExporter.run(photos, format: format, destination: folder,
                                               transforms: library.workspace.transforms ?? [:], options: settings,
                                               naming: config.naming, captures: library.captures) { done = $0 }
+            if !result.cancelled, result.completed > 0 {
+                library.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
+                                     photos: result.completed, destination: folder.path)
+            }
             library.exporting = false
+            report = result
             job = nil
         }
     }
@@ -347,6 +352,10 @@ struct ExportPage: View {
             let result = await PhotoExporter.run(photos, format: format, destination: folder,
                                               transforms: library.workspace.transforms ?? [:], options: settings,
                                               naming: config.naming, captures: library.captures) { done = $0 }
+            if !result.cancelled, result.completed > 0 {
+                library.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
+                                     photos: result.completed, destination: "隔空投送")
+            }
             job = nil
             guard !result.cancelled, result.files > 0 else {
                 library.exporting = false

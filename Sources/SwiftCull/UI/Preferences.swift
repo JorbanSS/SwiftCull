@@ -13,6 +13,7 @@ struct Preferences: View {
     @ViewState private var error: String?
     @ViewState private var confirmDownload = false
     @ViewState private var confirmRemove = false
+    @ViewState private var confirmResetLedger = false
 
     var body: some View {
         TabView {
@@ -22,6 +23,8 @@ struct Preferences: View {
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             cacheTab
                 .tabItem { Label("缓存", systemImage: "internaldrive") }
+            statsTab
+                .tabItem { Label("战果", systemImage: "trophy") }
             aboutTab
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }
@@ -35,6 +38,12 @@ struct Preferences: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("模型只需下载一次，保存在本机「应用程序支持」目录，之后完全离线运行。下载不会上传照片、图库记录或搜索内容。")
+        }
+        .alert("重置清理战果账本？", isPresented: $confirmResetLedger) {
+            Button("重置", role: .destructive) { library.resetStatsLedger() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会清零累计释放空间、废片清理张数和导出压缩节省记录，无法撤销。已经删除的文件不受影响。")
         }
         .alert("移除 AI 语义搜索模型？", isPresented: $confirmRemove) {
             Button("移除", role: .destructive) {
@@ -160,6 +169,66 @@ struct Preferences: View {
         .formStyle(.grouped)
     }
 
+    private var statsTab: some View {
+        let summary = library.ledger.summary
+        let recent = library.ledger.recentEntries
+        return Form {
+            Section("清理战果账本") {
+                LabeledContent("累计释放空间") {
+                    Text("\(gb(summary.totalFreedBytes)) GB")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.orange)
+                }
+                LabeledContent("废片彻底删除") {
+                    Text("\(summary.deletedCount) 张 · \(summary.deletedBytes.formatted(.byteCount(style: .file)))")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
+                LabeledContent("导出压缩节省") {
+                    Text("\(summary.exportCount) 次 · \(summary.exportSavedBytes.formatted(.byteCount(style: .file)))")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
+                LabeledContent("当前回收站待清理") {
+                    Text("\(library.storage.bin.count) 张 · \(library.storage.bin.bytes.formatted(.byteCount(style: .file)))")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button("重置账本…", role: .destructive) { confirmResetLedger = true }
+            } footer: {
+                Text("「累计释放空间」= 彻底删除释放 + 导出压缩节省。账本保存在 Application Support/SwiftCull/StatsLedger.json。")
+            }
+            Section("最近记录") {
+                if recent.isEmpty {
+                    Text("还没有记录。在回收站彻底删除照片，或导出压缩尺寸后，这里会自动累积战果。")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(recent.prefix(10)) { entry in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: entry.kind == .deletion ? "trash.slash" : "arrow.down.right.and.arrow.up.left")
+                                .foregroundStyle(entry.kind == .deletion ? .orange : .blue)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.kind == .deletion
+                                     ? "彻底删除 \(entry.count) 张 · 释放 \(entry.bytes.formatted(.byteCount(style: .file)))"
+                                     : "导出 \(entry.count) 张 · 节省 \(entry.bytes.formatted(.byteCount(style: .file)))")
+                                    .font(.callout)
+                                Text("\(entry.date.formatted(date: .abbreviated, time: .shortened))\(entry.location.isEmpty ? "" : " · \(entry.location)")")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func gb(_ bytes: Int64) -> String {
+        let value = Double(bytes) / 1_000_000_000
+        return String(format: value >= 100 ? "%.0f" : value >= 1 ? "%.1f" : "%.2f", value)
+    }
+
     private var aboutTab: some View {
         Form {
             Section("关于 SwiftCull") {
@@ -167,17 +236,15 @@ struct Preferences: View {
                     Text(versionText)
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
-                HStack {
-                    policy("隐私政策", "PRIVACY")
-                    policy("第三方组件", "THIRD_PARTY_NOTICES")
-                    policy("MIT 许可", "LICENSE")
+                externalRow("个人仓库", subtitle: "github.com/JorbanSS/SwiftCull") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/JorbanSS/SwiftCull")!)
                 }
-                HStack {
-                    Text("个人仓库")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Link("github.com/JorbanSS/SwiftCull", destination: URL(string: "https://github.com/JorbanSS/SwiftCull")!)
-                }
+            }
+            Section("文档") {
+                externalRow("更新日志") { openDocument("更新日志", resource: "CHANGELOG", ext: "md") }
+                externalRow("隐私政策") { openDocument("隐私政策", resource: "PRIVACY", ext: "txt", fallback: "PRIVACY.md") }
+                externalRow("第三方组件") { openDocument("第三方组件", resource: "THIRD_PARTY_NOTICES", ext: "txt") }
+                externalRow("MIT 许可") { openDocument("MIT 许可", resource: "LICENSE", ext: "txt", fallback: "LICENSE") }
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
@@ -262,13 +329,37 @@ struct Preferences: View {
         }
     }
 
-    private func policy(_ title: String, _ name: String) -> some View {
-        Button(title) {
-            let file = Bundle.main.url(forResource: name, withExtension: "txt")
-                ?? URL(filePath: FileManager.default.currentDirectoryPath)
-                    .appending(path: name == "LICENSE" ? name : name + ".md")
-            if !NSWorkspace.shared.open(file) { error = "无法打开" + title }
+    private func externalRow(_ title: String, subtitle: String? = nil,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right.square")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+
+    private func openDocument(_ title: String, resource: String, ext: String, fallback: String? = nil) {
+        let fallbackName = fallback ?? "\(resource).\(ext)"
+        let file = Bundle.main.url(forResource: resource, withExtension: ext)
+            ?? URL(filePath: FileManager.default.currentDirectoryPath).appending(path: fallbackName)
+        if !NSWorkspace.shared.open(file) { error = "无法打开\(title)" }
     }
 
     private func update(_ kinds: Set<DiskCache.Kind> = []) async {
