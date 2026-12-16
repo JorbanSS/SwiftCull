@@ -9,7 +9,7 @@ enum RatingStore {
 
     static func readBatch(_ files: [URL], verify expected: Int? = nil) throws
         -> (ratings: [URL: Int], captures: [URL: PhotoFilter.Capture], labels: [URL: PhotoColorLabel],
-            addresses: [URL: PhotoAddressStore.Metadata], sidecars: Set<URL>,
+            addresses: [URL: PhotoAddressStore.Metadata], flags: [URL: PhotoFlag], sidecars: Set<URL>,
             embedded: [URL: SidecarMetadata], sidecarMetadata: [URL: SidecarMetadata]) {
         let sidecarByFile: [URL: URL] = files.reduce(into: [:]) { result, file in
             if let sidecar = SidecarStore.existingURL(for: file) { result[file] = sidecar }
@@ -20,7 +20,7 @@ enum RatingStore {
             "-IFD0:Make", "-IFD0:Model", "-ExifIFD:LensModel", "-XMP-aux:Lens",
             "-ExifIFD:DateTimeOriginal", "-ExifIFD:SubSecTimeOriginal", "-ExifIFD:CreateDate", "-IFD0:ModifyDate",
             "-ExifIFD:FocalLength", "-ExifIFD:FNumber", "-ExifIFD:ExposureTime", "-ExifIFD:ISOSpeedRatings",
-            "-IFD0:Rating", "-XMP-xmp:Rating", "-XMP-xmp:Label",
+            "-IFD0:Rating", "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick",
             "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef",
             "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude", "-XMP-iptcCore:Location"
         ]
@@ -28,7 +28,7 @@ enum RatingStore {
                                          allowPartial: expected == nil)
         // The entire batch may have moved to the recycle bin during a background read.
         if data.isEmpty && expected == nil && files.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) {
-            return ([:], [:], [:], [:], [], [:], [:])
+            return ([:], [:], [:], [:], [:], [], [:], [:])
         }
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw FileIssue("无法解析照片星级。")
@@ -42,6 +42,7 @@ enum RatingStore {
         var captures: [URL: PhotoFilter.Capture] = [:]
         var labels: [URL: PhotoColorLabel] = [:]
         var addresses: [URL: PhotoAddressStore.Metadata] = [:]
+        var flags: [URL: PhotoFlag] = [:]
         var sidecars: Set<URL> = []
         var embedded: [URL: SidecarMetadata] = [:]
         var sidecarMetadata: [URL: SidecarMetadata] = [:]
@@ -49,7 +50,8 @@ enum RatingStore {
         for row in rows {
             guard let path = row["SourceFile"] as? String, let file = lookup[path], row["Error"] == nil else { continue }
             captures[file] = PhotoFilter.Capture(row: row)
-            embedded[file] = SidecarStore.parseEmbedded(row: row)
+            let embeddedMeta = SidecarStore.parseEmbedded(row: row)
+            embedded[file] = embeddedMeta
             let exif = row["IFD0:Rating"] as? Int
             let xmp = row["XMP-xmp:Rating"] as? Int
             let sidecarRow = sidecarByFile[file].flatMap { rowByPath[$0.path] }.flatMap { $0["Error"] == nil ? $0 : nil }
@@ -59,6 +61,7 @@ enum RatingStore {
                 sidecarMetadata[file] = meta
                 rating = min(5, max(0, meta.rating ?? 0))
                 if let label = meta.colorLabel { labels[file] = label }
+                if let flag = meta.flag, flag != .unflagged { flags[file] = flag }
                 addresses[file] = PhotoAddressStore.Metadata(location: meta.location,
                                                               latitude: meta.latitude, longitude: meta.longitude)
                 sidecars.insert(file)
@@ -71,12 +74,13 @@ enum RatingStore {
                     throw FileIssue("\(file.lastPathComponent) 未通过星级校验。")
                 }
                 if let label = PhotoColorLabel(label: row["XMP-xmp:Label"] as? String) { labels[file] = label }
+                if let flag = embeddedMeta.flag, flag != .unflagged { flags[file] = flag }
                 addresses[file] = Self.address(from: row)
             }
             ratings[file] = rating
         }
         if expected != nil, ratings.count != files.count { throw FileIssue("无法验证所有文件，已取消写入。") }
-        return (ratings, captures, labels, addresses, sidecars, embedded, sidecarMetadata)
+        return (ratings, captures, labels, addresses, flags, sidecars, embedded, sidecarMetadata)
     }
 
     static func address(from row: [String: Any]) -> PhotoAddressStore.Metadata {

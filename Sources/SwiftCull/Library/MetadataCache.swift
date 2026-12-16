@@ -21,6 +21,7 @@ struct MetadataRecord: Codable, Sendable {
     var rating: Int
     var capture: PhotoFilter.Capture
     var label: PhotoColorLabel? = nil
+    var flag: PhotoFlag? = nil
     var sidecarChecked: Bool? = nil
     var sidecarFingerprint: FileFingerprint? = nil
 }

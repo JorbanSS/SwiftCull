@@ -77,7 +77,7 @@ struct Preferences: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("元数据") {
-                Text("星级、颜色标签和地址始终写入与原片同名的标准 .xmp 侧车文件，不修改 RAW 或 JPEG 原件的任何字节；Lightroom、Capture One 等软件可优先读取并同步修改。")
+                Text("星级、旗标、颜色标签和地址始终写入与原片同名的标准 .xmp 侧车文件，不修改 RAW 或 JPEG 原件的任何字节；使用 Lightroom / Capture One 通用的 xmp:Rating、xmpDM:pick、xmp:Label、exif:GPSLatitude/GPSLongitude 与 Iptc4xmpCore:Location 字段。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

@@ -1672,6 +1672,7 @@ private func settle(_ library: Library) async throws {
     let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
     _ = try PhotoMetadata.run([
         "-overwrite_original", "-XMP-xmp:Rating=3", "-XMP-xmp:Label=Green",
+        "-XMP-xmpDM:pick=-1",
         "-XMP-iptcCore:Location=测试地址", "-XMP-exif:GPSLatitude=24.438",
         "-XMP-exif:GPSLongitude=118.096"
     ], files: [sidecar])
@@ -1682,6 +1683,7 @@ private func settle(_ library: Library) async throws {
     while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
     #expect(library.ratings[jpg] == 3)
     #expect(library.labels[jpg] == .green)
+    #expect(library.flags[jpg] == .rejected)
     let photo = try #require(library.photos.first)
     #expect(library.address(for: photo)?.formatted == "测试地址")
     #expect(abs((library.address(for: photo)?.latitude ?? 0) - 24.438) < 0.00001)
@@ -1697,7 +1699,7 @@ private func settle(_ library: Library) async throws {
     let raw = try f.copy("DNG.dng", as: "legacy.dng")
     _ = try PhotoMetadata.run([
         "-overwrite_original", "-IFD0:Rating=4", "-XMP-xmp:Rating=4",
-        "-XMP-xmp:Label=Blue", "-XMP-iptcCore:Location=旧地址",
+        "-XMP-xmp:Label=Blue", "-XMP-xmpDM:pick=1", "-XMP-iptcCore:Location=旧地址",
         "-XMP-exif:GPSLatitude=24.438", "-XMP-exif:GPSLongitude=118.096"
     ], files: [jpg])
     let originalJPG = try Data(contentsOf: jpg)
@@ -1714,11 +1716,13 @@ private func settle(_ library: Library) async throws {
     #expect(FileManager.default.fileExists(atPath: sidecar.path))
     let meta = try SidecarStore.read(at: sidecar)
     #expect(meta.rating == 4 && meta.colorLabel == .blue)
+    #expect(meta.flag == .picked)
     #expect(meta.location == "旧地址")
     #expect(abs((meta.latitude ?? 0) - 24.438) < 0.00001)
     #expect(abs((meta.longitude ?? 0) - 118.096) < 0.00001)
     #expect(library.ratings[jpg] == 4)
     #expect(library.labels[jpg] == .blue)
+    #expect(library.flags[jpg] == .picked)
     let photo = try #require(library.photos.first)
     #expect(library.address(for: photo)?.formatted == "旧地址")
     #expect(try Data(contentsOf: jpg) == originalJPG)
@@ -1761,4 +1765,60 @@ private func settle(_ library: Library) async throws {
     #expect(library.address(for: photo)?.formatted == "旧内嵌地址")
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: raw) == originalRAW)
+}
+
+
+@Test func sidecarUsesLightroomCompatibleFlagAndColorLabelXMP() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("standard.jpg")
+    let raw = try f.copy("DNG.dng", as: "standard.dng")
+    let photo = Photo(preview: jpg, raw: raw)
+    let originalJPG = try Data(contentsOf: jpg)
+    let originalRAW = try Data(contentsOf: raw)
+    let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
+
+    try RatingStore.write(3, to: photo)
+    try PhotoLabelStore.write(.purple, to: photo)
+    try PhotoFlagStore.write(.picked, to: photo)
+    #expect(try PhotoFlagStore.read(photo.files)[jpg] == .picked)
+    #expect(try SidecarStore.read(at: sidecar).flag == .picked)
+    #expect(try PhotoLabelStore.read(photo.files)[jpg] == .purple)
+    #expect(try RatingStore.read(photo.files, verify: 3).values.allSatisfy { $0 == 3 })
+
+    let data = try PhotoMetadata.run([
+        "-q", "-j", "-n", "-G1", "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick"
+    ], files: [sidecar])
+    let row = try #require((try JSONSerialization.jsonObject(with: data) as? [[String: Any]])?.first)
+    #expect(row["XMP-xmp:Rating"] as? Int == 3)
+    #expect(row["XMP-xmp:Label"] as? String == "Purple")
+    #expect(row["XMP-xmpDM:Pick"] as? Int == 1)
+    let packet = String(decoding: try Data(contentsOf: sidecar), as: UTF8.self)
+    #expect(packet.contains("xmpDM:pick"))
+    #expect(packet.contains("xmp:Label"))
+    #expect(packet.contains("xmp:Rating"))
+
+    try PhotoFlagStore.write(.rejected, to: photo)
+    #expect(try PhotoFlagStore.read(photo.files)[jpg] == .rejected)
+    let rejected = try SidecarStore.read(at: sidecar)
+    #expect(rejected.flag == .rejected && rejected.rating == 3 && rejected.colorLabel == .purple)
+
+    try PhotoFlagStore.write(.unflagged, to: photo)
+    #expect(try PhotoFlagStore.read(photo.files).isEmpty)
+    let unflagged = try SidecarStore.read(at: sidecar)
+    #expect(unflagged.flag == .unflagged && unflagged.rating == 3 && unflagged.colorLabel == .purple)
+    #expect(try Data(contentsOf: jpg) == originalJPG)
+    #expect(try Data(contentsOf: raw) == originalRAW)
+}
+
+@Test func sidecarReadsRejectedRatingAsFlag() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("rejected.jpg")
+    let photo = Photo(preview: jpg)
+    let sidecar = SidecarStore.url(for: photo)
+    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=-1"], files: [sidecar])
+    #expect(try SidecarStore.read(at: sidecar).flag == .rejected)
+    #expect(try PhotoFlagStore.read([jpg])[jpg] == .rejected)
+    #expect(try RatingStore.read([jpg])[jpg] == 0)
 }

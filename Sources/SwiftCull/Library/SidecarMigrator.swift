@@ -4,7 +4,7 @@ import Foundation
 enum SidecarMigrator {
     typealias Batch = (
         ratings: [URL: Int], captures: [URL: PhotoFilter.Capture], labels: [URL: PhotoColorLabel],
-        addresses: [URL: PhotoAddressStore.Metadata], sidecars: Set<URL>,
+        addresses: [URL: PhotoAddressStore.Metadata], flags: [URL: PhotoFlag], sidecars: Set<URL>,
         embedded: [URL: SidecarMetadata], sidecarMetadata: [URL: SidecarMetadata]
     )
 
@@ -38,6 +38,10 @@ enum SidecarMigrator {
                 if existing.longitude == nil, let longitude = embedded.longitude {
                     additions.longitude = longitude
                 }
+                let existingHasFlag = existing.pick != nil || existing.rating == -1
+                if !existingHasFlag, let flag = embedded.flag, flag != .unflagged {
+                    additions.pick = flag.rawValue
+                }
             } else {
                 if let rating = embedded.rating, (0...5).contains(rating) { additions.rating = rating }
                 if let label = embedded.label, !label.isEmpty { additions.label = label }
@@ -45,6 +49,9 @@ enum SidecarMigrator {
                 if let latitude = embedded.latitude, let longitude = embedded.longitude {
                     additions.latitude = latitude
                     additions.longitude = longitude
+                }
+                if let flag = embedded.flag, flag != .unflagged {
+                    additions.pick = flag.rawValue
                 }
             }
             let arguments = SidecarStore.arguments(for: additions)
@@ -56,6 +63,9 @@ enum SidecarMigrator {
                     }
                     if let label = additions.label, written.label != label {
                         throw FileIssue("\(photo.name) 旧颜色标签迁移未通过校验。")
+                    }
+                    if let pick = additions.pick, written.flag?.rawValue != pick {
+                        throw FileIssue("\(photo.name) 旧旗标迁移未通过校验。")
                     }
                     if let location = additions.location, written.location != location {
                         throw FileIssue("\(photo.name) 旧地址迁移未通过校验。")

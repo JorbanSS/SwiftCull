@@ -55,6 +55,13 @@ struct SwiftCullApp: App {
                             .disabled(!library.canRate)
                     }
                     Divider()
+                    Button("标为选取") { library.setFlag(.picked, for: library.flagTargets) }
+                        .keyboardShortcut("p", modifiers: []).disabled(library.flagTargets.isEmpty)
+                    Button("标为排除") { library.setFlag(.rejected, for: library.flagTargets) }
+                        .keyboardShortcut("x", modifiers: []).disabled(library.flagTargets.isEmpty)
+                    Button("取消旗标") { library.setFlag(.unflagged, for: library.flagTargets) }
+                        .keyboardShortcut("u", modifiers: []).disabled(library.flagTargets.isEmpty)
+                    Divider()
                     if library.quick {
                         Button("保留并查看下一张") { library.requestDecision(.keep, animate: true) }
                             .keyboardShortcut(.space, modifiers: []).disabled(!library.canMove)

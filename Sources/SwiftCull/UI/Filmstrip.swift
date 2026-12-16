@@ -144,7 +144,8 @@ private struct ThumbnailRows: View {
                       marked: library.marked.contains(item.id),
                       rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
                       burstCount: library.burstBadge(for: item) ?? 0,
-                      colorLabel: library.labels[item.id]) {
+                      colorLabel: library.labels[item.id],
+                      flag: library.flags[item.id]) {
                 let flags = NSEvent.modifierFlags
                 let plain = grid && flags.intersection([.command, .shift, .option, .control]).isEmpty
                 let now = ProcessInfo.processInfo.systemUptime
@@ -176,6 +177,14 @@ private struct ThumbnailRows: View {
                 }
                 EditorMenu(photo: item, library: library)
                 if !library.inBin {
+                    Menu("旗标", systemImage: library.flags[item.id] == .picked ? "flag.fill"
+                         : (library.flags[item.id] == .rejected ? "flag.slash.fill" : "flag")) {
+                        Button("标为选取") { library.setFlag(.picked, for: [item]) }
+                        Button("标为排除") { library.setFlag(.rejected, for: [item]) }
+                        Divider()
+                        Button("取消旗标") { library.setFlag(.unflagged, for: [item]) }
+                    }
+                    .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
                     Menu("颜色标签", systemImage: "circle.fill") {
                         ForEach(PhotoColorLabel.allCases, id: \.self) { label in
                             Button(label.title) { library.setLabel(label, for: [item]) }

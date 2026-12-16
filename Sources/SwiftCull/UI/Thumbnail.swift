@@ -11,6 +11,7 @@ struct Thumbnail: View {
     let rating: Int
     var burstCount: Int = 0
     var colorLabel: PhotoColorLabel? = nil
+    var flag: PhotoFlag? = nil
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
@@ -37,6 +38,14 @@ struct Thumbnail: View {
             }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 4) {
+                    if let flag, flag != .unflagged {
+                        Image(systemName: flag == .picked ? "flag.fill" : "flag.slash.fill")
+                            .font(.caption2.bold())
+                            .foregroundStyle(flag == .picked ? Color.green : Color.red)
+                            .padding(3)
+                            .background(.black.opacity(0.72), in: .circle)
+                            .accessibilityLabel(flag.title)
+                    }
                     if rating > 0 {
                         Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
                             .padding(.horizontal, 5).padding(.vertical, 2)
@@ -75,12 +84,19 @@ struct Thumbnail: View {
             .contentShape(.rect)
     }
 
+    private var accessibilityText: String {
+        var parts = ["第 \(index + 1) 张", photo.name, "\(rating) 星"]
+        if let flag, flag != .unflagged { parts.append(flag.title) }
+        if let colorLabel { parts.append("\(colorLabel.title)标签") }
+        if burstCount > 1 { parts.append("连拍 \(burstCount) 张") }
+        return parts.joined(separator: "，")
+    }
+
     var body: some View {
         Button(action: action) { label(image: thumbnail) }
         .buttonStyle(.plain)
         .focusable(false)
-        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星"
-            + (colorLabel.map { "，\($0.title)标签" } ?? "") + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
+        .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }

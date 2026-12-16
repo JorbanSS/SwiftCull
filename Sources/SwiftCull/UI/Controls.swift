@@ -95,7 +95,25 @@ struct Controls: View {
                 .foregroundStyle(current?.swatch ?? Color.secondary)
         }
         .disabled(targets.isEmpty || library.moving || library.addressWriting || library.importing || library.exporting)
-        .help("设置颜色标签，同步到同名 XMP 侧车或原文件")
+        .help("设置颜色标签，按通用 xmp:Label 写入同名 XMP 侧车")
+    }
+
+    private var flagMenu: some View {
+        let current = library.selected.flatMap { library.flags[$0.id] }
+        let targets = library.flagTargets
+        return Menu {
+            Button("标为选取（P）") { library.setFlag(.picked, for: targets) }
+            Button("标为排除（X）") { library.setFlag(.rejected, for: targets) }
+            Divider()
+            Button("取消旗标（U）") { library.setFlag(.unflagged, for: targets) }
+                .disabled(current == nil)
+        } label: {
+            Label("旗标", systemImage: current == .picked ? "flag.fill"
+                  : (current == .rejected ? "flag.slash.fill" : "flag"))
+                .foregroundStyle(current == .picked ? Color.green : (current == .rejected ? Color.red : Color.secondary))
+        }
+        .disabled(targets.isEmpty || library.moving || library.addressWriting || library.importing || library.exporting)
+        .help("设置 Lightroom 兼容旗标（xmpDM:pick）")
     }
 
     private var rawCleanup: some View {
@@ -144,6 +162,7 @@ struct Controls: View {
                     .help(library.isBurstExpanded(group.id) ? "折叠这组连拍" : "展开查看全部 \(group.count) 张连拍")
                 }
                 labelMenu
+                flagMenu
             }
             .controlSize(.small)
         } else {
@@ -162,6 +181,7 @@ struct Controls: View {
                     .help("给当前照片评星，再点同一颗星清零")
                 Divider().frame(height: 18)
                 labelMenu
+                flagMenu
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.bordered)

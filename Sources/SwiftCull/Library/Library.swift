@@ -12,6 +12,11 @@ private struct LabelChange: Sendable {
     let value: PhotoColorLabel?
 }
 
+private struct FlagChange: Sendable {
+    let id = UUID()
+    let value: PhotoFlag
+}
+
 @Observable @MainActor
 final class Library {
     private(set) var workspace = Workspace()
@@ -68,6 +73,9 @@ final class Library {
     private(set) var labels: [URL: PhotoColorLabel] = [:]
     @ObservationIgnored private var pendingLabels: [URL: LabelChange] = [:]
     @ObservationIgnored private var labelWriter: Task<Void, Never>?
+    private(set) var flags: [URL: PhotoFlag] = [:]
+    @ObservationIgnored private var pendingFlags: [URL: FlagChange] = [:]
+    @ObservationIgnored private var flagWriter: Task<Void, Never>?
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
     private(set) var departing: URL?
@@ -401,7 +409,7 @@ final class Library {
     }
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
-    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty }
+    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
     var canExport: Bool {
         !busy && !inBin && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
@@ -651,6 +659,7 @@ final class Library {
                 savedIndices = [:]
                 ratings = [:]
                 labels = [:]
+                flags = [:]
                 written = []
                 lastPosition = restoredIndex(resume.photo, fallback: resume.index, in: photos)
                 inBin = resume.inBin
@@ -1033,6 +1042,7 @@ final class Library {
                         batch.sidecars.insert(url)
                         batch.ratings[url] = min(5, max(0, meta.rating ?? 0))
                         if let label = meta.colorLabel { batch.labels[url] = label } else { batch.labels.removeValue(forKey: url) }
+                        if let flag = meta.flag, flag != .unflagged { batch.flags[url] = flag } else { batch.flags.removeValue(forKey: url) }
                         batch.addresses[url] = PhotoAddressStore.Metadata(location: meta.location,
                                                                           latitude: meta.latitude, longitude: meta.longitude)
                     }
@@ -1042,6 +1052,8 @@ final class Library {
                     for (url, value) in batch.ratings where !written.contains(url) { ratings[url] = value }
                     for url in batch.sidecars { labels.removeValue(forKey: url) }
                     labels.merge(batch.labels) { _, new in new }
+                    for url in batch.sidecars { flags.removeValue(forKey: url) }
+                    flags.merge(batch.flags) { _, new in new }
                     for url in batch.sidecars {
                         let incoming = batch.addresses[url]?.address
                         let existing = workspace.addresses?[url.path]
@@ -1081,6 +1093,7 @@ final class Library {
                             .flatMap(FileFingerprint.read)
                         metadataRecords[key] = MetadataRecord(fingerprint: fingerprint, rating: rating,
                                                               capture: capture, label: batch.labels[photo.preview],
+                                                              flag: batch.flags[photo.preview],
                                                               sidecarChecked: true,
                                                               sidecarFingerprint: sidecarFingerprint)
                         wroteRecords = true
@@ -1101,6 +1114,7 @@ final class Library {
             ratings[photo.id] = record.rating
         }
         if let label = record.label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
+        if let flag = record.flag, flag != .unflagged { flags[photo.id] = flag } else { flags.removeValue(forKey: photo.id) }
     }
 
     private func saveMetadataCache() {
@@ -1139,7 +1153,7 @@ final class Library {
         } else if let capture = captures[photo.id] {
             metadataRecords[photo.preview.path] = MetadataRecord(fingerprint: fingerprint,
                                                                  rating: rating, capture: capture,
-                                                                 label: labels[photo.id],
+                                                                 label: labels[photo.id], flag: flags[photo.id],
                                                                  sidecarChecked: true,
                                                                  sidecarFingerprint: sidecarFingerprint)
         }
@@ -1248,6 +1262,42 @@ final class Library {
                 if pendingLabels[url]?.id == change.id { pendingLabels.removeValue(forKey: url) }
             }
             labelWriter = nil
+        }
+    }
+
+    var flagTargets: [Photo] {
+        guard !inBin else { return [] }
+        if selecting { return photos.filter { marked.contains($0.id) } }
+        return selected.map { [$0] } ?? []
+    }
+
+    func setFlag(_ flag: PhotoFlag, for targets: [Photo]) {
+        for photo in targets { setFlag(flag, for: photo) }
+    }
+
+    func setFlag(_ flag: PhotoFlag, for photo: Photo) {
+        guard !inBin, !moving, !addressWriting, !importing, !exporting,
+              photos.contains(where: { $0.id == photo.id }) else { return }
+        if flag == .unflagged { flags.removeValue(forKey: photo.id) } else { flags[photo.id] = flag }
+        pendingFlags[photo.id] = FlagChange(value: flag)
+        guard flagWriter == nil else { return }
+        flagWriter = Task {
+            while let (url, change) = pendingFlags.first {
+                guard let item = photos.first(where: { $0.id == url }) else {
+                    pendingFlags.removeValue(forKey: url)
+                    continue
+                }
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try PhotoFlagStore.write(change.value, to: item)
+                    }.value
+                    invalidateMetadataRecord(for: item)
+                } catch {
+                    issue = "\(item.name) 旗标写入失败。\n\(error.localizedDescription)"
+                }
+                if pendingFlags[url]?.id == change.id { pendingFlags.removeValue(forKey: url) }
+            }
+            flagWriter = nil
         }
     }
 
@@ -1476,6 +1526,7 @@ final class Library {
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
                 labels.removeValue(forKey: photo.id)
+                flags.removeValue(forKey: photo.id)
                 storage.remove(photo, discarded: true)
                 if var addresses = workspace.addresses, addresses.removeValue(forKey: photo.id.path) != nil {
                     workspace.addresses = addresses.isEmpty ? nil : addresses
@@ -1494,6 +1545,7 @@ final class Library {
         }
         captures[new.id] = captures.removeValue(forKey: old.id)
         if let label = labels.removeValue(forKey: old.id) { labels[new.id] = label }
+        if let flag = flags.removeValue(forKey: old.id) { flags[new.id] = flag }
         if let stars = ratings.removeValue(forKey: old.id) {
             ratings[new.id] = stars
             written.insert(new.id)

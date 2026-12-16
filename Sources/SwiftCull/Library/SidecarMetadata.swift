@@ -31,6 +31,21 @@ enum PhotoColorLabel: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Lightroom-compatible pick flag stored as xmpDM:pick (-1 rejected, 0 unflagged, 1 picked).
+enum PhotoFlag: Int, Codable, CaseIterable, Sendable {
+    case rejected = -1
+    case unflagged = 0
+    case picked = 1
+
+    var title: String {
+        switch self {
+        case .rejected: "已排除"
+        case .unflagged: "未标旗"
+        case .picked: "已选取"
+        }
+    }
+}
+
 /// Managed metadata stored in a standard same-name XMP sidecar.
 struct SidecarMetadata: Equatable, Sendable {
     var rating: Int?
@@ -38,19 +53,29 @@ struct SidecarMetadata: Equatable, Sendable {
     var location: String?
     var latitude: Double?
     var longitude: Double?
+    var pick: Int? = nil
 
     var colorLabel: PhotoColorLabel? { PhotoColorLabel(label: label) }
     var address: PhotoAddress? {
         guard let location, !location.isEmpty else { return nil }
         return PhotoAddress(formatted: location, latitude: latitude, longitude: longitude)
     }
+    var flag: PhotoFlag? {
+        if let pick {
+            if pick < 0 { return .rejected }
+            if pick > 0 { return .picked }
+            return .unflagged
+        }
+        // Adobe XMP also allows xmp:Rating=-1 for rejected photos.
+        return rating == -1 ? .rejected : nil
+    }
 }
 
 enum SidecarStore {
-    enum Field { case rating, label, address }
+    enum Field { case rating, label, address, flag }
 
     static let fields = [
-        "-XMP-xmp:Rating", "-XMP-xmp:Label",
+        "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick",
         "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude",
         "-XMP-iptcCore:Location"
     ]
@@ -85,11 +110,15 @@ enum SidecarStore {
         }
         let location = (row["XMP-iptcCore:Location"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pick = (row["XMP-xmpDM:Pick"] as? Int) ?? (row["XMP-xmpDM:pick"] as? Int)
+            ?? (row["XMP-xmpDM:Pick"] as? NSNumber)?.intValue
+            ?? (row["XMP-xmpDM:pick"] as? NSNumber)?.intValue
         return SidecarMetadata(rating: row["XMP-xmp:Rating"] as? Int,
                                label: (row["XMP-xmp:Label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                                location: location.isEmpty ? nil : location,
                                latitude: number("XMP-exif:GPSLatitude"),
-                               longitude: number("XMP-exif:GPSLongitude"))
+                               longitude: number("XMP-exif:GPSLongitude"),
+                               pick: pick)
     }
 
     static func read(at url: URL, allowPartial: Bool = true) throws -> SidecarMetadata {
@@ -125,7 +154,8 @@ enum SidecarStore {
                                label: parsed.label,
                                location: parsed.location,
                                latitude: latitude,
-                               longitude: longitude)
+                               longitude: longitude,
+                               pick: parsed.pick)
     }
 
     static func rowArguments(for metadata: SidecarMetadata, excluding field: Field) -> [String] {
@@ -144,6 +174,9 @@ enum SidecarStore {
                 arguments += ["-XMP-exif:GPSLatitude=\(latitude)", "-XMP-exif:GPSLongitude=\(longitude)"]
             }
         }
+        if field != .flag, let pick = metadata.pick {
+            arguments.append("-XMP-xmpDM:pick=\(pick)")
+        }
         return arguments
     }
 
@@ -151,7 +184,7 @@ enum SidecarStore {
         // Seed a newly created sidecar with metadata already embedded in the original file.
         guard let data = try? PhotoMetadata.run([
             "-q", "-j", "-n", "-G1",
-            "-IFD0:Rating", "-XMP-xmp:Rating", "-XMP-xmp:Label",
+            "-IFD0:Rating", "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick",
             "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef",
             "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude", "-XMP-iptcCore:Location"
         ], files: [photo.preview], allowPartial: true),
@@ -178,6 +211,9 @@ enum SidecarStore {
         }
         if let longitude = metadata.longitude {
             arguments.append("-XMP-exif:GPSLongitude=\(longitude)")
+        }
+        if let pick = metadata.pick {
+            arguments.append("-XMP-xmpDM:pick=\(pick)")
         }
         return arguments
     }
