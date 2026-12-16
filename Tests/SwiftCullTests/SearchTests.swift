@@ -163,6 +163,11 @@ private func testJPEG(_ url: URL, width: Int = 96, height: Int = 64, seed: CGFlo
     #expect(loaded.vector?.count == 4)
     #expect(abs((loaded.vector?[0] ?? 0) - 0.5) < 0.0001)
     #expect(store.vector(for: file)?.count == 4)
+    let refreshed: [Float] = [0.1, 0.2, 0.3, 0.4]
+    #expect(store.updateFeature(refreshed, key: key))
+    let updated = try #require(store.vector(for: file))
+    #expect(updated.count == 4)
+    #expect(abs(updated[1] - 0.2) < 0.0001)
     let usage = store.usage()
     #expect(usage.count == 1 && usage.bytes > 0)
 
@@ -186,6 +191,10 @@ private func testJPEG(_ url: URL, width: Int = 96, height: Int = 64, seed: CGFlo
     #expect(record.version == SearchIndexStore.Record.currentVersion)
     #expect(record.dimension > 0)
     #expect(record.vector?.count == record.dimension)
+    let vector = try #require(SearchAnnotationBuilder.featureVector(from: image))
+    let finite = vector.allSatisfy(\.isFinite)
+    #expect(vector.count == 768)
+    #expect(finite)
 }
 
 @MainActor
@@ -283,4 +292,172 @@ private func makeLibrary(root: URL) throws -> Library {
     #expect(library.items.count == 5)
     library.clearSearch()
     #expect(library.items.count == 3)
+}
+
+@Test func burstDetectorAnchorPreventsChainDrift() {
+    let photos = (0..<5).map { Photo(preview: URL(filePath: "/tmp/anchor-\($0).jpg")) }
+    func capture(_ second: String) -> PhotoFilter.Capture {
+        PhotoFilter.Capture(camera: "Z5", lens: "50mm", day: "2026-12-15",
+                            taken: "2026:12:15 13:30:\(second)", make: "Nikon", focalLength: 50)
+    }
+    let captures: [URL: PhotoFilter.Capture] = [
+        photos[0].id: capture("00.0"),
+        photos[1].id: capture("00.3"),
+        photos[2].id: capture("00.6"),
+        photos[3].id: capture("00.9"),
+        photos[4].id: capture("01.2")
+    ]
+    let vectors: [URL: [Float]] = [
+        photos[0].id: [0, 0],
+        photos[1].id: [0.40, 0],
+        photos[2].id: [0.70, 0],
+        photos[3].id: [1.00, 0],
+        photos[4].id: [1.35, 0]
+    ]
+    let groups = BurstDetector.groups(photos: photos, captures: captures) { vectors[$0] }
+    // Each consecutive pair is within 0.45, but frames beyond 0.60 from the anchor start a new group.
+    #expect(groups.map { $0.members.map(\.id) } == [
+        [photos[0].id, photos[1].id],
+        [photos[2].id, photos[3].id]
+    ])
+    #expect(BurstDetector.distance([0, 0], [3, 4]) == 5)
+}
+
+@Test func burstDetectorHardFiltersGearLensAndFocalLength() {
+    let photos = (0..<6).map { Photo(preview: URL(filePath: "/tmp/filter-\($0).jpg")) }
+    func capture(_ second: String, lens: String = "24-70", focal: Double = 50) -> PhotoFilter.Capture {
+        PhotoFilter.Capture(camera: "Z5", lens: lens, day: "2026-12-15",
+                            taken: "2026:12:15 13:30:\(second)", make: "Nikon", focalLength: focal)
+    }
+    let captures: [URL: PhotoFilter.Capture] = [
+        photos[0].id: capture("00.0"),
+        photos[1].id: capture("00.2"),
+        photos[2].id: capture("00.4", lens: "70-200"),
+        photos[3].id: capture("00.6", lens: "70-200"),
+        photos[4].id: capture("00.8", lens: "70-200", focal: 53),
+        photos[5].id: capture("01.0", lens: "70-200", focal: 50)
+    ]
+    let groups = BurstDetector.groups(photos: photos, captures: captures)
+    #expect(groups.map { $0.members.map(\.id) } == [
+        [photos[0].id, photos[1].id],
+        [photos[2].id, photos[3].id]
+    ])
+
+    var otherMake = captures
+    otherMake[photos[1].id] = PhotoFilter.Capture(camera: "Z5", lens: "24-70", day: "2026-12-15",
+                                                 taken: "2026:12:15 13:30:00.2", make: "Other", focalLength: 50)
+    #expect(BurstDetector.groups(photos: photos, captures: otherMake).map { $0.members.map(\.id) } == [
+        [photos[2].id, photos[3].id]
+    ])
+    #expect(BurstDetector.groups(photos: Array(photos.prefix(2)), captures: otherMake).isEmpty)
+}
+
+@Test func burstDetectorSortsByTimeAndFallsBackToNaturalFilename() throws {
+    let names = ["IMG_0010.JPG", "IMG_0001.JPG", "IMG_0002.JPG"]
+    let photos = names.map { Photo(preview: URL(filePath: "/tmp/\($0)")) }
+    var captures: [URL: PhotoFilter.Capture] = [:]
+    for photo in photos {
+        captures[photo.id] = PhotoFilter.Capture(camera: "Z5", lens: "50mm", day: "2026-12-15",
+                                                 taken: "2026:12:15 13:30:05", make: "Nikon", focalLength: 50)
+    }
+    let groups = BurstDetector.groups(photos: photos, captures: captures)
+    #expect(groups.count == 1)
+    #expect(groups.first?.members.map(\.name) == ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0010.JPG"])
+
+    let base = try #require(BurstDetector.timestamp("2026:12:15 13:30:05"))
+    let fraction = try #require(BurstDetector.timestamp("2026:12:15 13:30:05.25"))
+    #expect(abs(fraction - base - 0.25) < 0.0001)
+    #expect(BurstDetector.parseTimestamp("2026:12:15 13:30:05")?.hasFraction == false)
+    #expect(BurstDetector.parseTimestamp("2026:12:15 13:30:05.25")?.hasFraction == true)
+}
+
+@Test @MainActor func libraryCachesVisionFeaturePrintsForBursts() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "SwiftCullFeatures-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    for name in ["a.jpg", "b.jpg"] { try testJPEG(root.appending(path: name)) }
+    let library = try makeLibrary(root: root)
+    defer { library.finish() }
+    library.open(root, recursive: false)
+    let deadline = ContinuousClock.now + .seconds(12)
+    while library.featureVectors.count < 2, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(library.featureVectors.count == 2)
+    for photo in library.photos {
+        let vector = try #require(library.featureVectors[photo.id])
+        #expect(vector.count == 768)
+        #expect(vector.contains { $0 != 0 })
+    }
+}
+
+@Test func burstCaptureMetadataIncludesMakeFocalAndSubsecond() throws {
+    let capture = PhotoFilter.Capture(row: [
+        "IFD0:Make": "NIKON CORPORATION",
+        "IFD0:Model": "NIKON Z 5",
+        "ExifIFD:LensModel": "NIKKOR Z 24-70mm f/4 S",
+        "ExifIFD:FocalLength": "50.0 mm",
+        "ExifIFD:DateTimeOriginal": "2026:12:15 13:30:59",
+        "ExifIFD:SubSecTimeOriginal": "25"
+    ])
+    #expect(capture.make == "NIKON CORPORATION")
+    #expect(capture.camera == "NIKON Z 5")
+    #expect(capture.lens == "NIKKOR Z 24-70mm f/4 S")
+    #expect(capture.focalLength == 50)
+    #expect(capture.taken == "2026:12:15 13:30:59.25")
+    let timestamp = try #require(BurstDetector.timestamp(capture))
+    #expect(abs(timestamp - (BurstDetector.timestamp("2026:12:15 13:30:59") ?? 0) - 0.25) < 0.0001)
+}
+
+@Test func burstDetectorLimitsAnchorWindowSpan() {
+    let offsets = stride(from: 0.0, through: 15.4, by: 1.4).map { $0 }
+    let photos = offsets.indices.map { Photo(preview: URL(filePath: "/tmp/span-\($0).jpg")) }
+    var captures: [URL: PhotoFilter.Capture] = [:]
+    let vectors = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, [Float](repeating: 1, count: 8)) })
+    for (index, photo) in photos.enumerated() {
+        let seconds = String(format: "13:30:%04.1f", offsets[index])
+        captures[photo.id] = PhotoFilter.Capture(camera: "Z5", lens: "50mm", day: "2026-12-15",
+                                                 taken: "2026:12:15 \(seconds)", make: "Nikon", focalLength: 50)
+    }
+    let groups = BurstDetector.groups(photos: photos, captures: captures) { vectors[$0] }
+    #expect(groups.count == 1)
+    #expect(groups.first?.members.count == 11)
+    #expect(groups.first?.members.last?.id == photos[10].id)
+}
+
+@Test @MainActor func libraryRecomputesBurstFeatures() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "SwiftCullRecompute-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try testJPEG(root.appending(path: "a.jpg"))
+    try testJPEG(root.appending(path: "b.jpg"))
+    let state = root.appending(path: ".state/Library.json")
+    let store = SearchIndexStore(root: root.appending(path: ".index"))
+    let library = Library(sessionFile: state, disk: DiskCache(root: root.appending(path: ".cache")), indexStore: store)
+    defer { library.finish() }
+    library.open(root, recursive: false)
+    try await waitUntilSettled(library)
+    let deadline = ContinuousClock.now + .seconds(12)
+    while !library.canRecomputeBursts, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(library.canRecomputeBursts)
+    let photo = try #require(library.photos.first)
+    let key = try #require(SearchIndexStore.key(for: photo.id))
+    var record = try #require(store.load(key))
+    record.feature = Data(count: 768 * MemoryLayout<Float>.stride)
+    record.dimension = 768
+    try store.save(record, key: key)
+
+    library.recomputeBursts()
+    #expect(library.burstProgress != nil)
+    let finish = ContinuousClock.now + .seconds(12)
+    while library.burstProgress != nil, ContinuousClock.now < finish {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(library.burstProgress == nil)
+    let refreshed = try #require(store.vector(for: photo.id))
+    #expect(refreshed.count == 768)
+    #expect(refreshed.contains { $0 != 0 })
+    #expect(library.featureVectors[photo.id]?.count == 768)
 }

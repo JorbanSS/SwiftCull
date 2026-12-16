@@ -6,7 +6,8 @@ struct ActivityStatus: View {
 
     var body: some View {
         if let current = library.analyticsProgress ?? library.card.progress ?? library.scanProgress
-            ?? library.cacheProgress ?? library.metadataProgress ?? library.searchProgress {
+            ?? library.cacheProgress ?? library.metadataProgress ?? library.searchProgress
+            ?? library.burstProgress {
             Button { details.toggle() } label: {
                 HStack(spacing: 5) {
                     ProgressView(value: current.fraction).progressViewStyle(.circular).controlSize(.small)
@@ -24,6 +25,7 @@ struct ActivityStatus: View {
                     if let job = library.metadataProgress { JobStatus(job: job) }
                     if let job = library.cacheProgress { JobStatus(job: job) }
                     if let job = library.searchProgress { JobStatus(job: job) }
+                    if let job = library.burstProgress { JobStatus(job: job) }
                     if let job = library.card.progress {
                         JobStatus(job: job)
                         Button("取消\(job.title)", action: library.card.stop)
@@ -49,6 +51,11 @@ struct ActivityTools: ToolbarContent {
                 Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                                  set: { library.collapseBursts = $0 }))
                     .disabled(library.inBin || library.quick)
+                Divider()
+                Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
+                    library.recomputeBursts()
+                }
+                .disabled(!library.canRecomputeBursts)
                 Divider()
                 SettingsLink { Text("设置…") }
             }.help("更多选项")

@@ -41,7 +41,17 @@ final class CardTransfer {
 
     private(set) var volumeDevices: [Device] = []
     private(set) var cameraDevices: [Device] = []
-    var devices: [Device] { volumeDevices + cameraDevices }
+    var devices: [Device] { Self.merged(volumes: volumeDevices, cameras: cameraDevices) }
+
+    static func merged(volumes: [Device], cameras: [Device]) -> [Device] {
+        let volumeNames = Set(volumes.map { normalizedDeviceName($0.name) })
+        return volumes + cameras.filter { !volumeNames.contains(normalizedDeviceName($0.name)) }
+    }
+
+    private static func normalizedDeviceName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
     private(set) var sourceLabel = "选择来源"
     var onCopySuccess: ((URL) -> Void)?
     var source: URL?

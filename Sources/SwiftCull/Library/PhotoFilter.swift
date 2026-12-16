@@ -36,11 +36,44 @@ struct PhotoFilter: Equatable {
         let lens: String
         let day: String
         let taken: String
+        let make: String
         let focalLength: Double
         let aperture: Double
         let exposureTime: Double
         let iso: Int
         let location: String
+
+        private enum CodingKeys: String, CodingKey {
+            case camera, lens, day, taken, make, focalLength, aperture, exposureTime, iso, location
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            camera = try container.decodeIfPresent(String.self, forKey: .camera) ?? ""
+            lens = try container.decodeIfPresent(String.self, forKey: .lens) ?? ""
+            day = try container.decodeIfPresent(String.self, forKey: .day) ?? ""
+            taken = try container.decodeIfPresent(String.self, forKey: .taken) ?? ""
+            make = try container.decodeIfPresent(String.self, forKey: .make) ?? ""
+            focalLength = try container.decodeIfPresent(Double.self, forKey: .focalLength) ?? 0
+            aperture = try container.decodeIfPresent(Double.self, forKey: .aperture) ?? 0
+            exposureTime = try container.decodeIfPresent(Double.self, forKey: .exposureTime) ?? 0
+            iso = try container.decodeIfPresent(Int.self, forKey: .iso) ?? 0
+            location = try container.decodeIfPresent(String.self, forKey: .location) ?? ""
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(camera, forKey: .camera)
+            try container.encode(lens, forKey: .lens)
+            try container.encode(day, forKey: .day)
+            try container.encode(taken, forKey: .taken)
+            try container.encode(make, forKey: .make)
+            try container.encode(focalLength, forKey: .focalLength)
+            try container.encode(aperture, forKey: .aperture)
+            try container.encode(exposureTime, forKey: .exposureTime)
+            try container.encode(iso, forKey: .iso)
+            try container.encode(location, forKey: .location)
+        }
 
         init(row: [String: Any]) {
             func field(_ names: String...) -> String {
@@ -63,10 +96,21 @@ struct PhotoFilter: Equatable {
                             if let number = item as? Int { return Double(number) }
                         }
                     }
-                    if let text = value as? String, let number = Double(text) { return number }
+                    if let text = value as? String {
+                        if let number = Double(text) { return number }
+                        var buffer = ""
+                        var dot = false
+                        for character in text {
+                            if character.isNumber { buffer.append(character) }
+                            else if character == ".", !dot, !buffer.isEmpty { buffer.append(character); dot = true }
+                            else if !buffer.isEmpty { break }
+                        }
+                        if let number = Double(buffer) { return number }
+                    }
                 }
                 return 0
             }
+            make = field("IFD0:Make")
             camera = field("IFD0:Model", "IFD0:Make")
             lens = field("ExifIFD:LensModel", "XMP-aux:Lens", "Composite:LensID")
             let date = field("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate")
@@ -84,13 +128,14 @@ struct PhotoFilter: Equatable {
             location = field("XMP-iptcCore:Location")
         }
 
-        init(camera: String, lens: String, day: String, taken: String = "",
+        init(camera: String, lens: String, day: String, taken: String = "", make: String = "",
              focalLength: Double = 0, aperture: Double = 0, exposureTime: Double = 0, iso: Int = 0,
              location: String = "") {
             self.camera = camera
             self.lens = lens
             self.day = day
             self.taken = taken
+            self.make = make
             self.focalLength = focalLength
             self.aperture = aperture
             self.exposureTime = exposureTime
@@ -112,6 +157,7 @@ struct PhotoFilter: Equatable {
                     lens: other.lens.isEmpty ? lens : other.lens,
                     day: other.day.isEmpty ? day : other.day,
                     taken: other.taken.isEmpty ? taken : other.taken,
+                    make: other.make.isEmpty ? make : other.make,
                     focalLength: other.focalLength > 0 ? other.focalLength : focalLength,
                     aperture: other.aperture > 0 ? other.aperture : aperture,
                     exposureTime: other.exposureTime > 0 ? other.exposureTime : exposureTime,

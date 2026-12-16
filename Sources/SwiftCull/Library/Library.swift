@@ -178,6 +178,9 @@ final class Library {
     @ObservationIgnored private var indexGeneration = 0
     private(set) var annotations: [URL: SearchAnnotation] = [:]
     private(set) var semanticVectors: [URL: [Float]] = [:]
+    /// Vision feature prints cached in the search index, kept in memory for fast O(N) burst grouping.
+    @ObservationIgnored private(set) var featureVectors: [URL: [Float]] = [:]
+    private(set) var burstProgress: JobProgress?
     private(set) var parsedSearch: SearchQuery?
     private(set) var searchFallback = false
     private(set) var searchProgress: JobProgress?
@@ -604,6 +607,7 @@ final class Library {
         indexGeneration &+= 1
         searchIndexing = false
         searchProgress = nil
+        burstProgress = nil
         cacheProgress = nil
         scanProgress = JobProgress(title: "扫描文件夹")
         save()
@@ -664,6 +668,7 @@ final class Library {
                 days = []
                 annotations = [:]
                 semanticVectors = [:]
+                featureVectors = [:]
                 semanticQueryTask?.cancel()
                 semanticQueryTask = nil
                 semanticQuery = nil
@@ -675,6 +680,7 @@ final class Library {
                 burstMembership = [:]
                 expandedBursts = []
                 hiddenBursts = []
+                burstProgress = nil
                 searchFallback = false
                 photos = catalog.photos
                 discarded = catalog.discarded
@@ -964,6 +970,7 @@ final class Library {
         readTask?.cancel()
         indexTask?.cancel()
         burstTask?.cancel()
+        burstProgress = nil
         semanticQueryTask?.cancel()
         visualTask?.cancel()
         visualTask = nil
@@ -2011,8 +2018,10 @@ final class Library {
         indexGeneration &+= 1
         searchIndexing = false
         searchProgress = nil
+        burstProgress = nil
         annotations = [:]
         semanticVectors = [:]
+        featureVectors = [:]
         semanticQueryTask?.cancel()
         semanticQueryTask = nil
         semanticQuery = nil
@@ -2074,6 +2083,7 @@ final class Library {
         let photos = embedder != nil && !allPhotos.isEmpty ? allPhotos : self.photos
         let existing = annotations
         let existingVectors = semanticVectors
+        let existingFeatures = featureVectors
         let store = indexStore
         let semanticModelID = embedder == nil ? nil : semantic.manifest.identifier
         guard !photos.isEmpty else {
@@ -2083,10 +2093,11 @@ final class Library {
         }
         searchIndexing = true
         searchProgress = JobProgress(title: "建立搜索索引", total: photos.count,
-                                     detail: embedder == nil ? "场景、文字与构图特征仅保存在本机" : "场景、文字与 AI 语义向量仅保存在本机")
+                                     detail: embedder == nil ? "场景、文字、构图与连拍特征仅保存在本机" : "场景、文字、连拍特征与 AI 语义向量仅保存在本机")
         indexTask = Task.detached(priority: .utility) { [weak self] in
             var annotationsBatch: [URL: SearchAnnotation] = [:]
             var vectorsBatch: [URL: [Float]] = [:]
+            var featuresBatch: [URL: [Float]] = [:]
             var done = 0
             var saved = 0
             for photo in photos {
@@ -2096,6 +2107,7 @@ final class Library {
                 var record = key.flatMap { store.load($0) }
                 var annotation = existing[url] ?? record?.annotation
                 var vector = existingVectors[url]
+                var feature = existingFeatures[url] ?? record?.vector
                 let expectedDimension = embedder?.spec.embeddingDim ?? 0
                 let storedVectorMatches = semanticModelID != nil
                     && record?.semanticModel == semanticModelID
@@ -2124,6 +2136,7 @@ final class Library {
                         record = built
                     }
                     annotation = built.annotation
+                    feature = record?.vector
                     dirty = true
                 }
                 if vector == nil, embedder != nil {
@@ -2157,12 +2170,17 @@ final class Library {
                 if let vector, existingVectors[url] != vector {
                     vectorsBatch[url] = vector
                 }
-                if annotationsBatch.count + vectorsBatch.count >= 64 || done == photos.count || done.isMultiple(of: 128) {
+                if let feature, existingFeatures[url] != feature {
+                    featuresBatch[url] = feature
+                }
+                if annotationsBatch.count + vectorsBatch.count + featuresBatch.count >= 64 || done == photos.count || done.isMultiple(of: 128) {
                     let annotationPayload = annotationsBatch
                     let vectorPayload = vectorsBatch
+                    let featurePayload = featuresBatch
                     annotationsBatch.removeAll(keepingCapacity: true)
                     vectorsBatch.removeAll(keepingCapacity: true)
-                    await self?.publishSearchBatch(annotationPayload, vectors: vectorPayload,
+                    featuresBatch.removeAll(keepingCapacity: true)
+                    await self?.publishSearchBatch(annotationPayload, vectors: vectorPayload, features: featurePayload,
                                                    generation: generation, done: done, total: photos.count)
                     if Task.isCancelled { return }
                 }
@@ -2178,6 +2196,7 @@ final class Library {
     }
 
     private func publishSearchBatch(_ batch: [URL: SearchAnnotation], vectors: [URL: [Float]],
+                                    features: [URL: [Float]] = [:],
                                     generation: Int, done: Int, total: Int) async {
         guard generation == indexGeneration else { return }
         if !batch.isEmpty {
@@ -2194,8 +2213,11 @@ final class Library {
                 refreshVisualMatches(keeping: selected?.id, fallback: index, rebuild: false)
             }
         }
+        if !features.isEmpty {
+            featureVectors.merge(features) { _, new in new }
+        }
         searchProgress = JobProgress(title: "建立搜索索引", done: done, total: total,
-                                     detail: semantic.isReady ? "场景、文字与 AI 语义向量仅保存在本机" : "场景、文字与构图特征仅保存在本机")
+                                     detail: semantic.isReady ? "场景、文字、连拍特征与 AI 语义向量仅保存在本机" : "场景、文字、构图与连拍特征仅保存在本机")
         guard !batch.isEmpty || !vectors.isEmpty, searchActive else { return }
         let now = ContinuousClock.now
         if done < total, let last = lastSearchRebuild,
@@ -2229,10 +2251,30 @@ final class Library {
         return true
     }
 
+    private func coverOrdered(_ members: [Photo]) -> [Photo] {
+        guard members.count > 1 else { return members }
+        var best = 0
+        var bestRating = pending[members[0].id] ?? ratings[members[0].id] ?? 0
+        for index in members.indices.dropFirst() {
+            let rating = pending[members[index].id] ?? ratings[members[index].id] ?? 0
+            if rating > bestRating {
+                best = index
+                bestRating = rating
+            }
+        }
+        guard best > 0 else { return members }
+        var ordered = members
+        let cover = ordered.remove(at: best)
+        ordered.insert(cover, at: 0)
+        return ordered
+    }
+
     func setBursts(_ groups: [BurstGroup]) {
         var map: [URL: BurstGroup] = [:]
         var membership: [URL: URL] = [:]
-        for group in groups where group.members.count >= BurstDetector.minimumFrames {
+        for source in groups where source.members.count >= BurstDetector.minimumFrames {
+            let members = coverOrdered(source.members)
+            let group = BurstGroup(id: members[0].id, members: members)
             map[group.id] = group
             for member in group.members { membership[member.id] = group.id }
         }
@@ -2274,6 +2316,71 @@ final class Library {
         return group.members.count
     }
 
+    var canRecomputeBursts: Bool {
+        !photos.isEmpty && !captures.isEmpty && !importing && !readingRatings
+            && !searchIndexing && !busy && burstProgress == nil
+    }
+
+    /// Re-extracts Vision feature prints from cached thumbnails and reruns the
+    /// current anchor-bounded grouping algorithm over the whole library.
+    func recomputeBursts() {
+        guard canRecomputeBursts else { return }
+        burstTask?.cancel()
+        let photos = self.photos
+        let captures = self.captures
+        let existing = featureVectors
+        let store = indexStore
+        burstProgress = JobProgress(title: "重新计算连拍分组", total: photos.count,
+                                    detail: "从缩略图重新提取视觉特征")
+        burstTask = Task.detached(priority: .utility) { [weak self] in
+            var features = existing
+            var batch: [URL: [Float]] = [:]
+            var done = 0
+            for photo in photos {
+                if Task.isCancelled { return }
+                let url = photo.id
+                if let image = await self?.thumbnailImage(url),
+                   let vector = SearchAnnotationBuilder.featureVector(from: image) {
+                    features[url] = vector
+                    batch[url] = vector
+                    if let key = SearchIndexStore.key(for: url) {
+                        store.updateFeature(vector, key: key)
+                    }
+                }
+                done += 1
+                if batch.count >= 32 || done == photos.count {
+                    let payload = batch
+                    batch.removeAll(keepingCapacity: true)
+                    await self?.publishBurstRecomputeBatch(payload, done: done, total: photos.count)
+                    if Task.isCancelled { return }
+                }
+                if done.isMultiple(of: 4) { await Task.yield() }
+            }
+            guard !Task.isCancelled else { return }
+            let groups = BurstDetector.groups(photos: photos, captures: captures) { features[$0] }
+            guard !Task.isCancelled else { return }
+            let finalFeatures = features
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.featureVectors = finalFeatures
+                self.burstProgress = nil
+                self.burstTask = nil
+                self.setBursts(groups)
+            }
+        }
+    }
+
+    private func publishBurstRecomputeBatch(_ features: [URL: [Float]], done: Int, total: Int) async {
+        guard !features.isEmpty else {
+            burstProgress = JobProgress(title: "重新计算连拍分组", done: done, total: total,
+                                        detail: "从缩略图重新提取视觉特征")
+            return
+        }
+        featureVectors.merge(features) { _, new in new }
+        burstProgress = JobProgress(title: "重新计算连拍分组", done: done, total: total,
+                                    detail: "从缩略图重新提取视觉特征")
+    }
+
     private func removeFromBursts(_ photoID: URL) {
         guard let groupID = burstMembership[photoID], let group = bursts[groupID] else { return }
         let wasExpanded = expandedBursts.contains(groupID)
@@ -2282,9 +2389,10 @@ final class Library {
         bursts.removeValue(forKey: groupID)
         expandedBursts.remove(groupID)
         if remaining.count >= BurstDetector.minimumFrames {
-            let next = BurstGroup(id: remaining[0].id, members: remaining)
+            let ordered = coverOrdered(remaining)
+            let next = BurstGroup(id: ordered[0].id, members: ordered)
             bursts[next.id] = next
-            for member in remaining { burstMembership[member.id] = next.id }
+            for member in ordered { burstMembership[member.id] = next.id }
             if wasExpanded { expandedBursts.insert(next.id) }
         }
         _ = updateBurstVisibility()
@@ -2295,18 +2403,19 @@ final class Library {
         burstTask?.cancel()
         let photos = self.photos
         let captures = self.captures
-        let store = indexStore
+        let features = featureVectors
         guard !photos.isEmpty, !captures.isEmpty else {
+            burstProgress = nil
             setBursts([])
             return
         }
+        burstProgress = JobProgress(title: "连拍分组", total: photos.count, detail: "按拍摄时间、机身镜头与画面特征线性分组")
         burstTask = Task.detached(priority: .utility) { [weak self] in
-            let groups = BurstDetector.groups(photos: photos, captures: captures) { url in
-                store.vector(for: url)
-            }
+            let groups = BurstDetector.groups(photos: photos, captures: captures) { features[$0] }
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
+                self.burstProgress = nil
                 self.setBursts(groups)
             }
         }

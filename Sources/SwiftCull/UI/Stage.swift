@@ -123,38 +123,6 @@ struct Stage: View {
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if image != nil, burstCount > 1, onToggleBurst != nil || onCompareBurst != nil {
-                    HStack(spacing: 8) {
-                        if let onCompareBurst {
-                            Button(action: onCompareBurst) {
-                                Label("对比", systemImage: "rectangle.split.2x1")
-                                    .font(.callout.weight(.medium))
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                            }
-                            .buttonStyle(.plain)
-                            .background(.regularMaterial, in: .capsule)
-                            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
-                            .help("在预览页对比这组 \(burstCount) 张连拍")
-                        }
-                        if let onToggleBurst {
-                            Button(action: onToggleBurst) {
-                                Label(burstExpanded ? "折叠连拍" : "连拍 \(burstCount) 张",
-                                      systemImage: "photo.stack")
-                                    .font(.callout.weight(.medium))
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                            }
-                            .buttonStyle(.plain)
-                            .background(.regularMaterial, in: .capsule)
-                            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
-                            .help(burstExpanded ? "折叠这组连拍" : "展开查看全部 \(burstCount) 张连拍")
-                        }
-                    }
-                    .padding(card ? 16 : 20)
-                }
-            }
             .rotationEffect(.degrees(12 * displacement))
             .offset(x: displacement * proxy.size.width * 1.12,
                     y: displacement * displacement * proxy.size.height * 0.74)
@@ -200,6 +168,39 @@ struct Stage: View {
                     if !zoom.isZoomed { dragCard?(drag.translation.width, true) }
                     dragStart = nil
                 })
+            // Keep interactive controls outside the tap/drag gesture subtree; otherwise double-click zoom swallows their clicks.
+            .overlay(alignment: .topTrailing) {
+                if image != nil, burstCount > 1, onToggleBurst != nil || onCompareBurst != nil {
+                    HStack(spacing: 8) {
+                        if let onCompareBurst {
+                            Button(action: onCompareBurst) {
+                                Label("对比", systemImage: "rectangle.split.2x1")
+                                    .font(.callout.weight(.medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                            .background(.regularMaterial, in: .capsule)
+                            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                            .help("在预览页对比这组 \(burstCount) 张连拍")
+                        }
+                        if let onToggleBurst {
+                            Button(action: onToggleBurst) {
+                                Label(burstExpanded ? "折叠连拍" : "连拍 \(burstCount) 张",
+                                      systemImage: "photo.stack")
+                                    .font(.callout.weight(.medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                            .background(.regularMaterial, in: .capsule)
+                            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                            .help(burstExpanded ? "折叠这组连拍" : "展开查看全部 \(burstCount) 张连拍")
+                        }
+                    }
+                    .padding(card ? 16 : 20)
+                }
+            }
             .background {
                 if active {
                     let viewport = proxy.size

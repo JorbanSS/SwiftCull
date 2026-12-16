@@ -73,7 +73,20 @@ struct Preferences: View {
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Toggle("自动折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                                  set: { library.collapseBursts = $0 }))
-                Text("同一相机连续拍摄的照片会按拍摄时间和画面特征折叠成一组。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
+                HStack(spacing: 10) {
+                    Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
+                        library.recomputeBursts()
+                    }
+                    .disabled(!library.canRecomputeBursts)
+                    .help("从缩略图重新提取视觉特征，并按最新的锚点聚类算法重新分组")
+                    if library.burstProgress != nil {
+                        ProgressView().controlSize(.small)
+                        Text(library.burstProgress?.detail ?? "正在计算…")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组。点击「重新计算连拍分组」会忽略旧的分组特征缓存，按当前算法重新提取并计算。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("元数据") {
