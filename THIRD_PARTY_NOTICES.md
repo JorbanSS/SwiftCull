@@ -13,6 +13,15 @@ SwiftCull 通过 macOS 自带的 Perl 在本地运行 ExifTool 命令行工具�
 - 安装包内的说明及许可全文位于 Contents/Resources/ExifTool/README 和 Contents/Resources/ExifTool/Artistic.txt。模块中的其他版权声明随源码保留。
 - 构建脚本 Scripts/prepare.sh 验证源码包的 SHA-256。
 
+## SigLIP 2 Base Core ML 模型（可选下载，不随包分发）
+
+AI 语义搜索使用按需下载的 SigLIP 2 B/16-256 模型，模型权重不在本仓库或应用安装包内。用户首次在设置中开启 AI 语义搜索时，SwiftCull 从以下 Hugging Face 仓库下载模型转换包，并按 `Sources/SwiftCull/Search/SemanticModel.swift` 中固定的 SHA-256 校验：
+
+- 上游模型：google/siglip2-base-patch16-256（https://huggingface.co/google/siglip2-base-patch16-256），Apache-2.0 许可，Google。
+- Core ML 转换：palmier-io/siglip2-base-coreml（https://huggingface.co/palmier-io/siglip2-base-coreml），由 palmier-io 基于 google/siglip2-base-patch16-256 转换并以 Apache-2.0 发布；转换脚本位于 https://github.com/palmier-io/palmier-pro/tree/main/models/siglip2。
+- 下载内容包含 ImageEncoder.mlpackage.zip、TextEncoder.mlpackage.zip 和 tokenizer.zip（Gemma SentencePiece 分词器）。模型仅在用户主动开启时下载到 `~/Library/Application Support/SwiftCull/Models/`，照片与搜索文字在本机计算，不会上传。
+- 模型卡与许可：https://huggingface.co/palmier-io/siglip2-base-coreml 与 https://huggingface.co/google/siglip2-base-patch16-256。
+
 ## 系统组件
 
 SwiftUI、AppKit、Core Image、Core Graphics、Image I/O、MapKit、CryptoKit 等由 macOS 提供。SwiftCull 直接调用系统接口，不随包分发这些框架。压缩功能没有引入其他第三方编解码器。

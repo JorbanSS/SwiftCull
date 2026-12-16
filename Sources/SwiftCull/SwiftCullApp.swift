@@ -68,6 +68,7 @@ struct SwiftCullApp: App {
                     Toggle("显示照片信息", isOn: $library.showInspector).keyboardShortcut("i")
                     Toggle("显示缩略图", isOn: $library.showFilmstrip).keyboardShortcut("t")
                     Toggle("显示叠加信息", isOn: $showOverlay)
+                    Toggle("折叠连拍组", isOn: $library.collapseBursts).disabled(library.inBin)
                 }
             }
         }

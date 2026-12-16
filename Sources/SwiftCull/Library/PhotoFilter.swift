@@ -51,7 +51,12 @@ struct PhotoFilter: Equatable {
             lens = field("ExifIFD:LensModel", "XMP-aux:Lens", "Composite:LensID")
             let date = field("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate")
             day = date.count >= 10 ? date.prefix(10).replacingOccurrences(of: ":", with: "-") : ""
-            taken = date
+            let subsecond = field("ExifIFD:SubSecTimeOriginal")
+            if !date.isEmpty, !subsecond.isEmpty, date.contains(" ") {
+                taken = date + "." + subsecond.filter(\.isNumber)
+            } else {
+                taken = date
+            }
         }
 
         init(camera: String, lens: String, day: String, taken: String = "") {

@@ -9,6 +9,7 @@ struct Thumbnail: View {
     let selecting: Bool
     let marked: Bool
     let rating: Int
+    var burstCount: Int = 0
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
@@ -48,6 +49,20 @@ struct Thumbnail: View {
                         .background(.black.opacity(0.45), in: .circle).padding(4)
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if burstCount > 1 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "photo.stack")
+                        Text("\(burstCount)").monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(.black.opacity(0.72), in: .capsule)
+                    .padding(4)
+                    .accessibilityLabel("连拍 \(burstCount) 张")
+                }
+            }
             .contentShape(.rect)
     }
 
@@ -55,7 +70,7 @@ struct Thumbnail: View {
         Button(action: action) { label(image: thumbnail) }
         .buttonStyle(.plain)
         .focusable(false)
-        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星")
+        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星" + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }

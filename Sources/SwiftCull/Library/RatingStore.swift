@@ -10,7 +10,7 @@ enum RatingStore {
     static func readBatch(_ files: [URL], verify expected: Int? = nil) throws
         -> (ratings: [URL: Int], captures: [URL: PhotoFilter.Capture]) {
         let fields = ["-IFD0:Make", "-IFD0:Model", "-ExifIFD:LensModel", "-XMP-aux:Lens",
-                      "-ExifIFD:DateTimeOriginal", "-ExifIFD:CreateDate", "-IFD0:ModifyDate"]
+                      "-ExifIFD:DateTimeOriginal", "-ExifIFD:SubSecTimeOriginal", "-ExifIFD:CreateDate", "-IFD0:ModifyDate"]
         let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1", "-IFD0:Rating", "-XMP-xmp:Rating"] + (expected == nil ? fields : []),
                                          files: files, allowPartial: expected == nil)
         // The entire batch may have moved to the recycle bin during a background read.

@@ -108,7 +108,10 @@ struct ExportPage: View {
                     Filmstrip(library: library, grid: true)
                         .simultaneousGesture(TapGesture().onEnded { editing = false })
                         .overlay {
-                            if library.items.isEmpty { Text("没有符合条件的照片").foregroundStyle(.secondary) }
+                            if library.items.isEmpty {
+                                Text(library.searchActive ? "没有找到照片" : "没有符合条件的照片")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                 }
             }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)

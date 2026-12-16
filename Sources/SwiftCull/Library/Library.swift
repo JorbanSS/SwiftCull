@@ -52,7 +52,13 @@ final class Library {
             quickFinished = false
             decision = nil
             if mode != .quick { quickHintPhoto = nil }
-            if !grid { select(index, remember: false) }
+            let keep = selected?.id
+            let changed = updateBurstVisibility()
+            if changed {
+                rebuild(keeping: keep, fallback: index)
+            } else if !grid {
+                select(index, remember: false)
+            }
             if mode == .quick { activateQuickHintIfNeeded() }
         }
     }
@@ -91,7 +97,7 @@ final class Library {
     private(set) var days = Set<String>()
 
     var exportPhotos: [Photo] {
-        selecting ? items.filter { marked.contains($0.id) } : items
+        selecting ? currentResults.filter { marked.contains($0.id) } : currentResults
     }
 
     func transform(for photo: Photo) -> PhotoTransform {
@@ -111,8 +117,8 @@ final class Library {
     private var filtered: [Photo] = []
     var filter = PhotoFilter() {
         didSet {
-            guard oldValue != filter, oldValue.active || filter.active else { return }
-            let previous = oldValue.active ? filtered : source
+            guard oldValue != filter, oldValue.active || filter.active || searchActive else { return }
+            let previous = (oldValue.active || searchActive) ? filtered : source
             let id = previous.indices.contains(index) ? previous[index].id : nil
             endSelection()
             rebuild(keeping: id, fallback: 0)
@@ -122,17 +128,70 @@ final class Library {
     var issue: String?
     var showInspector = true
     var showFilmstrip = true
+
+    // MARK: Search and burst state
+    @ObservationIgnored private let indexStore: SearchIndexStore
+    let semantic: SemanticSearchManager
+    @ObservationIgnored private var indexTask: Task<Void, Never>?
+    @ObservationIgnored private var burstTask: Task<Void, Never>?
+    @ObservationIgnored private var indexGeneration = 0
+    private(set) var annotations: [URL: SearchAnnotation] = [:]
+    private(set) var semanticVectors: [URL: [Float]] = [:]
+    private(set) var parsedSearch: SearchQuery?
+    private(set) var searchFallback = false
+    private(set) var searchProgress: JobProgress?
+    private(set) var searchIndexing = false
+    private(set) var semanticQueryEncoding = false
+    @ObservationIgnored private var semanticQuery: (text: String, vector: [Float])?
+    @ObservationIgnored private var semanticQueryTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSearchRebuild: ContinuousClock.Instant?
+    var collapseBursts = (UserDefaults.standard.object(forKey: "collapseBursts") as? Bool ?? true) {
+        didSet {
+            guard oldValue != collapseBursts else { return }
+            UserDefaults.standard.set(collapseBursts, forKey: "collapseBursts")
+            let keep = selected?.id
+            let changed = updateBurstVisibility()
+            if changed { rebuild(keeping: keep, fallback: index) }
+        }
+    }
+    private(set) var bursts: [URL: BurstGroup] = [:]
+    private(set) var burstMembership: [URL: URL] = [:]
+    private(set) var expandedBursts: Set<URL> = []
+    private(set) var hiddenBursts: Set<URL> = []
+    var searchQuery = "" {
+        didSet {
+            guard oldValue != searchQuery else { return }
+            parsedSearch = SearchQuery.parse(searchQuery)
+            scheduleSemanticQuery()
+            let keep = selected?.id
+            rebuild(keeping: keep, fallback: 0)
+        }
+    }
+    var searchActive: Bool { parsedSearch != nil }
+    var searchSummary: String { parsedSearch?.summaryText ?? "" }
+    var semanticSearchEngaged: Bool { semanticQuery != nil }
+    var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
+    var burstCollapseApplies: Bool {
+        collapseBursts && !inBin && !filter.active && !searchActive && mode != .quick
+    }
     @ObservationIgnored private var lastPosition = 0
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var savedIndices: [URL: Int] = [:]
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var written: Set<URL> = []
 
-    init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache()) {
+    init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache(),
+         indexStore: SearchIndexStore = SearchIndexStore(),
+         semantic: SemanticSearchManager = SemanticSearchManager()) {
         self.sessionFile = sessionFile
+        self.indexStore = indexStore
+        self.semantic = semantic
         cache = PreviewCache(disk: disk)
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
+        }
+        semantic.onAvailabilityChange = { [weak self] in
+            self?.semanticAvailabilityChanged()
         }
     }
 
@@ -163,9 +222,12 @@ final class Library {
                 self.unavailable = catalog.unavailable
                 self.photos.append(contentsOf: added)
                 self.refreshOptions()
+                self.updateMatches()
                 if !added.isEmpty {
                     self.loadRatings(added)
                     self.warmCache(added)
+                    self.scheduleBurstUpdate()
+                    self.startSearchIndex()
                 }
             } catch {
                 self.issue = error.localizedDescription
@@ -182,23 +244,109 @@ final class Library {
     }
     var currentOffline: Bool { workspace.sources.contains { unavailable.contains($0.id) } }
     var source: [Photo] { inBin ? discarded : photos }
-    var items: [Photo] { filter.active ? filtered : source }
+    var items: [Photo] {
+        let base = (filter.active || searchActive) ? filtered : source
+        guard !hiddenBursts.isEmpty else { return base }
+        return base.filter { !hiddenBursts.contains($0.id) }
+    }
 
     private func rebuild(keeping id: URL?, fallback: Int) {
-        if filter.active {
-            filtered = source.filter {
-                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
-            }
+        if filter.active || searchActive {
+            filtered = matchingPhotos()
             marked.formIntersection(filtered.map(\.id))
         } else {
             filtered = []
         }
+        if !searchActive { searchFallback = false }
+        _ = updateBurstVisibility()
         anchor = nil
         select(restoredIndex(id, fallback: fallback, in: items), remember: false)
     }
 
     private func updateMatches() {
-        if filter.active { rebuild(keeping: selected?.id, fallback: index) }
+        if filter.active || searchActive { rebuild(keeping: selected?.id, fallback: index) }
+    }
+
+    private func matchingPhotos() -> [Photo] {
+        let scoped = source
+        guard searchActive, let query = parsedSearch else {
+            searchFallback = false
+            return scoped.filter {
+                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
+            }
+        }
+        struct Candidate {
+            let slot: Int
+            let photo: Photo
+            let match: SearchMatch
+            let semantic: Float?
+        }
+        let queryVector = semanticQuery?.vector
+        var candidates: [Candidate] = []
+        var topSemantic: Float = -.greatestFiniteMagnitude
+        for (slot, photo) in scoped.enumerated() {
+            let capture = captures[photo.id]
+            let stars = pending[photo.id] ?? ratings[photo.id] ?? 0
+            guard filter.matches(capture, stars: stars) else { continue }
+            let match = SearchMatcher.evaluate(query, document: document(for: photo, capture: capture, stars: stars))
+            guard match.constraintsOK else { continue }
+            var semanticScore: Float?
+            if let queryVector, let vector = semanticVectors[photo.id], vector.count == queryVector.count {
+                let score = SemanticVectors.dot(queryVector, vector)
+                semanticScore = score
+                topSemantic = max(topSemantic, score)
+            }
+            candidates.append(Candidate(slot: slot, photo: photo, match: match, semantic: semanticScore))
+        }
+        let semanticEngaged = queryVector != nil && !query.semanticText.isEmpty
+        let cutoff = queryVector == nil || topSemantic == -.greatestFiniteMagnitude
+            ? nil : SemanticVectors.cutoff(top: topSemantic)
+        var strict: [(slot: Int, score: Float, photo: Photo)] = []
+        var partial: [(slot: Int, score: Float, photo: Photo)] = []
+        for candidate in candidates {
+            let semanticScore = candidate.semantic ?? 0
+            let semanticHit = cutoff.map { semanticScore >= $0 } ?? false
+            // With no lexical keywords, a semantic query should only return semantic hits;
+            // date/rating-only queries keep returning every photo in the filtered range.
+            let lexicalComplete = query.requirements.isEmpty ? !semanticEngaged : candidate.match.isComplete
+            if lexicalComplete || semanticHit {
+                let bonus: Float = semanticHit ? max(0, semanticScore) * 7 + 0.4 : 0
+                strict.append((candidate.slot, candidate.match.score + bonus, candidate.photo))
+            } else if candidate.match.isPartial {
+                partial.append((candidate.slot, candidate.match.score, candidate.photo))
+            }
+        }
+        let usePartial = strict.isEmpty && !partial.isEmpty && query.requirements.count > 1
+        searchFallback = usePartial
+        let chosen = usePartial ? partial : strict
+        if query.requirements.isEmpty && !semanticEngaged { return chosen.map(\.photo) }
+        return chosen.sorted {
+            $0.score != $1.score ? $0.score > $1.score : $0.slot < $1.slot
+        }.map(\.photo)
+    }
+
+    private func document(for photo: Photo, capture: PhotoFilter.Capture?, stars: Int) -> SearchDocument {
+        let annotation = annotations[photo.id]
+        let address = workspace.addresses?[photo.id.path]
+        var metadata: [String] = []
+        if let capture {
+            metadata.append(capture.camera)
+            metadata.append(capture.lens)
+            metadata.append(capture.taken)
+        }
+        if let address {
+            metadata.append(address.name)
+            metadata.append(address.formatted)
+        }
+        let folder = photo.preview.deletingLastPathComponent().lastPathComponent
+        var names = [photo.preview.lastPathComponent, folder]
+        if let raw = photo.raw { names.append(raw.lastPathComponent) }
+        return SearchDocument(name: names.joined(separator: " "),
+                              metadata: metadata.joined(separator: " "),
+                              ocr: annotation?.text ?? "",
+                              day: capture?.day ?? "",
+                              stars: stars,
+                              labels: annotation?.labels ?? [:])
     }
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
@@ -269,7 +417,8 @@ final class Library {
             workspace.addresses = values.isEmpty ? nil : values
             save()
             previewRevision += 1
-            select(index, remember: false)
+            if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+            else { select(index, remember: false) }
         }
         if !failures.isEmpty {
             let prefix = failures.count == photos.count ? "地址未能写入原始照片。" : "部分地址未能写入原始照片。"
@@ -312,6 +461,7 @@ final class Library {
             issue = "无法读取图库记录。\n\(error.localizedDescription)"
             return
         }
+        Task { await semantic.prepare() }
         let urls = arguments.indices.compactMap { i -> URL? in
             guard arguments[i] == "--folder", arguments.indices.contains(i + 1) else { return nil }
             return URL(filePath: arguments[i + 1], directoryHint: .isDirectory)
@@ -364,6 +514,11 @@ final class Library {
         let generation = scanGeneration
         importing = true
         warmTask?.cancel()
+        indexTask?.cancel()
+        burstTask?.cancel()
+        indexGeneration &+= 1
+        searchIndexing = false
+        searchProgress = nil
         cacheProgress = nil
         scanProgress = JobProgress(title: "扫描文件夹")
         save()
@@ -417,10 +572,23 @@ final class Library {
                 cache = PreviewCache(disk: cache.disk)
                 storage = catalog.storage
                 filter = PhotoFilter()
+                searchQuery = ""
                 captures = [:]
                 cameras = []
                 lenses = []
                 days = []
+                annotations = [:]
+                semanticVectors = [:]
+                semanticQueryTask?.cancel()
+                semanticQueryTask = nil
+                semanticQuery = nil
+                semanticQueryEncoding = false
+                lastSearchRebuild = nil
+                bursts = [:]
+                burstMembership = [:]
+                expandedBursts = []
+                hiddenBursts = []
+                searchFallback = false
                 photos = catalog.photos
                 discarded = catalog.discarded
                 savedIndices = [:]
@@ -436,6 +604,8 @@ final class Library {
                 if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
                 loadRatings(photos + discarded)
                 warmCache(photos)
+                scheduleBurstUpdate()
+                startSearchIndex()
             } catch is CancellationError {
                 return
             } catch {
@@ -445,15 +615,21 @@ final class Library {
     }
 
     private func restoredIndex(_ url: URL?, fallback: Int, in items: [Photo]) -> Int {
-        if let url, let i = items.firstIndex(where: { $0.id == url }) { return i }
+        if let url {
+            if let i = items.firstIndex(where: { $0.id == url }) { return i }
+            if let groupID = burstMembership[url], let group = bursts[groupID],
+               let cover = group.members.first, let i = items.firstIndex(where: { $0.id == cover.id }) {
+                return i
+            }
+        }
         return max(0, min(fallback, items.count - 1))
     }
 
     private func rememberSelection() {
         guard !importing else { return }
         var current = index
-        if filter.active {
-            guard let id = selected?.id, let original = source.firstIndex(where: { $0.id == id }) else { return }
+        if !inBin && (filter.active || searchActive || !hiddenBursts.isEmpty) {
+            guard let id = selected?.id, let original = photos.firstIndex(where: { $0.id == id }) else { return }
             current = original
         }
         let normal = inBin ? lastPosition : current
@@ -506,6 +682,10 @@ final class Library {
         scanTask?.cancel()
         warmTask?.cancel()
         readTask?.cancel()
+        indexTask?.cancel()
+        burstTask?.cancel()
+        semanticQueryTask?.cancel()
+        indexGeneration &+= 1
         card.finish()
         if saveTask != nil { save() }
         cache.disk.flush()
@@ -530,6 +710,7 @@ final class Library {
                     refreshOptions()
                     readingRatings = false
                     metadataProgress = nil
+                    scheduleBurstUpdate()
                 }
             }
             for start in stride(from: 0, to: all.count, by: 96) {
@@ -568,9 +749,12 @@ final class Library {
         guard !moving, !addressWriting, !importing, !exporting else { return }
         endSelection()
         filter = PhotoFilter()
+        searchQuery = ""
         if !inBin { lastPosition = index }
         inBin.toggle()
         refreshOptions()
+        _ = updateBurstVisibility()
+        scheduleBurstUpdate()
         select(inBin ? 0 : lastPosition)
         if mode == .quick && !inBin { activateQuickHintIfNeeded() }
     }
@@ -578,7 +762,7 @@ final class Library {
     func rate(_ stars: Int) {
         guard canRate, let photo = selected, (0...5).contains(stars) else { return }
         pending[photo.id] = stars
-        if filter.rating != nil { updateMatches() }
+        if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
             while let (url, value) = pending.first {
@@ -599,7 +783,7 @@ final class Library {
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
                 if pending[url] == value { pending[url] = nil }
-                if filter.rating != nil { updateMatches() }
+                if filter.rating != nil || searchActive { updateMatches() }
             }
             writer = nil
         }
@@ -623,16 +807,20 @@ final class Library {
 
     func discard(animate: Bool) {
         guard canMove, !inBin, let photo = selected else { return }
-        let slot = filter.active ? photos.firstIndex(of: photo) : index
-        guard let slot else { return }
+        guard let slot = photos.firstIndex(of: photo) else { return }
         let lastQuickPhoto = quick && index + 1 == items.count
+        let nextID = items.indices.contains(index + 1) ? items[index + 1].id : nil
         removals.append(Removal(photo: photo, slot: slot, marked: marked.remove(photo.id) != nil))
         anchor = nil
         if animate { deletion += 1 }
         withAnimation(animate ? .easeOut(duration: 0.14) : nil) {
             photos.remove(at: slot)
-            if filter.active { filtered.remove(at: index) }
-            select(index, remember: false)
+            removeFromBursts(photo.id)
+            if filter.active || searchActive {
+                rebuild(keeping: nextID, fallback: index)
+            } else {
+                select(index, remember: false)
+            }
         }
         quickFinished = lastQuickPhoto && !items.isEmpty
         guard !drainingTrash else { return }
@@ -666,6 +854,7 @@ final class Library {
                     if selecting && entry.marked { marked.insert(entry.photo.id) }
                 }
                 removals.removeAll()
+                scheduleBurstUpdate()
                 rebuild(keeping: photo.id, fallback: index)
                 issue = "\(photo.name) 移入回收站失败，已停止后续删除。\n\(error.localizedDescription)"
                 return
@@ -690,6 +879,7 @@ final class Library {
                 lastPosition = slot
                 refreshOptions()
                 rebuild(keeping: inBin ? current : original.id, fallback: inBin ? index : slot)
+                scheduleBurstUpdate()
                 rememberSelection()
             } catch { issue = error.localizedDescription }
         }
@@ -712,6 +902,7 @@ final class Library {
                 let current = selected?.id
                 workspace.transforms?[photo.id.path] = nil
                 captures[photo.id] = nil
+                annotations.removeValue(forKey: photo.id)
                 discarded.removeAll { $0 == photo }
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
@@ -735,6 +926,7 @@ final class Library {
         if let stars = ratings.removeValue(forKey: old.id) {
             ratings[new.id] = stars
             written.insert(new.id)
+            if filter.rating != nil || searchActive { updateMatches() }
         } else {
             let currentCache = cache
             Task {
@@ -782,12 +974,326 @@ final class Library {
         guard !inBin, !items.isEmpty else { return }
         selecting = true
         anchor = index
-        marked = all ? Set(items.map(\.id)) : []
+        marked = all ? Set(currentResults.map(\.id)) : []
     }
 
     func endSelection() {
         selecting = false
         anchor = nil
         marked.removeAll()
+    }
+
+    // MARK: - Search index
+
+    func clearSearch() {
+        searchQuery = ""
+    }
+
+    func mergeAnnotations(_ batch: [URL: SearchAnnotation]) {
+        guard !batch.isEmpty else { return }
+        annotations.merge(batch) { _, new in new }
+        if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+    }
+
+    func searchIndexUsage() async -> (count: Int, bytes: Int64) {
+        let store = indexStore
+        return await Task.detached(priority: .utility) { store.usage() }.value
+    }
+
+    func clearSearchIndex() async throws {
+        indexTask?.cancel()
+        burstTask?.cancel()
+        indexGeneration &+= 1
+        searchIndexing = false
+        searchProgress = nil
+        annotations = [:]
+        semanticVectors = [:]
+        semanticQueryTask?.cancel()
+        semanticQueryTask = nil
+        semanticQuery = nil
+        semanticQueryEncoding = false
+        lastSearchRebuild = nil
+        setBursts([])
+        let store = indexStore
+        try await Task.detached(priority: .utility) { try store.clear() }.value
+        rebuild(keeping: selected?.id, fallback: index)
+    }
+
+    private func scheduleSemanticQuery() {
+        semanticQueryTask?.cancel()
+        semanticQueryTask = nil
+        semanticQuery = nil
+        semanticQueryEncoding = false
+        guard let query = parsedSearch, let embedder = semantic.activeEmbedder,
+              !query.semanticText.isEmpty else { return }
+        let text = query.semanticText
+        let expected = searchQuery
+        semanticQueryEncoding = true
+        semanticQueryTask = Task { [weak self] in
+            let vector = await Task.detached(priority: .userInitiated) {
+                try? embedder.encode(text: text)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            guard self.searchQuery == expected, let vector, vector.count == embedder.spec.embeddingDim else {
+                if self.searchQuery == expected { self.semanticQueryEncoding = false }
+                return
+            }
+            self.semanticQuery = (text: text, vector: vector)
+            self.semanticQueryEncoding = false
+            self.rebuild(keeping: self.selected?.id, fallback: self.index)
+        }
+    }
+
+    private func semanticAvailabilityChanged() {
+        if semantic.isReady {
+            scheduleSemanticQuery()
+            startSearchIndex()
+        } else {
+            semanticQueryTask?.cancel()
+            semanticQueryTask = nil
+            semanticQuery = nil
+            semanticQueryEncoding = false
+            if !semanticVectors.isEmpty { semanticVectors = [:] }
+            if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+            startSearchIndex()
+        }
+    }
+
+    private func startSearchIndex() {
+        indexTask?.cancel()
+        indexGeneration &+= 1
+        let generation = indexGeneration
+        let photos = self.photos
+        let existing = annotations
+        let existingVectors = semanticVectors
+        let store = indexStore
+        let embedder = semantic.activeEmbedder
+        let semanticModelID = embedder == nil ? nil : semantic.manifest.identifier
+        guard !photos.isEmpty else {
+            searchProgress = nil
+            searchIndexing = false
+            return
+        }
+        searchIndexing = true
+        searchProgress = JobProgress(title: "建立搜索索引", total: photos.count,
+                                     detail: embedder == nil ? "场景、文字与构图特征仅保存在本机" : "场景、文字与 AI 语义向量仅保存在本机")
+        indexTask = Task.detached(priority: .utility) { [weak self] in
+            var annotationsBatch: [URL: SearchAnnotation] = [:]
+            var vectorsBatch: [URL: [Float]] = [:]
+            var done = 0
+            var saved = 0
+            for photo in photos {
+                if Task.isCancelled { return }
+                let url = photo.id
+                let key = SearchIndexStore.key(for: url)
+                var record = key.flatMap { store.load($0) }
+                var annotation = existing[url] ?? record?.annotation
+                var vector = existingVectors[url]
+                let expectedDimension = embedder?.spec.embeddingDim ?? 0
+                let storedVectorMatches = semanticModelID != nil
+                    && record?.semanticModel == semanticModelID
+                    && record?.semanticVector?.count == expectedDimension
+                let needsVector = embedder != nil && vector == nil && !storedVectorMatches
+                let needsAnnotation = annotation == nil
+                var image: CGImage?
+                if needsAnnotation || needsVector {
+                    image = await self?.thumbnailImage(url)
+                }
+                var dirty = false
+                if needsAnnotation {
+                    let built: SearchIndexStore.Record
+                    if let image {
+                        built = await SearchAnnotationBuilder.build(from: image)
+                    } else {
+                        built = SearchIndexStore.Record()
+                    }
+                    if var merged = record {
+                        merged.labels = built.labels
+                        merged.text = built.text
+                        merged.feature = built.feature
+                        merged.dimension = built.dimension
+                        record = merged
+                    } else {
+                        record = built
+                    }
+                    annotation = built.annotation
+                    dirty = true
+                }
+                if vector == nil, embedder != nil {
+                    if storedVectorMatches, let savedVector = record?.semanticVector,
+                       savedVector.count == expectedDimension {
+                        vector = savedVector
+                    } else if needsVector, let embedder, let image,
+                              let embedded = try? embedder.encode(image: image),
+                              embedded.count == expectedDimension {
+                        var updated = record ?? SearchIndexStore.Record()
+                        if record == nil, let annotation {
+                            updated.labels = annotation.labels
+                            updated.text = annotation.text
+                        }
+                        updated.semantic = SemanticVectors.data(embedded)
+                        updated.semanticModel = semanticModelID
+                        record = updated
+                        vector = embedded
+                        dirty = true
+                    }
+                }
+                if dirty, let key, let record {
+                    try? store.save(record, key: key)
+                    saved += 1
+                    if saved.isMultiple(of: 64) { store.trim() }
+                }
+                done += 1
+                if let annotation, existing[url] != annotation {
+                    annotationsBatch[url] = annotation
+                }
+                if let vector, existingVectors[url] != vector {
+                    vectorsBatch[url] = vector
+                }
+                if annotationsBatch.count + vectorsBatch.count >= 64 || done == photos.count || done.isMultiple(of: 128) {
+                    let annotationPayload = annotationsBatch
+                    let vectorPayload = vectorsBatch
+                    annotationsBatch.removeAll(keepingCapacity: true)
+                    vectorsBatch.removeAll(keepingCapacity: true)
+                    await self?.publishSearchBatch(annotationPayload, vectors: vectorPayload,
+                                                   generation: generation, done: done, total: photos.count)
+                    if Task.isCancelled { return }
+                }
+                if done.isMultiple(of: 4) { await Task.yield() }
+            }
+            await self?.finishSearchIndexing(generation: generation)
+        }
+    }
+
+    @MainActor
+    private func thumbnailImage(_ url: URL) async -> CGImage? {
+        await cache.thumbnail(url)
+    }
+
+    private func publishSearchBatch(_ batch: [URL: SearchAnnotation], vectors: [URL: [Float]],
+                                    generation: Int, done: Int, total: Int) async {
+        guard generation == indexGeneration else { return }
+        if !batch.isEmpty {
+            annotations.merge(batch) { _, new in new }
+        }
+        if !vectors.isEmpty {
+            semanticVectors.merge(vectors) { _, new in new }
+        }
+        searchProgress = JobProgress(title: "建立搜索索引", done: done, total: total,
+                                     detail: semantic.isReady ? "场景、文字与 AI 语义向量仅保存在本机" : "场景、文字与构图特征仅保存在本机")
+        guard !batch.isEmpty || !vectors.isEmpty, searchActive else { return }
+        let now = ContinuousClock.now
+        if done < total, let last = lastSearchRebuild,
+           last.duration(to: now) < .milliseconds(300) { return }
+        lastSearchRebuild = now
+        rebuild(keeping: selected?.id, fallback: index)
+    }
+
+    private func finishSearchIndexing(generation: Int) async {
+        guard generation == indexGeneration else { return }
+        searchProgress = nil
+        searchIndexing = false
+        indexTask = nil
+        lastSearchRebuild = nil
+        if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+        scheduleBurstUpdate()
+    }
+
+    // MARK: - Burst groups
+
+    @discardableResult
+    private func updateBurstVisibility() -> Bool {
+        var hidden = Set<URL>()
+        if burstCollapseApplies {
+            for group in bursts.values where group.members.count >= 2 && !expandedBursts.contains(group.id) {
+                for member in group.members.dropFirst() { hidden.insert(member.id) }
+            }
+        }
+        guard hidden != hiddenBursts else { return false }
+        hiddenBursts = hidden
+        return true
+    }
+
+    func setBursts(_ groups: [BurstGroup]) {
+        var map: [URL: BurstGroup] = [:]
+        var membership: [URL: URL] = [:]
+        for group in groups where group.members.count >= BurstDetector.minimumFrames {
+            map[group.id] = group
+            for member in group.members { membership[member.id] = group.id }
+        }
+        bursts = map
+        burstMembership = membership
+        expandedBursts.formIntersection(map.keys)
+        let keep = selected?.id
+        if updateBurstVisibility() {
+            rebuild(keeping: keep, fallback: index)
+        }
+    }
+
+    func toggleBurst(_ groupID: URL) {
+        guard bursts[groupID] != nil else { return }
+        if expandedBursts.contains(groupID) {
+            expandedBursts.remove(groupID)
+        } else {
+            expandedBursts.insert(groupID)
+        }
+        let keep = selected?.id
+        if updateBurstVisibility() {
+            rebuild(keeping: keep, fallback: index)
+        }
+    }
+
+    func burstGroup(for photo: Photo?) -> BurstGroup? {
+        guard let photo, let id = burstMembership[photo.id] else { return nil }
+        return bursts[id]
+    }
+
+    func isBurstExpanded(_ groupID: URL) -> Bool {
+        expandedBursts.contains(groupID)
+    }
+
+    /// Count shown on the cover tile of a burst, or nil when no badge belongs there.
+    func burstBadge(for photo: Photo) -> Int? {
+        guard collapseBursts, !inBin, mode == .quick || burstCollapseApplies,
+              let group = burstGroup(for: photo), group.members.first?.id == photo.id else { return nil }
+        return group.members.count
+    }
+
+    private func removeFromBursts(_ photoID: URL) {
+        guard let groupID = burstMembership[photoID], let group = bursts[groupID] else { return }
+        let wasExpanded = expandedBursts.contains(groupID)
+        let remaining = group.members.filter { $0.id != photoID }
+        for member in group.members { burstMembership.removeValue(forKey: member.id) }
+        bursts.removeValue(forKey: groupID)
+        expandedBursts.remove(groupID)
+        if remaining.count >= BurstDetector.minimumFrames {
+            let next = BurstGroup(id: remaining[0].id, members: remaining)
+            bursts[next.id] = next
+            for member in remaining { burstMembership[member.id] = next.id }
+            if wasExpanded { expandedBursts.insert(next.id) }
+        }
+        _ = updateBurstVisibility()
+        scheduleBurstUpdate()
+    }
+
+    private func scheduleBurstUpdate() {
+        burstTask?.cancel()
+        let photos = self.photos
+        let captures = self.captures
+        let store = indexStore
+        guard !photos.isEmpty, !captures.isEmpty else {
+            setBursts([])
+            return
+        }
+        burstTask = Task.detached(priority: .utility) { [weak self] in
+            let groups = BurstDetector.groups(photos: photos, captures: captures) { url in
+                store.vector(for: url)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.setBursts(groups)
+            }
+        }
     }
 }

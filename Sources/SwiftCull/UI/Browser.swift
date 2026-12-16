@@ -30,6 +30,8 @@ struct Browser: View {
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < folderWidth + 590 } action: { compact = $0 }
         .navigationTitle(library.title)
+        .searchable(text: $library.searchQuery, placement: .toolbar,
+                    prompt: "描述画面、场景、文字或日期")
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
         }
@@ -75,19 +77,40 @@ struct Browser: View {
         }
     }
 
-    private var showsWorkspace: Bool { library.selected != nil || library.filter.active }
+    private var showsWorkspace: Bool {
+        library.selected != nil || library.filter.active || library.searchActive
+    }
 
     private var emptyResults: some View {
         VStack(spacing: 10) {
-            Text("没有符合条件的照片").font(.headline)
-            Button("清除筛选") { library.filter = PhotoFilter() }
+            if library.searchActive && library.searchIndexing {
+                ProgressView().controlSize(.small)
+                Text("正在分析照片…").font(.callout).foregroundStyle(.secondary)
+            }
+            Text(library.searchActive ? "没有找到照片" : "没有符合条件的照片").font(.headline)
+            if library.searchActive && !library.searchIndexing {
+                Text(library.semantic.isReady
+                     ? "试试「穿红衣服在雨中撑伞的人」或「去年秋天 厦门 海边」这样的描述。"
+                     : "试试「去年秋天 厦门 海边」或「五星 日落」这样的描述。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                if library.searchActive {
+                    Button("清除搜索") { library.clearSearch() }
+                }
+                if library.filter.active {
+                    Button("清除筛选") { library.filter = PhotoFilter() }
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var subtitle: String {
         if !library.pending.isEmpty { return "正在写入 \(library.pending.count) 组星级…" }
-        guard library.selected != nil else { return library.filter.active ? "0 张" : "" }
+        guard library.selected != nil else {
+            return library.filter.active || library.searchActive ? "0 张" : ""
+        }
         return "\(library.index + 1) / \(library.items.count)"
     }
 
@@ -134,8 +157,7 @@ struct Browser: View {
                                 QuickStage(library: library, photo: photo, preview: frame, showOverlay: showOverlay)
                                     .id(photo.id)
                             } else {
-                                Stage(photo: photo, preview: frame, cache: library.cache, active: !library.grid,
-                                      transform: library.transform(for: photo), showOverlay: showOverlay)
+                                stage(photo, frame: frame)
                             }
                         }
                     } else {
@@ -172,6 +194,18 @@ struct Browser: View {
                 Filmstrip(library: library, grid: false, inspectorWidth: showInfo ? width : 0, folderWidth: foldersVisible ? leftWidth : 0)
             }
         }
+    }
+
+    private func stage(_ photo: Photo, frame: Preview?) -> some View {
+        let group = library.burstGroup(for: photo)
+        let toggle: (() -> Void)? = library.burstCollapseApplies && group != nil ? {
+            if let group { library.toggleBurst(group.id) }
+        } : nil
+        return Stage(photo: photo, preview: frame, cache: library.cache, active: !library.grid,
+                     transform: library.transform(for: photo), showOverlay: showOverlay,
+                     burstCount: group?.count ?? 0,
+                     burstExpanded: group.map { library.isBurstExpanded($0.id) } ?? false,
+                     onToggleBurst: toggle)
     }
 
     private func updatePreview() async {

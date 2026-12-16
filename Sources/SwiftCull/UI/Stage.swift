@@ -61,6 +61,9 @@ struct Stage: View {
     var card = false
     var swipeHints = false
     var displacement: CGFloat = 0
+    var burstCount = 0
+    var burstExpanded = false
+    var onToggleBurst: (() -> Void)?
     var swipe: ((NSEvent) -> Void)?
     var dragCard: ((CGFloat, Bool) -> Void)?
     @ViewState private var zoom = StageZoom()
@@ -117,6 +120,22 @@ struct Stage: View {
                     PhotoOverlay(name: photo.name, info: preview?.info)
                         .padding(20)
                         .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let onToggleBurst, burstCount > 1, image != nil {
+                    Button(action: onToggleBurst) {
+                        Label(burstExpanded ? "折叠连拍" : "连拍 \(burstCount) 张",
+                              systemImage: "photo.stack")
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .background(.regularMaterial, in: .capsule)
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .padding(card ? 16 : 20)
+                    .help(burstExpanded ? "折叠这组连拍" : "展开查看全部 \(burstCount) 张连拍")
                 }
             }
             .rotationEffect(.degrees(12 * displacement))
