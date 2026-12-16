@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ImageCaptureCore
 import Observation
 
 struct JobProgress: Sendable {
@@ -19,6 +20,23 @@ final class CardTransfer {
         let kind: Kind
         let volume: URL?
         let cameraID: String?
+        let volumeUUID: String?
+
+        init(id: String, name: String, kind: Kind, volume: URL?, cameraID: String?, volumeUUID: String? = nil) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.volume = volume
+            self.cameraID = cameraID
+            self.volumeUUID = volumeUUID
+        }
+    }
+
+    private struct CameraOutcome {
+        var bytes: Int64 = 0
+        var files: [URL] = []
+        var skippedFiles = 0
+        var verified = 0
     }
 
     private(set) var volumeDevices: [Device] = []
@@ -33,6 +51,14 @@ final class CardTransfer {
     var progress: JobProgress?
     var result: String?
     var copying = false
+    var verifyHash = false
+    var incremental = false
+    var ejectAfterCopy = false
+    private(set) var failedPhotos: [Photo] = []
+    private(set) var failedCameraEntries: [CameraSession.Entry] = []
+    private(set) var history: [CardRecord] = []
+    private(set) var previousCopies: [CardRecord] = []
+    private(set) var ejectableVolume: URL?
     private(set) var matches: [Photo] = []
     private(set) var cameraMatches: [CameraSession.Entry] = []
     var matchCount: Int { isCamera ? cameraMatches.count : matches.count }
@@ -49,6 +75,29 @@ final class CardTransfer {
     @ObservationIgnored private var cameraSession: CameraSession?
     @ObservationIgnored private var selectedCameraID: String?
     @ObservationIgnored private var cameraThumbnails: [String: CGImage] = [:]
+    @ObservationIgnored private let historyURL: URL
+    @ObservationIgnored private var sourceIdentity: String?
+    @ObservationIgnored private var sourceSignature: String?
+    @ObservationIgnored private var lastDestination: URL?
+    @ObservationIgnored private var photoSequences: [URL: Int] = [:]
+    @ObservationIgnored private var cameraSequences: [String: Int] = [:]
+    @ObservationIgnored var ejectAction: @MainActor (URL) async -> (success: Bool, message: String) = { url in
+        await CardTransfer.systemEject(url)
+    }
+
+    init(historyURL: URL = CardHistoryStore.file) {
+        self.historyURL = historyURL
+        self.history = CardHistoryStore.load(from: historyURL)
+    }
+
+    var retryCount: Int { isCamera ? failedCameraEntries.count : failedPhotos.count }
+    var canRetry: Bool { !copying && progress == nil && retryCount > 0 && lastDestination != nil }
+    var canEject: Bool { ejectableVolume != nil && !isCamera }
+    var duplicateNotice: String? {
+        guard let last = previousCopies.first else { return nil }
+        let date = last.date.formatted(date: .numeric, time: .shortened)
+        return "此来源已拷贝过 \(previousCopies.count) 次。最近一次：\(date) → \(last.destination.path)（拷贝 \(last.completed) 张）"
+    }
 
     private static nonisolated func volumeFields(_ volume: URL) -> [String: Any] {
         let task = Process()
@@ -65,7 +114,8 @@ final class CardTransfer {
 
     @concurrent static func mounted() async -> [Device] {
         let keys: Set<URLResourceKey> = [.volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey,
-                                         .volumeIsLocalKey, .volumeIsRootFileSystemKey, .volumeNameKey]
+                                         .volumeIsLocalKey, .volumeIsRootFileSystemKey, .volumeNameKey,
+                                         .volumeUUIDStringKey]
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys),
                                                             options: [.skipHiddenVolumes]) ?? []
         return volumes.compactMap { url in
@@ -82,7 +132,7 @@ final class CardTransfer {
                 || bus == "Secure Digital" || bus.hasPrefix("USB")
             guard removable else { return nil }
             return Device(id: "volume:\(url.path)", name: info.volumeName ?? url.lastPathComponent,
-                          kind: .volume, volume: url, cameraID: nil)
+                          kind: .volume, volume: url, cameraID: nil, volumeUUID: info.volumeUUIDString)
         }
     }
 
@@ -128,13 +178,20 @@ final class CardTransfer {
     func scan(_ device: Device) {
         switch device.kind {
         case .volume:
-            if let url = device.volume { scan(url) }
+            if let url = device.volume {
+                let identity = device.volumeUUID.map { "volume:\($0)" } ?? "volume:\(url.path)"
+                scan(url, identity: identity, ejectable: url)
+            }
         case .camera:
             if let id = device.cameraID { scanCamera(id, name: device.name) }
         }
     }
 
     func scan(_ url: URL) {
+        scan(url, identity: "folder:\(url.standardizedFileURL.path)", ejectable: nil)
+    }
+
+    private func scan(_ url: URL, identity: String, ejectable: URL?) {
         guard !copying else { return }
         metadataTask?.cancel()
         if let old = selectedCameraID { cameraSession?.close(cameraID: old) }
@@ -143,6 +200,15 @@ final class CardTransfer {
         cameraEntries = []
         cameraMatches = []
         cameraThumbnails = [:]
+        failedPhotos = []
+        failedCameraEntries = []
+        previousCopies = []
+        photoSequences = [:]
+        cameraSequences = [:]
+        lastDestination = nil
+        ejectableVolume = ejectable
+        sourceIdentity = identity
+        sourceSignature = nil
         work?.cancel()
         source = url
         let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,11 +236,17 @@ final class CardTransfer {
                     captures.merge(batch.captures) { _, new in new }
                     progress = JobProgress(title: "读取拍摄信息", done: end, total: photos.count)
                 }
+                let signature = await Task.detached(priority: .utility) {
+                    CardTransfer.signature(for: index)
+                }.value
+                try Task.checkCancellation()
                 catalog = index
+                sourceSignature = signature
                 cameras = Set(captures.values.map(\.camera))
                 lenses = Set(captures.values.map(\.lens))
                 days = Set(captures.values.map(\.day))
                 updateMatches()
+                updateDuplicateMatches()
                 if !index.warnings.isEmpty { result = index.warnings.prefix(3).joined(separator: "\n") }
                 else if photos.isEmpty {
                     let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,6 +271,15 @@ final class CardTransfer {
         source = nil
         sourceLabel = name
         result = nil
+        failedPhotos = []
+        failedCameraEntries = []
+        previousCopies = []
+        photoSequences = [:]
+        cameraSequences = [:]
+        lastDestination = nil
+        ejectableVolume = nil
+        sourceIdentity = "camera:\(cameraID)"
+        sourceSignature = nil
         catalog = Catalog()
         captures = [:]; ratings = [:]
         cameraEntries = []; cameraMatches = []; matches = []
@@ -215,12 +296,15 @@ final class CardTransfer {
                 try Task.checkCancellation()
                 guard selectedCameraID == cameraID else { return }
                 cameraEntries = entries
+                sourceSignature = Self.signature(for: entries)
                 if entries.isEmpty {
+                    updateDuplicateMatches()
                     result = "相机“\(name)”中没有可读取的照片。"
                     return
                 }
                 rebuildCameraOptions()
                 updateMatches()
+                updateDuplicateMatches()
                 progress = nil
                 startMetadataLoad(entries, cameraID: cameraID, session: session)
             } catch {
@@ -268,6 +352,45 @@ final class CardTransfer {
         }
     }
 
+    private nonisolated static func signature(for catalog: Catalog) -> String? {
+        guard !catalog.photos.isEmpty else { return nil }
+        let photos = catalog.photos.sorted { $0.id.path < $1.id.path }
+        var lines = ""
+        for photo in photos {
+            let names = photo.files.map { $0.lastPathComponent.lowercased() }.joined(separator: "+")
+            let size = catalog.storage.sizes[photo.id] ?? 0
+            lines += "\(names):\(size)\n"
+        }
+        return FileHash.digest(lines)
+    }
+
+    private static func signature(for entries: [CameraSession.Entry]) -> String? {
+        guard !entries.isEmpty else { return nil }
+        let lines = entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { entry in
+                let names = entry.filenames.map { $0.lowercased() }.joined(separator: "+")
+                return "\(names):\(entry.bytes)\n"
+            }.joined()
+        return FileHash.digest(lines)
+    }
+
+    private func updateDuplicateMatches() {
+        guard let identity = sourceIdentity else { previousCopies = []; return }
+        let signature = sourceSignature
+        previousCopies = history.filter { record in
+            guard !record.cancelled, record.completed > 0 || record.skipped > 0 else { return false }
+            if record.sourceIdentity == identity { return true }
+            if let signature, record.sourceSignature == signature { return true }
+            return false
+        }
+    }
+
+    private func appendRecord(_ record: CardRecord) {
+        history = CardHistoryStore.appended(record, to: history)
+        try? CardHistoryStore.save(history, to: historyURL)
+        updateDuplicateMatches()
+    }
+
     func chooseDestination() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -289,143 +412,346 @@ final class CardTransfer {
         }
         result = nil
         let photos = matches
+        photoSequences = Dictionary(uniqueKeysWithValues: photos.enumerated().map { ($1.id, $0 + 1) })
+        lastDestination = destination
+        startCopy(photos, to: destination, isRetry: false)
+    }
+
+    func retryFailed() {
+        guard !copying, progress == nil, let destination = lastDestination else { return }
+        result = nil
+        if isCamera {
+            let entries = failedCameraEntries
+            guard !entries.isEmpty else { return }
+            startCameraCopy(entries, to: destination, isRetry: true)
+        } else {
+            let photos = failedPhotos
+            guard !photos.isEmpty else { return }
+            startCopy(photos, to: destination, isRetry: true)
+        }
+    }
+
+    private func startCopy(_ photos: [Photo], to destination: URL, isRetry: Bool) {
+        guard !photos.isEmpty else { return }
         let naming = naming
         let captures = captures
+        let sequences = photoSequences
+        let verify = verifyHash
+        let skipExisting = incremental
+        let identity = sourceIdentity ?? "folder:\(source?.path ?? "")"
+        let signature = sourceSignature
+        let sourcePath = source?.path ?? ""
+        let sourceName = sourceLabel
+        let removable = ejectableVolume
+        let eject = ejectAfterCopy
+        failedPhotos = []
         copying = true
-        progress = JobProgress(title: "拷卡", total: photos.count)
+        let title = isRetry ? "重试拷卡" : "拷卡"
+        progress = JobProgress(title: title, total: photos.count)
         work = Task(priority: .utility) {
             let began = ProcessInfo.processInfo.systemUptime
             let report = await PhotoExporter.run(photos, format: .originals, destination: destination,
-                                                 naming: naming, captures: captures, cardProgress: { completed, bytes in
+                                                 naming: naming, captures: captures,
+                                                 verifyHash: verify, skipExisting: skipExisting,
+                                                 sequences: sequences,
+                                                 cardProgress: { completed, bytes in
                 let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - began)
                 let speed = Int64(Double(bytes) / elapsed).formatted(.byteCount(style: .file))
-                self.progress = JobProgress(title: "拷卡", done: completed, total: photos.count, detail: "\(speed)/秒")
+                self.progress = JobProgress(title: title, done: completed, total: photos.count, detail: "\(speed)/秒")
             })
-            var completedCopy = false
+            let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)
             if report.cancelled {
                 for url in report.created { try? FileManager.default.removeItem(at: url) }
                 result = "已取消，已清理本次写入的文件和临时目录。"
+                failedPhotos = []
+                appendRecord(CardRecord(id: UUID(), date: Date(), sourceName: sourceName, sourcePath: sourcePath,
+                                        sourceIdentity: identity, sourceSignature: signature,
+                                        destination: destination, total: photos.count, completed: 0, skipped: 0,
+                                        skippedFiles: 0, failed: 0, files: 0, bytes: 0, duration: duration,
+                                        hashVerified: verify, verifiedFiles: 0, ejected: false, cancelled: true,
+                                        isRetry: isRetry, failureMessages: []))
             } else {
-                let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)
+                failedPhotos = report.failedPhotos
                 let average = Int64(Double(report.bytes) / duration).formatted(.byteCount(style: .file))
-                result = "拷卡结束，已拷贝 \(report.completed) 张（\(report.files) 个文件），平均 \(average)/秒。\n\(destination.path)"
-                if !report.failures.isEmpty {
-                    result = (result ?? "") + "\n\(report.failures.count) 张失败\n" + report.failures.prefix(3).joined(separator: "\n")
+                var text = "拷卡结束，已拷贝 \(report.completed) 张（\(report.files) 个文件）"
+                if report.skipped > 0 { text += "，跳过已存在 \(report.skipped) 张" }
+                text += "，平均 \(average)/秒。"
+                if verify {
+                    text += "\n已校验 \(report.verified) 个文件 SHA-256。"
                 }
-                completedCopy = report.completed > 0
+                if !report.failures.isEmpty {
+                    text = text + "\n\(report.failures.count) 张失败\n" + report.failures.prefix(3).joined(separator: "\n")
+                }
+                var ejected = false
+                if report.failures.isEmpty, eject, let volume = removable {
+                    let outcome = await ejectAction(volume)
+                    if outcome.success {
+                        ejected = true
+                        ejectableVolume = nil
+                        text += "\n已安全推出存储卡「\(sourceName)」。"
+                        await refreshDevices()
+                    } else {
+                        text += "\n未能推出存储卡：\(outcome.message)"
+                    }
+                }
+                text += "\n\(destination.path)"
+                result = text
+                appendRecord(CardRecord(id: UUID(), date: Date(), sourceName: sourceName, sourcePath: sourcePath,
+                                        sourceIdentity: identity, sourceSignature: signature,
+                                        destination: destination, total: photos.count, completed: report.completed,
+                                        skipped: report.skipped, skippedFiles: report.skippedFiles,
+                                        failed: report.failures.count, files: report.files, bytes: report.bytes,
+                                        duration: duration, hashVerified: verify, verifiedFiles: report.verified,
+                                        ejected: ejected, cancelled: false, isRetry: isRetry,
+                                        failureMessages: Array(report.failures.prefix(20))))
             }
             progress = nil
             copying = false
             work = nil
-            if completedCopy { onCopySuccess?(destination) }
+            if !report.cancelled, report.completed > 0 || report.skipped > 0 {
+                onCopySuccess?(destination)
+            }
         }
     }
 
     func copyCamera(_ matches: [CameraSession.Entry], to destination: URL) {
         guard progress == nil, !copying, !matches.isEmpty else { return }
         let entries = matches
+        cameraSequences = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0 + 1) })
+        lastDestination = destination
+        startCameraCopy(entries, to: destination, isRetry: false)
+    }
+
+    private func startCameraCopy(_ entries: [CameraSession.Entry], to destination: URL, isRetry: Bool) {
+        guard !entries.isEmpty else { return }
         let session = ensureCamera()
+        let sequences = cameraSequences
+        let verify = verifyHash
+        let skipExisting = incremental
+        let identity = sourceIdentity ?? "camera"
+        let signature = sourceSignature
+        let sourceName = sourceLabel
+        let planNaming = naming
         result = nil
+        failedCameraEntries = []
         copying = true
-        progress = JobProgress(title: "拷卡", total: entries.count)
+        let title = isRetry ? "重试拷卡" : "拷卡"
+        progress = JobProgress(title: title, total: entries.count)
         work = Task {
             let began = ProcessInfo.processInfo.systemUptime
-            var completed = 0, files = 0
+            var completed = 0, skipped = 0, skippedFiles = 0, filesWritten = 0, verified = 0
             var copiedBytes: Int64 = 0
             var failures: [String] = []
+            var failedEntries: [CameraSession.Entry] = []
             var createdFiles: [URL] = []
             var cancelled = false
-            for (index, entry) in entries.enumerated() {
+            for (offset, entry) in entries.enumerated() {
                 if Task.isCancelled { cancelled = true; break }
+                let sequence = sequences[entry.id] ?? (offset + 1)
                 do {
-                    let outcome = try await copyCameraEntry(entry, session: session, to: destination, sequence: index + 1)
+                    let outcome = try await copyCameraEntry(entry, session: session, to: destination,
+                                                            sequence: sequence, naming: planNaming,
+                                                            verifyHash: verify, skipExisting: skipExisting)
                     copiedBytes += outcome.bytes
                     createdFiles.append(contentsOf: outcome.files)
-                    completed += 1
-                    files += entry.files.count
+                    filesWritten += outcome.files.count
+                    skippedFiles += outcome.skippedFiles
+                    verified += outcome.verified
+                    if outcome.files.isEmpty && outcome.skippedFiles > 0 { skipped += 1 } else { completed += 1 }
                 } catch is CancellationError {
                     cancelled = true; break
                 } catch {
                     if Task.isCancelled { cancelled = true; break }
                     failures.append("\(entry.name) · \(error.localizedDescription)")
+                    failedEntries.append(entry)
                 }
                 if Task.isCancelled { cancelled = true; break }
                 let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - began)
                 let speed = Int64(Double(copiedBytes) / elapsed).formatted(.byteCount(style: .file))
-                progress = JobProgress(title: "拷卡", done: index + 1, total: entries.count, detail: "\(speed)/秒")
+                progress = JobProgress(title: title, done: offset + 1, total: entries.count, detail: "\(speed)/秒")
             }
             if Task.isCancelled { cancelled = true }
-            var completedCopy = false
+            let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)
             if cancelled {
                 for url in createdFiles { try? FileManager.default.removeItem(at: url) }
                 result = "已取消，已清理本次写入的文件和临时目录。"
+                failedCameraEntries = []
+                appendRecord(CardRecord(id: UUID(), date: Date(), sourceName: sourceName, sourcePath: "",
+                                        sourceIdentity: identity, sourceSignature: signature,
+                                        destination: destination, total: entries.count, completed: 0, skipped: 0,
+                                        skippedFiles: 0, failed: 0, files: 0, bytes: 0, duration: duration,
+                                        hashVerified: verify, verifiedFiles: 0, ejected: false, cancelled: true,
+                                        isRetry: isRetry, failureMessages: []))
             } else {
-                let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)
+                failedCameraEntries = failedEntries
                 let average = Int64(Double(copiedBytes) / duration).formatted(.byteCount(style: .file))
-                result = "拷卡结束，已拷贝 \(completed) 张（\(files) 个文件），平均 \(average)/秒。\n\(destination.path)"
-                if !failures.isEmpty {
-                    result = (result ?? "") + "\n\(failures.count) 张失败\n" + failures.prefix(3).joined(separator: "\n")
+                var text = "拷卡结束，已拷贝 \(completed) 张（\(filesWritten) 个文件）"
+                if skipped > 0 { text += "，跳过已存在 \(skipped) 张" }
+                text += "，平均 \(average)/秒。"
+                if verify {
+                    text += "\n已校验 \(verified) 个文件 SHA-256。"
                 }
-                completedCopy = completed > 0
+                if !failures.isEmpty {
+                    text = text + "\n\(failures.count) 张失败\n" + failures.prefix(3).joined(separator: "\n")
+                }
+                text += "\n\(destination.path)"
+                result = text
+                appendRecord(CardRecord(id: UUID(), date: Date(), sourceName: sourceName, sourcePath: "",
+                                        sourceIdentity: identity, sourceSignature: signature,
+                                        destination: destination, total: entries.count, completed: completed,
+                                        skipped: skipped, skippedFiles: skippedFiles, failed: failures.count,
+                                        files: filesWritten, bytes: copiedBytes, duration: duration,
+                                        hashVerified: verify, verifiedFiles: verified, ejected: false,
+                                        cancelled: false, isRetry: isRetry,
+                                        failureMessages: Array(failures.prefix(20))))
             }
             progress = nil
             copying = false
             work = nil
-            if completedCopy { onCopySuccess?(destination) }
+            if !cancelled, completed > 0 || skipped > 0 { onCopySuccess?(destination) }
         }
     }
 
     private func copyCameraEntry(_ entry: CameraSession.Entry, session: CameraSession, to folder: URL,
-                                 sequence: Int) async throws -> (bytes: Int64, files: [URL]) {
+                                 sequence: Int, naming: FileNaming, verifyHash: Bool,
+                                 skipExisting: Bool) async throws -> CameraOutcome {
         let fm = FileManager.default
         let names = entry.filenames
-        guard !names.isEmpty else { throw FileIssue("没有可下载的文件。") }
+        guard !names.isEmpty, names.count == entry.files.count else { throw FileIssue("没有可下载的文件。") }
+        let sizes = entry.files.map { Int64($0.fileSize) }
         let originalStem = URL(filePath: names[0]).deletingPathExtension().lastPathComponent
         let stem = naming.enabled
             ? naming.stem(original: originalStem, metadata: .init(capture: entry.capture), sequence: sequence)
             : originalStem
-        var suffix = 1
-        var targets: [URL]
-        repeat {
+        func targets(_ suffix: Int) -> [URL] {
             let base = suffix == 1 ? stem : "\(stem) (\(suffix))"
-            targets = names.map { name in
+            return names.map { name in
                 let ext = URL(filePath: name).pathExtension
                 return folder.appending(path: ext.isEmpty ? base : "\(base).\(ext)", directoryHint: .notDirectory)
             }
-            suffix += 1
-        } while targets.contains { fm.fileExists(atPath: $0.path) }
+        }
+        let baseTargets = targets(1)
+        let baseExists = baseTargets.map { fm.fileExists(atPath: $0.path) }
+        var tryIncremental = false
+        if skipExisting && baseExists.contains(true) {
+            var sameSizes = true
+            for i in baseExists.indices where baseExists[i] {
+                let existing = Int64((try? baseTargets[i].resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1)
+                if existing != sizes[i] { sameSizes = false; break }
+            }
+            tryIncremental = sameSizes
+        }
+        if tryIncremental {
+            let skipIndices = Set(baseExists.indices.filter { baseExists[$0] })
+            let attempt = try await stageCameraEntry(entry, session: session, to: folder, names: names,
+                                                     sizes: sizes, targets: baseTargets,
+                                                     skipIndices: skipIndices, verifyHash: verifyHash)
+            if !attempt.hashConflict { return attempt.outcome }
+        }
+        var suffix = 1
+        if baseExists.contains(true) {
+            suffix = 2
+            while targets(suffix).contains(where: { fm.fileExists(atPath: $0.path) }) { suffix += 1 }
+        }
+        let targetList = targets(suffix)
+        let attempt = try await stageCameraEntry(entry, session: session, to: folder, names: names,
+                                                 sizes: sizes, targets: targetList,
+                                                 skipIndices: [], verifyHash: verifyHash)
+        return attempt.outcome
+    }
 
+    private func stageCameraEntry(_ entry: CameraSession.Entry, session: CameraSession, to folder: URL,
+                                  names: [String], sizes: [Int64], targets: [URL], skipIndices: Set<Int>,
+                                  verifyHash: Bool) async throws -> (outcome: CameraOutcome, hashConflict: Bool) {
+        let fm = FileManager.default
         let staging = folder.appending(path: ".SwiftCull-camera-\(UUID())", directoryHint: .isDirectory)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
-        var staged: [(URL, URL)] = []
-        var total: Int64 = 0
+        var outcome = CameraOutcome()
+        var staged: [(temp: URL, target: URL, name: String, hash: String?)] = []
         for (index, file) in entry.files.enumerated() {
             try Task.checkCancellation()
             let name = names[index]
-            let outcome = await session.download(file, to: staging, as: name)
-            if Task.isCancelled { throw CancellationError() }
-            if let error = outcome.error { throw FileIssue("\(name)：\(error)") }
-            let saved = outcome.filename.map { URL(filePath: $0).lastPathComponent } ?? name
-            let downloaded = staging.appending(path: saved)
-            guard fm.fileExists(atPath: downloaded.path) else { throw FileIssue("\(name) 未生成文件。") }
-            let actual = Int64(try downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-            guard actual == Int64(file.fileSize) else { throw FileIssue("\(name) 大小校验失败。") }
-            total += actual
-            staged.append((downloaded, targets[index]))
+            if skipIndices.contains(index) {
+                if verifyHash {
+                    let downloaded = try await download(file, name: name, to: staging, session: session, expected: sizes[index])
+                    let sourceHash = try FileHash.sha256(downloaded)
+                    let targetURL = targets[index]
+                    guard (try? FileIssue.checkFile(targetURL)) != nil else {
+                        throw FileIssue("目标文件不可用：\(targetURL.lastPathComponent)")
+                    }
+                    let targetHash = try FileHash.sha256(targetURL)
+                    if sourceHash != targetHash { return (outcome, true) }
+                    outcome.verified += 1
+                    try? fm.removeItem(at: downloaded)
+                }
+                outcome.skippedFiles += 1
+                continue
+            }
+            let downloaded = try await download(file, name: name, to: staging, session: session, expected: sizes[index])
+            var hash: String?
+            if verifyHash { hash = try FileHash.sha256(downloaded) }
+            outcome.bytes += sizes[index]
+            staged.append((downloaded, targets[index], name, hash))
         }
+        if Task.isCancelled { throw CancellationError() }
+        if staged.isEmpty { return (outcome, false) }
         var committed: [URL] = []
         do {
-            for (temp, target) in staged {
+            for item in staged {
                 try Task.checkCancellation()
-                try fm.moveItem(at: temp, to: target)
-                committed.append(target)
+                try fm.moveItem(at: item.temp, to: item.target)
+                committed.append(item.target)
+                if let expected = item.hash {
+                    let destHash = try FileHash.sha256(item.target)
+                    guard destHash == expected else {
+                        throw FileIssue("\(item.name) 哈希校验失败。")
+                    }
+                    outcome.verified += 1
+                }
             }
         } catch {
             for target in committed { try? fm.removeItem(at: target) }
             throw error
         }
-        return (total, committed)
+        outcome.files = committed
+        return (outcome, false)
+    }
+
+    private func download(_ file: ICCameraFile, name: String, to staging: URL, session: CameraSession,
+                          expected: Int64) async throws -> URL {
+        let outcome = await session.download(file, to: staging, as: name)
+        if Task.isCancelled { throw CancellationError() }
+        if let error = outcome.error { throw FileIssue("\(name)：\(error)") }
+        let saved = outcome.filename.map { URL(filePath: $0).lastPathComponent } ?? name
+        let downloaded = staging.appending(path: saved)
+        guard FileManager.default.fileExists(atPath: downloaded.path) else {
+            throw FileIssue("\(name) 未生成文件。")
+        }
+        let actual = Int64(try downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        guard actual == expected else { throw FileIssue("\(name) 大小校验失败。") }
+        return downloaded
+    }
+
+    private nonisolated static func systemEject(_ volume: URL) async -> (success: Bool, message: String) {
+        await Task.detached(priority: .utility) {
+            let task = Process()
+            task.executableURL = URL(filePath: "/usr/sbin/diskutil")
+            task.arguments = ["eject", volume.path]
+            let pipe = Pipe()
+            task.standardOutput = pipe
+            task.standardError = pipe
+            do {
+                try task.run()
+            } catch {
+                return (false, error.localizedDescription)
+            }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            if task.terminationStatus == 0 { return (true, "") }
+            let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (false, text.isEmpty ? "退出码 \(task.terminationStatus)" : text)
+        }.value
     }
 
     var namingExample: String? {

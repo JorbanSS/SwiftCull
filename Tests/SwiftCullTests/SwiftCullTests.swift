@@ -10,8 +10,11 @@ private struct Fixture {
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(path: "SwiftCull-\(UUID())", directoryHint: .isDirectory)
     init() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false) }
     var session: URL { root.appending(path: ".state/Library.json") }
+    var cardHistory: URL { root.appending(path: ".state/CardHistory.json") }
     var cacheRoot: URL { root.appending(path: ".cache", directoryHint: .isDirectory) }
-    @MainActor func library() -> Library { Library(sessionFile: session, disk: DiskCache(root: cacheRoot)) }
+    @MainActor func library() -> Library {
+        Library(sessionFile: session, disk: DiskCache(root: cacheRoot), cardHistoryURL: cardHistory)
+    }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
 
@@ -154,7 +157,7 @@ private final class ExportJobHolder {
     let c = try f.jpeg("card/DCIM/c.jpg")
     _ = try PhotoMetadata.run(["-overwrite_original", "-DateTimeOriginal=2026:12:16 10:30:00"], files: [b])
     _ = try PhotoMetadata.run(["-overwrite_original", "-DateTimeOriginal=2026:12:17 10:30:00"], files: [c])
-    let transfer = CardTransfer()
+    let transfer = CardTransfer(historyURL: f.cardHistory)
     transfer.scan(card)
     let deadline = ContinuousClock.now + .seconds(15)
     while transfer.progress != nil { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
@@ -1496,4 +1499,181 @@ private func settle(_ library: Library) async throws {
     let info = try #require(Preview(url: missing, small: false).info)
     #expect(info.overlayParameters.isEmpty)
     #expect(!info.aperture.isEmpty)
+}
+
+@Test func fileHashDetectsChanges() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let a = try f.jpeg("a.jpg")
+    let b = f.root.appending(path: "b.jpg")
+    try FileManager.default.copyItem(at: a, to: b)
+    let original = try FileHash.sha256(a)
+    #expect(try FileHash.sha256(b) == original)
+    let handle = try FileHandle(forWritingTo: b)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data([0]))
+    try handle.close()
+    #expect(try FileHash.sha256(b) != original)
+}
+
+@MainActor
+private func waitForScan(_ transfer: CardTransfer, count: Int) async throws {
+    let deadline = ContinuousClock.now + .seconds(15)
+    while (transfer.progress != nil || transfer.matches.count != count) {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+private func waitForCopy(_ transfer: CardTransfer) async throws {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while transfer.copying {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@Test @MainActor func cardHashVerificationIncrementalAndDuplicateDetection() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let card = f.root.appending(path: "card", directoryHint: .isDirectory)
+    let target = f.root.appending(path: "out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let jpg = try f.jpeg("card/a.jpg")
+    let raw = try f.copy("DNG.dng", as: "card/a.dng")
+    _ = try f.jpeg("card/b.jpg")
+
+    let transfer = CardTransfer(historyURL: f.cardHistory)
+    transfer.scan(card)
+    try await waitForScan(transfer, count: 2)
+    transfer.verifyHash = true
+    transfer.incremental = true
+
+    transfer.copy(to: target)
+    try await waitForCopy(transfer)
+    #expect(transfer.result?.contains("拷卡结束") == true)
+    #expect(transfer.result?.contains("已校验 3 个文件 SHA-256") == true)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 3)
+    #expect(try Data(contentsOf: target.appending(path: "a.dng")) == Data(contentsOf: raw))
+    #expect(try Data(contentsOf: target.appending(path: "a.jpg")) == Data(contentsOf: jpg))
+    #expect(transfer.history.count == 1)
+    #expect(transfer.history.first?.completed == 2)
+    #expect(transfer.history.first?.skipped == 0)
+    #expect(transfer.history.first?.hashVerified == true)
+    #expect(transfer.history.first?.verifiedFiles == 3)
+    #expect(transfer.duplicateNotice != nil)
+
+    transfer.copy(to: target)
+    try await waitForCopy(transfer)
+    #expect(transfer.result?.contains("跳过已存在 2 张") == true)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 3)
+    #expect(transfer.history.count == 2)
+    #expect(transfer.history.first?.completed == 0)
+    #expect(transfer.history.first?.skipped == 2)
+    #expect(transfer.history.first?.skippedFiles == 3)
+    #expect(transfer.history.first?.verifiedFiles == 3)
+
+    let reopened = CardTransfer(historyURL: f.cardHistory)
+    reopened.scan(card)
+    try await waitForScan(reopened, count: 2)
+    #expect(reopened.history.count == 2)
+    #expect(reopened.previousCopies.count == 2)
+    #expect(reopened.duplicateNotice?.contains("已拷贝过 2 次") == true)
+}
+
+@Test @MainActor func cardCopyRetriesFailedPhotosAndRecordsHistory() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let card = f.root.appending(path: "card", directoryHint: .isDirectory)
+    let target = f.root.appending(path: "out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let a = try f.jpeg("card/a.jpg")
+    _ = try f.jpeg("card/b.jpg")
+    let bytes = try Data(contentsOf: a)
+
+    let transfer = CardTransfer(historyURL: f.cardHistory)
+    transfer.scan(card)
+    try await waitForScan(transfer, count: 2)
+    try FileManager.default.removeItem(at: a)
+
+    transfer.copy(to: target)
+    try await waitForCopy(transfer)
+    #expect(transfer.failedPhotos.map(\.id) == [a])
+    #expect(transfer.retryCount == 1 && transfer.canRetry)
+    #expect(transfer.result?.contains("1 张失败") == true)
+    #expect(FileManager.default.fileExists(atPath: target.appending(path: "b.jpg").path))
+    #expect(!FileManager.default.fileExists(atPath: target.appending(path: "a.jpg").path))
+    #expect(transfer.history.first?.failed == 1 && transfer.history.first?.completed == 1)
+
+    try bytes.write(to: a)
+    transfer.retryFailed()
+    try await waitForCopy(transfer)
+    #expect(transfer.failedPhotos.isEmpty)
+    #expect(!transfer.canRetry)
+    #expect(try Data(contentsOf: target.appending(path: "a.jpg")) == bytes)
+    #expect(transfer.history.count == 2)
+    #expect(transfer.history.first?.isRetry == true)
+    #expect(transfer.history.first?.completed == 1)
+    #expect(transfer.history.first?.failed == 0)
+}
+
+@Test @MainActor func cardCopyEjectsVolumeOnlyAfterSuccess() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let card = f.root.appending(path: "card", directoryHint: .isDirectory)
+    let target = f.root.appending(path: "out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    _ = try f.jpeg("card/a.jpg")
+
+    let transfer = CardTransfer(historyURL: f.cardHistory)
+    var ejected: [URL] = []
+    transfer.ejectAction = { url in
+        ejected.append(url)
+        return (true, "")
+    }
+    let device = CardTransfer.Device(id: "volume:\(card.path)", name: "测试卡", kind: .volume,
+                                     volume: card, cameraID: nil, volumeUUID: "test-card-uuid")
+    transfer.scan(device)
+    try await waitForScan(transfer, count: 1)
+    #expect(transfer.canEject)
+    transfer.ejectAfterCopy = true
+    transfer.copy(to: target)
+    try await waitForCopy(transfer)
+    #expect(transfer.result?.contains("已安全推出存储卡") == true)
+    #expect(ejected == [card])
+    #expect(transfer.history.first?.ejected == true)
+    #expect(!transfer.canEject)
+}
+
+@Test @MainActor func cardCopyDoesNotEjectWhenCopyFails() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let card = f.root.appending(path: "card", directoryHint: .isDirectory)
+    let target = f.root.appending(path: "out", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let a = try f.jpeg("card/a.jpg")
+
+    let transfer = CardTransfer(historyURL: f.cardHistory)
+    var ejected: [URL] = []
+    transfer.ejectAction = { url in
+        ejected.append(url)
+        return (true, "")
+    }
+    let device = CardTransfer.Device(id: "volume:\(card.path)", name: "测试卡", kind: .volume,
+                                     volume: card, cameraID: nil, volumeUUID: "test-card-uuid")
+    transfer.scan(device)
+    try await waitForScan(transfer, count: 1)
+    try FileManager.default.removeItem(at: a)
+    transfer.ejectAfterCopy = true
+    transfer.copy(to: target)
+    try await waitForCopy(transfer)
+    #expect(ejected.isEmpty)
+    #expect(transfer.result?.contains("1 张失败") == true)
+    #expect(transfer.history.first?.ejected == false)
+    #expect(transfer.canEject)
 }

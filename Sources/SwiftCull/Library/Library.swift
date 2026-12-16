@@ -15,7 +15,7 @@ final class Library {
     private(set) var selecting = false
     private(set) var readingRatings = false
     @ObservationIgnored private var anchor: Int?
-    let card = CardTransfer()
+    let card: CardTransfer
     var showCard = false
     var scanProgress: JobProgress?
     var cacheProgress: JobProgress?
@@ -182,11 +182,13 @@ final class Library {
 
     init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache(),
          indexStore: SearchIndexStore = SearchIndexStore(),
-         semantic: SemanticSearchManager = SemanticSearchManager()) {
+         semantic: SemanticSearchManager = SemanticSearchManager(),
+         cardHistoryURL: URL = CardHistoryStore.file) {
         self.sessionFile = sessionFile
         self.indexStore = indexStore
         self.semantic = semantic
         cache = PreviewCache(disk: disk)
+        card = CardTransfer(historyURL: cardHistoryURL)
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
         }
