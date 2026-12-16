@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct Thumbnail: View {
@@ -10,6 +11,7 @@ struct Thumbnail: View {
     let marked: Bool
     let rating: Int
     var burstCount: Int = 0
+    var similarity: Float? = nil
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
@@ -35,10 +37,22 @@ struct Thumbnail: View {
                     .padding(5)
             }
             .overlay(alignment: .bottomLeading) {
-                if rating > 0 {
-                    Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.black.opacity(0.78), in: .capsule).padding(4)
+                if similarity != nil || rating > 0 {
+                    HStack(spacing: 4) {
+                        if let similarity {
+                            Text(String(format: "%.2f", similarity))
+                                .font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.9), in: .capsule)
+                                .help("余弦相似度 \(similarity)")
+                                .accessibilityLabel("相似度 \(String(format: "%.2f", similarity))")
+                        }
+                        if rating > 0 {
+                            Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(.black.opacity(0.78), in: .capsule)
+                        }
+                    }.padding(4)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -70,7 +84,9 @@ struct Thumbnail: View {
         Button(action: action) { label(image: thumbnail) }
         .buttonStyle(.plain)
         .focusable(false)
-        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星" + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
+        .accessibilityLabel("第 \(index + 1) 张，\(photo.name)，\(rating) 星"
+            + (similarity.map { "，相似度 \(String(format: "%.2f", $0))" } ?? "")
+            + (burstCount > 1 ? "，连拍 \(burstCount) 张" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }

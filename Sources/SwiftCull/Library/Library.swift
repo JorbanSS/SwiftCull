@@ -32,6 +32,8 @@ final class Library {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var scanGeneration = 0
     private(set) var photos: [Photo] = []
+    /// All non-discarded photos across every imported folder, used for cross-folder visual search.
+    private(set) var allPhotos: [Photo] = []
     private(set) var discarded: [Photo] = []
     private(set) var index = 0
     private(set) var inBin = false
@@ -144,6 +146,15 @@ final class Library {
     private(set) var semanticQueryEncoding = false
     @ObservationIgnored private var semanticQuery: (text: String, vector: [Float])?
     @ObservationIgnored private var semanticQueryTask: Task<Void, Never>?
+    private(set) var visualReference: Photo?
+    private(set) var visualSearching = false
+    private(set) var visualThreshold: Float = VisualSimilarity.absoluteFloor
+    private(set) var visualResults: [Photo] = []
+    private(set) var visualScores: [URL: Float] = [:]
+    @ObservationIgnored private var visualReferenceVector: [Float]?
+    @ObservationIgnored private var visualTask: Task<Void, Never>?
+    private(set) var comparison: PhotoComparison?
+    var comparing: Bool { comparison != nil }
     @ObservationIgnored private var lastSearchRebuild: ContinuousClock.Instant?
     var collapseBursts = (UserDefaults.standard.object(forKey: "collapseBursts") as? Bool ?? true) {
         didSet {
@@ -161,13 +172,15 @@ final class Library {
     var searchQuery = "" {
         didSet {
             guard oldValue != searchQuery else { return }
+            if !searchQuery.isEmpty { clearVisualState() }
             parsedSearch = SearchQuery.parse(searchQuery)
             scheduleSemanticQuery()
             let keep = selected?.id
             rebuild(keeping: keep, fallback: 0)
         }
     }
-    var searchActive: Bool { parsedSearch != nil }
+    var searchActive: Bool { parsedSearch != nil || visualSearchActive }
+    var visualSearchActive: Bool { visualReference != nil }
     var searchSummary: String { parsedSearch?.summaryText ?? "" }
     var semanticSearchEngaged: Bool { semanticQuery != nil }
     var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
@@ -218,6 +231,7 @@ final class Library {
                 let existing = Set(self.photos.map(\.id))
                 let added = catalog.photos.filter { !existing.contains($0.id) }
                 self.storage = catalog.storage
+                self.allPhotos = catalog.allPhotos
                 self.discarded = catalog.discarded
                 self.unavailable = catalog.unavailable
                 self.photos.append(contentsOf: added)
@@ -269,6 +283,13 @@ final class Library {
 
     private func matchingPhotos() -> [Photo] {
         let scoped = source
+        if visualSearchActive {
+            searchFallback = false
+            guard filter.active else { return visualResults }
+            return visualResults.filter {
+                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
+            }
+        }
         guard searchActive, let query = parsedSearch else {
             searchFallback = false
             return scoped.filter {
@@ -367,7 +388,11 @@ final class Library {
     var canDeletePermanently: Bool {
         inBin && selected != nil && !moving && !addressWriting && !importing && !exporting
     }
-    var canRate: Bool { !quickFinished && selected != nil && !inBin && !moving && !addressWriting && !exporting }
+    func canRate(_ photo: Photo?) -> Bool {
+        guard photo != nil else { return false }
+        return !quickFinished && !inBin && !moving && !addressWriting && !exporting
+    }
+    var canRate: Bool { canRate(selected) }
     var addressTargets: [Photo] {
         guard !inBin else { return [] }
         if selecting { return photos.filter { marked.contains($0.id) } }
@@ -583,6 +608,8 @@ final class Library {
                 semanticQueryTask = nil
                 semanticQuery = nil
                 semanticQueryEncoding = false
+                clearVisualState()
+                comparison = nil
                 lastSearchRebuild = nil
                 bursts = [:]
                 burstMembership = [:]
@@ -590,6 +617,7 @@ final class Library {
                 hiddenBursts = []
                 searchFallback = false
                 photos = catalog.photos
+                allPhotos = catalog.allPhotos
                 discarded = catalog.discarded
                 savedIndices = [:]
                 ratings = [:]
@@ -685,6 +713,8 @@ final class Library {
         indexTask?.cancel()
         burstTask?.cancel()
         semanticQueryTask?.cancel()
+        visualTask?.cancel()
+        visualTask = nil
         indexGeneration &+= 1
         card.finish()
         if saveTask != nil { save() }
@@ -749,6 +779,8 @@ final class Library {
         guard !moving, !addressWriting, !importing, !exporting else { return }
         endSelection()
         filter = PhotoFilter()
+        clearVisualState()
+        comparison = nil
         searchQuery = ""
         if !inBin { lastPosition = index }
         inBin.toggle()
@@ -760,13 +792,19 @@ final class Library {
     }
 
     func rate(_ stars: Int) {
-        guard canRate, let photo = selected, (0...5).contains(stars) else { return }
+        guard let photo = selected else { return }
+        rate(stars, for: photo)
+    }
+
+    func rate(_ stars: Int, for photo: Photo) {
+        guard canRate(photo), (0...5).contains(stars) else { return }
         pending[photo.id] = stars
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
             while let (url, value) = pending.first {
-                guard let item = photos.first(where: { $0.id == url }) else {
+                guard let item = photos.first(where: { $0.id == url })
+                    ?? allPhotos.first(where: { $0.id == url }) else {
                     pending[url] = nil
                     continue
                 }
@@ -799,27 +837,43 @@ final class Library {
 
     private struct Removal {
         let photo: Photo
-        let slot: Int
+        let slot: Int?
+        let allSlot: Int?
         let marked: Bool
     }
     @ObservationIgnored private var removals: [Removal] = []
     private var drainingTrash = false
 
     func discard(animate: Bool) {
-        guard canMove, !inBin, let photo = selected else { return }
-        guard let slot = photos.firstIndex(of: photo) else { return }
-        let lastQuickPhoto = quick && index + 1 == items.count
-        let nextID = items.indices.contains(index + 1) ? items[index + 1].id : nil
-        removals.append(Removal(photo: photo, slot: slot, marked: marked.remove(photo.id) != nil))
+        guard let photo = selected else { return }
+        discard(photo: photo, animate: animate)
+    }
+
+    func discard(photo: Photo, animate: Bool = false) {
+        guard canDiscard(photo), !inBin else { return }
+        let slot = photos.firstIndex(of: photo)
+        let allSlot = allPhotos.firstIndex(of: photo)
+        guard slot != nil || allSlot != nil else { return }
+        let wasSelected = selected?.id == photo.id
+        let lastQuickPhoto = quick && wasSelected && index + 1 == items.count
+        let nextID = wasSelected && items.indices.contains(index + 1)
+            ? items[index + 1].id : (wasSelected ? nil : selected?.id)
+        removals.append(Removal(photo: photo, slot: slot, allSlot: allSlot,
+                                marked: marked.remove(photo.id) != nil))
         anchor = nil
         if animate { deletion += 1 }
         withAnimation(animate ? .easeOut(duration: 0.14) : nil) {
-            photos.remove(at: slot)
+            if let slot { photos.remove(at: slot) }
+            if let allSlot { allPhotos.remove(at: allSlot) }
+            visualResults.removeAll { $0.id == photo.id }
+            visualScores.removeValue(forKey: photo.id)
             removeFromBursts(photo.id)
+            removeComparisonPhoto(photo.id)
             if filter.active || searchActive {
                 rebuild(keeping: nextID, fallback: index)
             } else {
-                select(index, remember: false)
+                select(wasSelected ? index : (nextID.flatMap { id in items.firstIndex { $0.id == id } } ?? index),
+                       remember: false)
             }
         }
         quickFinished = lastQuickPhoto && !items.isEmpty
@@ -841,7 +895,7 @@ final class Library {
             do {
                 let moved = try await Task.detached(priority: .userInitiated) { try RecycleBin.discard(photo) }.value
                 removals.removeFirst()
-                savedIndices[moved.id] = removal.slot
+                if let slot = removal.slot { savedIndices[moved.id] = slot }
                 fileRevision &+= 1
                 storage.move(photo, to: moved, restoring: false)
                 discarded.insert(moved, at: 0)
@@ -850,11 +904,17 @@ final class Library {
             } catch {
                 // Undo uncommitted removals in reverse so their original offsets remain valid.
                 for entry in removals.reversed() {
-                    photos.insert(entry.photo, at: entry.slot)
+                    if let slot = entry.slot, slot <= photos.count {
+                        photos.insert(entry.photo, at: slot)
+                    }
+                    if let allSlot = entry.allSlot, allSlot <= allPhotos.count {
+                        allPhotos.insert(entry.photo, at: allSlot)
+                    }
                     if selecting && entry.marked { marked.insert(entry.photo.id) }
                 }
                 removals.removeAll()
                 scheduleBurstUpdate()
+                if visualSearchActive { refreshVisualMatches(rebuild: false) }
                 rebuild(keeping: photo.id, fallback: index)
                 issue = "\(photo.name) 移入回收站失败，已停止后续删除。\n\(error.localizedDescription)"
                 return
@@ -873,11 +933,13 @@ final class Library {
                 discarded.removeAll { $0 == photo }
                 let slot = min(savedIndices.removeValue(forKey: photo.id) ?? photos.count, photos.count)
                 photos.insert(original, at: slot)
+                if !allPhotos.contains(original) { allPhotos.append(original) }
                 storage.move(photo, to: original, restoring: true)
                 moveAddress(from: photo.id, to: original.id)
                 transferRating(from: photo, to: original)
                 lastPosition = slot
                 refreshOptions()
+                if visualSearchActive { refreshVisualMatches(rebuild: false) }
                 rebuild(keeping: inBin ? current : original.id, fallback: inBin ? index : slot)
                 scheduleBurstUpdate()
                 rememberSelection()
@@ -903,6 +965,7 @@ final class Library {
                 workspace.transforms?[photo.id.path] = nil
                 captures[photo.id] = nil
                 annotations.removeValue(forKey: photo.id)
+                allPhotos.removeAll { $0 == photo }
                 discarded.removeAll { $0 == photo }
                 savedIndices.removeValue(forKey: photo.id)
                 ratings.removeValue(forKey: photo.id)
@@ -912,6 +975,7 @@ final class Library {
                     save()
                 }
                 refreshOptions()
+                if visualSearchActive { refreshVisualMatches(rebuild: false) }
                 rebuild(keeping: current, fallback: index)
                 rememberSelection()
             } catch { issue = error.localizedDescription }
@@ -983,16 +1047,331 @@ final class Library {
         marked.removeAll()
     }
 
+    // MARK: - Photo comparison
+
+    private static func uniquePhotos(_ photos: [Photo]) -> [Photo] {
+        var seen = Set<URL>()
+        return photos.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func comparisonWindow(pool: [Photo], pinned: URL?, count: Int, cursor: Int) -> [Photo] {
+        let unique = uniquePhotos(pool)
+        guard !unique.isEmpty else { return [] }
+        let desired = max(2, min(4, count))
+        if let pinned, unique.count > 1,
+           let base = unique.first(where: { $0.id == pinned }) {
+            let rest = unique.filter { $0.id != pinned }
+            let take = min(max(1, desired - 1), rest.count)
+            let start = ((cursor % rest.count) + rest.count) % rest.count
+            return [base] + (0..<take).map { rest[(start + $0) % rest.count] }
+        }
+        let take = min(max(2, desired), unique.count)
+        let start = ((cursor % unique.count) + unique.count) % unique.count
+        return (0..<take).map { unique[(start + $0) % unique.count] }
+    }
+
+    func startComparison(_ photos: [Photo], source: PhotoComparison.Source = .manual,
+                         pinned: Photo? = nil) {
+        guard !inBin else { return }
+        let pool = Self.uniquePhotos(photos)
+        guard pool.count >= 2 else {
+            issue = "至少需要两张照片才能对比。"
+            return
+        }
+        if !grid && mode == .quick { mode = .preview }
+        else if grid { mode = .preview }
+        let count = min(4, pool.count)
+        let pinnedID = pinned.flatMap { candidate in
+            pool.contains(where: { $0.id == candidate.id }) ? candidate.id : nil
+        }
+        let visible = Self.comparisonWindow(pool: pool, pinned: pinnedID, count: count, cursor: 0)
+        comparison = PhotoComparison(source: source, pool: pool, photos: visible,
+                                     pinned: pinnedID, kept: [], cursor: 0, count: count)
+    }
+
+    func startBurstComparison(for photo: Photo) {
+        guard !inBin, let group = burstGroup(for: photo), group.members.count >= 2 else { return }
+        startComparison(group.members, source: .burst(group.id))
+    }
+
+    func startVisualComparison(pinned: Photo? = nil) {
+        guard !inBin else { return }
+        var pool: [Photo] = []
+        if let reference = visualReference { pool.append(reference) }
+        pool.append(contentsOf: visualResults)
+        if let pinned, !pool.contains(where: { $0.id == pinned.id }) { pool.append(pinned) }
+        let unique = Self.uniquePhotos(pool)
+        guard unique.count >= 2 else {
+            issue = "没有足够的相似照片可供对比。"
+            return
+        }
+        let base = pinned ?? visualReference ?? unique.first
+        startComparison(unique, source: .visualSimilarity, pinned: base)
+    }
+
+    func startMarkedComparison() {
+        let selectedPhotos = currentResults.filter { marked.contains($0.id) }
+        guard !selectedPhotos.isEmpty else { return }
+        startComparison(Array(selectedPhotos.prefix(4)), source: .manual)
+    }
+
+    func setComparisonCount(_ count: Int) {
+        guard var state = comparison else { return }
+        let limit = min(4, state.pool.count)
+        let next = min(limit, max(2, count))
+        guard next != state.count else { return }
+        state.count = next
+        comparison = state
+        refreshComparisonPhotos()
+    }
+
+    func advanceComparison(by delta: Int = 1) {
+        guard var state = comparison else { return }
+        let candidateCount = state.pool.filter { $0.id != state.pinned }.count
+        guard candidateCount > 1, delta != 0 else { return }
+        state.cursor = ((state.cursor + delta) % candidateCount + candidateCount) % candidateCount
+        comparison = state
+        refreshComparisonPhotos()
+    }
+
+    var comparisonCanAdvance: Bool {
+        guard let state = comparison else { return false }
+        let candidateCount = state.pool.filter { $0.id != state.pinned }.count
+        if state.pinned != nil {
+            return candidateCount > max(1, state.count - 1)
+        }
+        return candidateCount > min(state.count, candidateCount)
+    }
+
+    var comparisonPositionText: String {
+        guard let state = comparison else { return "" }
+        let rest = state.pool.filter { $0.id != state.pinned }
+        guard !rest.isEmpty else { return "" }
+        let index = ((state.cursor % rest.count) + rest.count) % rest.count + 1
+        return "\(index) / \(rest.count)"
+    }
+
+    func toggleComparisonPin(_ photo: Photo) {
+        guard var state = comparison else { return }
+        if state.pinned == photo.id {
+            state.pinned = nil
+            state.cursor = 0
+        } else {
+            let others = state.photos.filter { $0.id != photo.id }
+            state.pinned = photo.id
+            let rest = state.pool.filter { $0.id != photo.id }
+            if let first = others.first, let index = rest.firstIndex(where: { $0.id == first.id }) {
+                state.cursor = index
+            } else {
+                state.cursor = 0
+            }
+        }
+        comparison = state
+        refreshComparisonPhotos()
+    }
+
+    func toggleComparisonKeep(_ photo: Photo) {
+        guard var state = comparison else { return }
+        if state.kept.contains(photo.id) { state.kept.remove(photo.id) }
+        else { state.kept.insert(photo.id) }
+        comparison = state
+    }
+
+    func discardFromComparison(_ photo: Photo) {
+        discard(photo: photo)
+    }
+
+    func exitComparison() {
+        comparison = nil
+    }
+
+    private func refreshComparisonPhotos() {
+        guard var state = comparison else { return }
+        state.photos = Self.comparisonWindow(pool: state.pool, pinned: state.pinned,
+                                             count: state.count, cursor: state.cursor)
+        comparison = state.photos.count >= 2 ? state : nil
+    }
+
+    private func removeComparisonPhoto(_ id: URL) {
+        guard var state = comparison else { return }
+        state.pool.removeAll { $0.id == id }
+        state.kept.remove(id)
+        if state.pinned == id {
+            state.pinned = nil
+            state.cursor = 0
+        }
+        guard state.pool.count >= 2 else {
+            comparison = nil
+            return
+        }
+        let candidateCount = state.pool.filter { $0.id != state.pinned }.count
+        if candidateCount > 0 {
+            state.cursor = ((state.cursor % candidateCount) + candidateCount) % candidateCount
+        }
+        comparison = state
+        refreshComparisonPhotos()
+    }
+
     // MARK: - Search index
 
     func clearSearch() {
-        searchQuery = ""
+        let hadVisual = visualSearchActive || visualSearching
+        clearVisualState()
+        if !searchQuery.isEmpty {
+            searchQuery = ""
+        } else if hadVisual {
+            rebuild(keeping: selected?.id, fallback: index)
+        }
     }
 
     func mergeAnnotations(_ batch: [URL: SearchAnnotation]) {
         guard !batch.isEmpty else { return }
         annotations.merge(batch) { _, new in new }
         if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+    }
+
+    /// Injects cached SigLIP 2 vectors, matching the search index build path.
+    func mergeSemanticVectors(_ batch: [URL: [Float]]) {
+        guard !batch.isEmpty else { return }
+        semanticVectors.merge(batch) { _, new in new }
+        guard visualSearchActive else { return }
+        if visualReferenceVector == nil, let reference = visualReference,
+           let vector = semanticVectors[reference.id] {
+            visualReferenceVector = vector
+            visualSearching = false
+        }
+        refreshVisualMatches(keeping: selected?.id, fallback: index)
+    }
+
+    /// Finds photos similar to `photo` using its local SigLIP 2 image embedding.
+    func findVisuallySimilar(to photo: Photo) {
+        guard !inBin else { return }
+        visualTask?.cancel()
+        visualTask = nil
+        clearVisualState()
+        if !searchQuery.isEmpty { searchQuery = "" }
+        if filter.active { filter = PhotoFilter() }
+
+        var vector = semanticVectors[photo.id]
+        if vector == nil {
+            vector = storedSemanticVector(for: photo)
+            if vector != nil { loadStoredSemanticVectors() }
+        }
+        if let vector, !vector.isEmpty {
+            semanticVectors[photo.id] = vector
+            visualReference = photo
+            visualReferenceVector = vector
+            refreshVisualMatches(keeping: nil, fallback: 0)
+            return
+        }
+
+        guard semantic.isReady, let embedder = semantic.activeEmbedder else {
+            issue = "查找视觉相似照片需要先在「设置 → AI 语义搜索」中开启并下载 SigLIP 2 模型。"
+            return
+        }
+
+        visualReference = photo
+        visualSearching = true
+        visualResults = []
+        visualScores = [:]
+        rebuild(keeping: nil, fallback: 0)
+
+        let expected = photo.id
+        let expectedDimension = embedder.spec.embeddingDim
+        let cache = self.cache
+        visualTask = Task { [weak self] in
+            guard let image = await cache.thumbnail(expected) else {
+                guard let self, !Task.isCancelled, self.visualReference?.id == expected else { return }
+                self.visualTask = nil
+                self.visualSearching = false
+                self.visualReference = nil
+                self.issue = "无法读取这张照片的缩略图来生成视觉特征。"
+                self.rebuild(keeping: self.selected?.id, fallback: self.index)
+                return
+            }
+            let embedded = await Task.detached(priority: .userInitiated) {
+                try? embedder.encode(image: image)
+            }.value
+            guard let self, !Task.isCancelled, self.visualReference?.id == expected else { return }
+            self.visualTask = nil
+            guard let embedded, embedded.count == expectedDimension else {
+                self.visualSearching = false
+                self.visualReference = nil
+                self.issue = "这张照片的 SigLIP 2 视觉特征生成失败。"
+                self.rebuild(keeping: self.selected?.id, fallback: self.index)
+                return
+            }
+            self.semanticVectors[expected] = embedded
+            self.visualReferenceVector = embedded
+            self.visualSearching = false
+            self.refreshVisualMatches(keeping: nil, fallback: 0)
+        }
+    }
+
+    func setVisualThreshold(_ value: Float) {
+        let clamped = min(1, max(0, value))
+        guard clamped != visualThreshold else { return }
+        visualThreshold = clamped
+        guard visualSearchActive else { return }
+        refreshVisualMatches(keeping: selected?.id, fallback: index)
+    }
+
+    private func storedSemanticVector(for photo: Photo) -> [Float]? {
+        guard let key = SearchIndexStore.key(for: photo.id),
+              let record = indexStore.load(key),
+              record.semanticModel == semantic.manifest.identifier,
+              let vector = record.semanticVector,
+              vector.count == semantic.manifest.embeddingDim else { return nil }
+        return vector
+    }
+
+    /// Falls back to the persisted local index when the in-memory build has not run.
+    private func loadStoredSemanticVectors() {
+        let model = semantic.manifest.identifier
+        let dimension = semantic.manifest.embeddingDim
+        for photo in allPhotos where semanticVectors[photo.id] == nil {
+            guard let key = SearchIndexStore.key(for: photo.id),
+                  let record = indexStore.load(key),
+                  record.semanticModel == model,
+                  let vector = record.semanticVector,
+                  vector.count == dimension else { continue }
+            semanticVectors[photo.id] = vector
+        }
+    }
+
+    private func clearVisualState() {
+        visualTask?.cancel()
+        visualTask = nil
+        visualReference = nil
+        visualReferenceVector = nil
+        visualSearching = false
+        visualResults = []
+        visualScores = [:]
+    }
+
+    private func refreshVisualMatches(keeping id: URL? = nil, fallback: Int = 0,
+                                      rebuild shouldRebuild: Bool = true) {
+        guard let reference = visualReference, let vector = visualReferenceVector else {
+            visualResults = []
+            visualScores = [:]
+            if shouldRebuild { rebuild(keeping: id, fallback: fallback) }
+            return
+        }
+        let pool = allPhotos.isEmpty ? photos : allPhotos
+        let vectors = pool.compactMap { photo -> (url: URL, vector: [Float])? in
+            guard photo.id != reference.id,
+                  let candidate = semanticVectors[photo.id],
+                  candidate.count == vector.count else { return nil }
+            return (photo.id, candidate)
+        }
+        let ranked = VisualSimilarity.rank(reference: vector, vectors: vectors,
+                                           excluding: reference.id,
+                                           floor: visualThreshold,
+                                           relativeCutoff: 0)
+        let byID = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
+        visualScores = Dictionary(uniqueKeysWithValues: ranked.map { ($0.url, $0.score) })
+        visualResults = ranked.compactMap { byID[$0.url] }
+        if shouldRebuild { rebuild(keeping: id, fallback: fallback) }
     }
 
     func searchIndexUsage() async -> (count: Int, bytes: Int64) {
@@ -1012,6 +1391,7 @@ final class Library {
         semanticQueryTask = nil
         semanticQuery = nil
         semanticQueryEncoding = false
+        clearVisualState()
         lastSearchRebuild = nil
         setBursts([])
         let store = indexStore
@@ -1053,6 +1433,7 @@ final class Library {
             semanticQueryTask = nil
             semanticQuery = nil
             semanticQueryEncoding = false
+            clearVisualState()
             if !semanticVectors.isEmpty { semanticVectors = [:] }
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }
             startSearchIndex()
@@ -1063,11 +1444,11 @@ final class Library {
         indexTask?.cancel()
         indexGeneration &+= 1
         let generation = indexGeneration
-        let photos = self.photos
+        let embedder = semantic.activeEmbedder
+        let photos = embedder != nil && !allPhotos.isEmpty ? allPhotos : self.photos
         let existing = annotations
         let existingVectors = semanticVectors
         let store = indexStore
-        let embedder = semantic.activeEmbedder
         let semanticModelID = embedder == nil ? nil : semantic.manifest.identifier
         guard !photos.isEmpty else {
             searchProgress = nil
@@ -1178,6 +1559,14 @@ final class Library {
         }
         if !vectors.isEmpty {
             semanticVectors.merge(vectors) { _, new in new }
+            if visualSearchActive {
+                if visualReferenceVector == nil, let reference = visualReference,
+                   let vector = semanticVectors[reference.id] {
+                    visualReferenceVector = vector
+                    visualSearching = false
+                }
+                refreshVisualMatches(keeping: selected?.id, fallback: index, rebuild: false)
+            }
         }
         searchProgress = JobProgress(title: "建立搜索索引", done: done, total: total,
                                      detail: semantic.isReady ? "场景、文字与 AI 语义向量仅保存在本机" : "场景、文字与构图特征仅保存在本机")

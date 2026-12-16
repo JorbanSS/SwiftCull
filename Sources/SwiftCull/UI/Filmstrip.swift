@@ -143,7 +143,8 @@ private struct ThumbnailRows: View {
                       cache: library.cache, index: i, selecting: library.selecting,
                       marked: library.marked.contains(item.id),
                       rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
-                      burstCount: library.burstBadge(for: item) ?? 0) {
+                      burstCount: library.burstBadge(for: item) ?? 0,
+                      similarity: library.visualSearchActive ? library.visualScores[item.id] : nil) {
                 let flags = NSEvent.modifierFlags
                 let plain = grid && flags.intersection([.command, .shift, .option, .control]).isEmpty
                 let now = ProcessInfo.processInfo.systemUptime
@@ -154,6 +155,7 @@ private struct ThumbnailRows: View {
                     library.grid = false
                 } else {
                     lastClick = plain ? (item.id, now) : nil
+                    if library.comparing { library.exitComparison() }
                     library.pick(i, modifiers: flags)
                 }
             }
@@ -165,11 +167,32 @@ private struct ThumbnailRows: View {
             .scaleEffect(removing ? 0.6 : 1)
             .opacity(removing ? 0 : 1)
             .contextMenu {
-                if let group = library.burstGroup(for: item), library.burstCollapseApplies {
-                    Button(library.isBurstExpanded(group.id) ? "折叠连拍组（\(group.count) 张）"
-                                                             : "展开连拍组（\(group.count) 张）",
-                           systemImage: "photo.stack") {
-                        library.toggleBurst(group.id)
+                if !library.inBin {
+                    Button("查找视觉相似照片", systemImage: "photo.on.rectangle.angled") {
+                        library.findVisuallySimilar(to: item)
+                    }
+                    if library.visualSearchActive {
+                        Button("对比相似照片（固定基准）", systemImage: "rectangle.split.2x1") {
+                            library.startVisualComparison(pinned: item)
+                        }
+                    }
+                    if library.selecting, (2...4).contains(library.marked.count) {
+                        Button("对比所选照片（\(library.marked.count) 张）", systemImage: "rectangle.split.2x1") {
+                            library.startMarkedComparison()
+                        }
+                    }
+                    Divider()
+                }
+                if let group = library.burstGroup(for: item), group.count >= 2 {
+                    Button("对比这组连拍（\(group.count) 张）", systemImage: "rectangle.split.2x1") {
+                        library.startBurstComparison(for: item)
+                    }
+                    if library.burstCollapseApplies {
+                        Button(library.isBurstExpanded(group.id) ? "折叠连拍组（\(group.count) 张）"
+                                                                 : "展开连拍组（\(group.count) 张）",
+                               systemImage: "photo.stack") {
+                            library.toggleBurst(group.id)
+                        }
                     }
                     Divider()
                 }

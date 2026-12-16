@@ -15,6 +15,16 @@ struct Welcome: View {
                     .font(.system(size: 58)).foregroundStyle(.secondary).padding()
             }
             Text(title).font(.largeTitle.bold())
+            if library.folders.isEmpty && !library.inBin {
+                VStack(spacing: 4) {
+                    Text("让筛选更快，让摄影更有迹可循。")
+                        .font(.title3.weight(.medium))
+                    Text("Less culling. More photography.")
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                }
+                .multilineTextAlignment(.center)
+            }
             Text(message).font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if library.inBin {
                 Button("返回照片", action: library.toggleBin).buttonStyle(.glassProminent).controlSize(.large)

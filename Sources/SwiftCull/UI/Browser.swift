@@ -78,21 +78,30 @@ struct Browser: View {
     }
 
     private var showsWorkspace: Bool {
-        library.selected != nil || library.filter.active || library.searchActive
+        library.selected != nil || library.filter.active || library.searchActive || library.comparing
     }
 
     private var emptyResults: some View {
         VStack(spacing: 10) {
-            if library.searchActive && library.searchIndexing {
+            if library.searchActive && (library.searchIndexing || library.visualSearching) {
                 ProgressView().controlSize(.small)
-                Text("正在分析照片…").font(.callout).foregroundStyle(.secondary)
-            }
-            Text(library.searchActive ? "没有找到照片" : "没有符合条件的照片").font(.headline)
-            if library.searchActive && !library.searchIndexing {
-                Text(library.semantic.isReady
-                     ? "试试「穿红衣服在雨中撑伞的人」或「去年秋天 厦门 海边」这样的描述。"
-                     : "试试「去年秋天 厦门 海边」或「五星 日落」这样的描述。")
+                Text(library.visualSearchActive ? "正在查找视觉相似照片…" : "正在分析照片…")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            Text(library.visualSearchActive
+                 ? "没有找到视觉相似的照片"
+                 : (library.searchActive ? "没有找到照片" : "没有符合条件的照片"))
+                .font(.headline)
+            if library.searchActive && !library.searchIndexing && !library.visualSearching {
+                if library.visualSearchActive {
+                    Text("本机索引中的 SigLIP 2 向量尚未覆盖全部照片时，可等待后台索引完成后再试。")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text(library.semantic.isReady
+                         ? "试试「穿红衣服在雨中撑伞的人」或「去年秋天 厦门 海边」这样的描述。"
+                         : "试试「去年秋天 厦门 海边」或「五星 日落」这样的描述。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             HStack(spacing: 10) {
                 if library.searchActive {
@@ -149,7 +158,9 @@ struct Browser: View {
                     }.zIndex(1)
                 }
                 ZStack {
-                    if !showsWorkspace {
+                    if library.comparing {
+                        CompareStage(library: library, showOverlay: showOverlay)
+                    } else if !showsWorkspace {
                         Welcome(library: library)
                     } else if let photo = library.selected {
                         Group {
@@ -201,11 +212,14 @@ struct Browser: View {
         let toggle: (() -> Void)? = library.burstCollapseApplies && group != nil ? {
             if let group { library.toggleBurst(group.id) }
         } : nil
+        let compare: (() -> Void)? = (group?.count ?? 0) > 1 ? {
+            library.startBurstComparison(for: photo)
+        } : nil
         return Stage(photo: photo, preview: frame, cache: library.cache, active: !library.grid,
                      transform: library.transform(for: photo), showOverlay: showOverlay,
                      burstCount: group?.count ?? 0,
                      burstExpanded: group.map { library.isBurstExpanded($0.id) } ?? false,
-                     onToggleBurst: toggle)
+                     onToggleBurst: toggle, onCompareBurst: compare)
     }
 
     private func updatePreview() async {
@@ -223,6 +237,11 @@ struct Browser: View {
 
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
+        if library.visualSearchActive {
+            ToolbarItem(placement: .principal) {
+                VisualSearchToolbar(library: library)
+            }.sharedBackgroundVisibility(.visible)
+        }
         ToolbarItem(placement: .navigation) {
             Picker("视图", selection: $library.mode) {
                 Text("快筛").tag(Library.Mode.quick)

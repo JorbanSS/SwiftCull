@@ -2,6 +2,9 @@ import Foundation
 
 struct Catalog: Sendable {
     var photos: [Photo] = []
+    /// Every non-discarded photo discovered across all imported folders, regardless
+    /// of the active folder scope. Used by cross-folder visual similarity search.
+    var allPhotos: [Photo] = []
     var discarded: [Photo] = []
     var warnings: [String] = []
     var unavailable: Set<URL> = []
@@ -55,6 +58,7 @@ struct Catalog: Sendable {
                     $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                 }
                 result.storage.add(photo, bytes: size, discarded: false)
+                result.allPhotos.append(photo)
                 if result.storage.includes(photo, root: active) { result.photos.append(photo) }
             }
             for photo in entry.discarded {
