@@ -397,7 +397,7 @@ struct Browser: View {
             if library.mode != .dashboard {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
-                    DisplayOptionsMenu()
+                    DisplayOptionsMenu(creating: library.mode == .creation)
                     ActivityMoreMenu(library: library)
                 }
                 .sharedBackgroundVisibility(.visible)
