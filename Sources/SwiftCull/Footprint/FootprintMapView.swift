@@ -8,6 +8,7 @@ struct FootprintMKMapView: NSViewRepresentable {
     let showTracks: Bool
     let focusTrackID: UUID?
     let focusToken: Int
+    let usesSatellite: Bool
     let initialCamera: FootprintMapCamera?
     let onCameraChange: (FootprintMapCamera) -> Void
     let cache: PreviewCache
@@ -19,9 +20,11 @@ struct FootprintMKMapView: NSViewRepresentable {
     func makeNSView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
-        map.showsCompass = false
-        map.showsScale = false
-        map.pointOfInterestFilter = .excludingAll
+        map.showsCompass = true
+        map.showsScale = true
+        map.showsZoomControls = true
+        map.showsPitchControl = false
+        map.preferredConfiguration = Self.standardConfiguration()
         map.isZoomEnabled = true
         map.isScrollEnabled = true
         map.isRotateEnabled = false
@@ -37,8 +40,15 @@ struct FootprintMKMapView: NSViewRepresentable {
     func updateNSView(_ mapView: MKMapView, context: Context) {
         context.coordinator.update(entries: entries, tracks: tracks, showTracks: showTracks,
                                    focusTrackID: focusTrackID, focusToken: focusToken,
+                                   usesSatellite: usesSatellite,
                                    initialCamera: initialCamera, onCameraChange: onCameraChange,
                                    cache: cache, library: library, onCluster: onCluster, mapView: mapView)
+    }
+
+    private static func standardConfiguration() -> MKStandardMapConfiguration {
+        let configuration = MKStandardMapConfiguration(elevationStyle: .flat)
+        configuration.pointOfInterestFilter = .excludingAll
+        return configuration
     }
 
     static func dismantleNSView(_ nsView: MKMapView, coordinator: Coordinator) {
@@ -58,6 +68,7 @@ struct FootprintMKMapView: NSViewRepresentable {
         private var initialCamera: FootprintMapCamera?
         private var onCameraChange: ((FootprintMapCamera) -> Void)?
         private var didApplyInitialCamera = false
+        private var appliedSatellite: Bool?
         private var popover: NSPopover?
 
         private var reduceMotion: Bool {
@@ -76,8 +87,8 @@ struct FootprintMKMapView: NSViewRepresentable {
         }
 
         func update(entries: [FootprintPhoto], tracks: [GPXArchivedTrack], showTracks: Bool,
-                    focusTrackID: UUID?, focusToken: Int, initialCamera: FootprintMapCamera?,
-                    onCameraChange: @escaping (FootprintMapCamera) -> Void,
+                    focusTrackID: UUID?, focusToken: Int, usesSatellite: Bool,
+                    initialCamera: FootprintMapCamera?, onCameraChange: @escaping (FootprintMapCamera) -> Void,
                     cache: PreviewCache, library: Library,
                     onCluster: @escaping ([FootprintPhoto]) -> Void, mapView: MKMapView) {
             self.cache = cache
@@ -86,6 +97,17 @@ struct FootprintMKMapView: NSViewRepresentable {
             self.onCameraChange = onCameraChange
             self.mapView = mapView
             if !didApplyInitialCamera { self.initialCamera = initialCamera }
+
+            if appliedSatellite != usesSatellite {
+                appliedSatellite = usesSatellite
+                if usesSatellite {
+                    mapView.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: .flat)
+                } else {
+                    let configuration = MKStandardMapConfiguration(elevationStyle: .flat)
+                    configuration.pointOfInterestFilter = .excludingAll
+                    mapView.preferredConfiguration = configuration
+                }
+            }
 
             updateAnnotations(entries, mapView: mapView)
 

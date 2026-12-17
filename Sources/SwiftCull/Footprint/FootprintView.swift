@@ -1,5 +1,6 @@
 import MapKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FootprintView: View {
     @Bindable var library: Library
@@ -11,6 +12,10 @@ struct FootprintView: View {
     @ViewState private var selectedClusterIDs = Set<URL>()
     @ViewState private var focusTrackID: UUID?
     @ViewState private var focusToken = 0
+    @ViewState private var usesSatellite = false
+    @ViewState private var exporting = false
+    @ViewState private var exportIssue: String?
+    @ViewState private var viewportSize = CGSize(width: 1600, height: 1100)
 
     private struct LoadKey: Equatable {
         let revision: Int
@@ -26,7 +31,7 @@ struct FootprintView: View {
         ZStack {
             FootprintMKMapView(entries: display.entries, tracks: library.gpxTracks,
                                showTracks: showTracks, focusTrackID: focusTrackID,
-                               focusToken: focusToken,
+                               focusToken: focusToken, usesSatellite: usesSatellite,
                                initialCamera: library.footprintMapCamera,
                                onCameraChange: { library.footprintMapCamera = $0 },
                                cache: library.cache, library: library,
@@ -63,12 +68,102 @@ struct FootprintView: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: colorScheme == .dark ? .windowBackgroundColor : .underPageBackgroundColor))
+        .overlay(alignment: .bottomLeading) {
+            if exporting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在导出地图…").font(.callout)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .glassEffect(.regular, in: Capsule())
+                .padding(20)
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
+        .alert("导出未完成", isPresented: Binding(
+            get: { exportIssue != nil }, set: { if !$0 { exportIssue = nil } }
+        )) {
+            Button("好") { exportIssue = nil }
+        } message: {
+            Text(exportIssue ?? "")
+        }
+        .toolbar { mapToolbar }
         .task(id: loadKey) {
             let result = await library.footprintDataset(for: FootprintQuery())
             guard !Task.isCancelled else { return }
             if result != dataset { dataset = result }
             let byID = Dictionary(result.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             clusterPhotos = clusterPhotos.compactMap { byID[$0.id] }
+        }
+    }
+
+    private var currentEntries: [FootprintPhoto] {
+        dataset?.entries ?? library.cachedFootprintSnapshot()?.entries ?? []
+    }
+
+    @ToolbarContentBuilder
+    private var mapToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                usesSatellite.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: usesSatellite ? "map.fill" : "globe.americas.fill")
+                    Text(usesSatellite ? "标准地图" : "卫星图")
+                }
+                .fixedSize()
+            }
+            .help(usesSatellite ? "切换回标准地图" : "切换到卫星地图")
+            .accessibilityLabel(usesSatellite ? "切换回标准地图" : "切换到卫星地图")
+            Button {
+                beginExport()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.up")
+                    Text("导出这张图")
+                }
+                .fixedSize()
+            }
+            .disabled(exporting || currentEntries.isEmpty)
+            .help("将当前地图视图导出为 PNG")
+        }
+    }
+
+    private func beginExport() {
+        let entries = currentEntries
+        guard !exporting, !entries.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "SwiftCull-足迹地图.png"
+        panel.prompt = "导出"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        let region: MKCoordinateRegion
+        if let camera = library.footprintMapCamera {
+            region = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: camera.center.latitude,
+                                               longitude: camera.center.longitude),
+                span: MKCoordinateSpan(latitudeDelta: max(0.0001, camera.latitudeDelta),
+                                       longitudeDelta: max(0.0001, camera.longitudeDelta)))
+        } else {
+            region = FootprintExport.fittingRegion(entries)
+        }
+        let size = viewportSize.width > 0 && viewportSize.height > 0
+            ? viewportSize : CGSize(width: 1600, height: 1100)
+        let tracks = showTracks ? library.gpxTracks : []
+        let satellite = usesSatellite
+        exporting = true
+        Task {
+            defer { exporting = false }
+            do {
+                let data = try await FootprintExport.pngData(
+                    region: region, viewSize: size, entries: entries, tracks: tracks,
+                    cache: library.cache, usesSatellite: satellite)
+                try await Task.detached(priority: .userInitiated) {
+                    try data.write(to: destination, options: .atomic)
+                }.value
+            } catch {
+                exportIssue = "无法导出地图：\(error.localizedDescription)"
+            }
         }
     }
 
