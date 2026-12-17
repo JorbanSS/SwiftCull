@@ -95,6 +95,12 @@ struct Browser: View {
         .task {
             await library.card.refreshDevices()
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
         .task(id: LoadKey(cache: ObjectIdentifier(library.cache), url: library.selected?.id,
                           revision: library.previewRevision, single: !library.grid && !library.comparing, mode: library.mode)) {
             await updatePreview()
@@ -119,6 +125,18 @@ struct Browser: View {
             }
         }
         .sheet(isPresented: $library.showCard) { CardPanel(card: library.card, cache: library.cache) }
+        .sheet(isPresented: $library.showMetadataConflicts) {
+            MetadataConflictSheet(library: library)
+        }
+        .alert("检测到设备", isPresented: Binding(
+            get: { library.insertedDevice != nil },
+            set: { if !$0 { library.insertedDevice = nil } }
+        ), presenting: library.insertedDevice) { device in
+            Button("前往拷卡") { library.openCard(for: device) }
+            Button("稍后", role: .cancel) { library.insertedDevice = nil }
+        } message: { device in
+            Text("已连接“\(device.name)”。前往拷卡查看并导入其中的照片？")
+        }
         .sheet(item: $library.addressRequest) { request in
             AddressSheet(library: library, targets: request.photos)
         }

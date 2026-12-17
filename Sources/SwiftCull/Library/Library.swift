@@ -61,6 +61,11 @@ final class Library {
     @ObservationIgnored private var anchor: Int?
     let card: CardTransfer
     var showCard = false
+    var insertedDevice: CardTransfer.Device?
+    private(set) var metadataConflicts: [MetadataConflict] = []
+    var showMetadataConflicts = false
+    @ObservationIgnored private var conflictsByPhoto: [URL: MetadataConflict] = [:]
+    @ObservationIgnored private var presentedConflictSignatures: Set<String> = []
     var scanProgress: JobProgress?
     var cacheProgress: JobProgress?
     var metadataProgress: JobProgress?
@@ -353,6 +358,10 @@ final class Library {
             .appending(path: "CardLedger.json", directoryHint: .notDirectory), historyURL: cardHistoryURL)
         card.onCopySuccess = { [weak self] url in
             self?.addCopiedFolder(url)
+        }
+        card.onDeviceInserted = { [weak self] device in
+            guard let self, self.insertedDevice == nil else { return }
+            self.insertedDevice = device
         }
         semantic.onAvailabilityChange = { [weak self] in
             self?.semanticAvailabilityChanged()
@@ -712,35 +721,37 @@ final class Library {
         }
         addressWriting = true
         defer { addressWriting = false }
+        let outcome = await Task.detached(priority: .userInitiated) {
+            () -> (sizes: [Photo: Int64], failures: [(photo: Photo, message: String)]) in
+            let failures = PhotoAddressStore.write(address, to: photos)
+            let failed = Set(failures.map(\.photo.id))
+            var sizes: [Photo: Int64] = [:]
+            for photo in photos where !failed.contains(photo.id) {
+                sizes[photo] = StorageIndex.size(of: photo)
+            }
+            return (sizes, failures)
+        }.value
         var values = workspace.addresses ?? [:]
         var coordinates = workspace.coordinates ?? [:]
-        var failures: [String] = []
+        let failed = Set(outcome.failures.map(\.photo.id))
         var changed = false
-        for photo in photos {
-            do {
-                let size = try await Task.detached(priority: .userInitiated) {
-                    try PhotoAddressStore.write(address, to: photo)
-                    return StorageIndex.size(of: photo)
-                }.value
-                storage.resize(photo, bytes: size)
-                invalidateMetadataRecord(for: photo)
-                if let address {
-                    values[photo.id.path] = address
-                    if let latitude = address.latitude, let longitude = address.longitude,
-                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
-                        coordinates[photo.id.path] = coordinate
-                    } else {
-                        coordinates.removeValue(forKey: photo.id.path)
-                    }
+        for photo in photos where !failed.contains(photo.id) {
+            if let size = outcome.sizes[photo] { storage.resize(photo, bytes: size) }
+            invalidateMetadataRecord(for: photo)
+            if let address {
+                values[photo.id.path] = address
+                if let latitude = address.latitude, let longitude = address.longitude,
+                   let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                    coordinates[photo.id.path] = coordinate
                 } else {
-                    values.removeValue(forKey: photo.id.path)
                     coordinates.removeValue(forKey: photo.id.path)
                 }
-                cache.invalidatePreview(photo.id)
-                changed = true
-            } catch {
-                failures.append("\(photo.name)：\(error.localizedDescription)")
+            } else {
+                values.removeValue(forKey: photo.id.path)
+                coordinates.removeValue(forKey: photo.id.path)
             }
+            cache.invalidatePreview(photo.id)
+            changed = true
         }
         if changed {
             workspace.addresses = values.isEmpty ? nil : values
@@ -752,7 +763,8 @@ final class Library {
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }
             else { select(index, remember: false) }
         }
-        if !failures.isEmpty {
+        if !outcome.failures.isEmpty {
+            let failures = outcome.failures.map { "\($0.photo.name)：\($0.message)" }
             let prefix = failures.count == photos.count ? "地址未能写入原始照片。" : "部分地址未能写入原始照片。"
             throw FileIssue(prefix + "\n" + failures.prefix(4).joined(separator: "\n"))
         }
@@ -762,6 +774,135 @@ final class Library {
         Task {
             do { try await setAddress(nil, for: [photo]) }
             catch { issue = error.localizedDescription }
+        }
+    }
+
+    /// Applies the user's per-field choices for sidecar vs embedded metadata conflicts.
+    func resolveMetadataConflicts(_ choices: [URL: [MetadataConflictField: MetadataConflictChoice]]) async throws {
+        guard !busy, !importing, !exporting, !readingRatings else {
+            throw FileIssue("正在处理其他操作，请稍后再试。")
+        }
+        let pending = metadataConflicts.filter { choices[$0.id] != nil }
+        guard !pending.isEmpty else { return }
+        var edits: [SidecarStore.BatchEdit] = []
+        var editConflicts: [MetadataConflict] = []
+        var updatedResolutions = workspace.metadataResolutions ?? [:]
+        var resolutionsForConflict: [URL: MetadataResolution?] = [:]
+
+        for conflict in pending {
+            guard let fieldChoices = choices[conflict.id],
+                  conflict.fields.allSatisfy({ fieldChoices[$0] != nil }) else {
+                throw FileIssue("请为\(conflict.photo.name)的每个冲突字段选择要保留的值。")
+            }
+            var arguments: [String] = []
+            if let value = conflict.rating, let choice = fieldChoices[.rating], choice == .embedded {
+                arguments.append("-XMP-xmp:Rating=\(value.embedded)")
+            }
+            if let value = conflict.label, let choice = fieldChoices[.label], choice == .embedded {
+                arguments.append("-XMP-xmp:Label=\(value.embedded.rawValue)")
+            }
+            if let value = conflict.flag, let choice = fieldChoices[.flag], choice == .embedded {
+                arguments.append("-XMP-xmpDM:pick=\(value.embedded.rawValue)")
+            }
+            var record = workspace.metadataResolutions?[conflict.photo.id.path] ?? MetadataResolution()
+            if let value = conflict.rating {
+                let choice = fieldChoices[.rating] ?? .sidecar
+                if choice == .sidecar {
+                    record.rating = MetadataConflictDetector.ratingSignature(value.sidecar, value.embedded)
+                } else {
+                    record.rating = nil
+                }
+            }
+            if let value = conflict.label {
+                let choice = fieldChoices[.label] ?? .sidecar
+                if choice == .sidecar {
+                    record.label = MetadataConflictDetector.labelSignature(value.sidecar, value.embedded)
+                } else {
+                    record.label = nil
+                }
+            }
+            if let value = conflict.flag {
+                let choice = fieldChoices[.flag] ?? .sidecar
+                if choice == .sidecar {
+                    record.flag = MetadataConflictDetector.flagSignature(value.sidecar, value.embedded)
+                } else {
+                    record.flag = nil
+                }
+            }
+            resolutionsForConflict[conflict.id] = record.rating != nil || record.label != nil || record.flag != nil
+                ? record : nil
+            guard !arguments.isEmpty else { continue }
+            edits.append(SidecarStore.BatchEdit(photo: conflict.photo, field: .rating,
+                                                arguments: arguments) { metadata in
+                if let value = conflict.rating, let choice = fieldChoices[.rating] {
+                    let expected = choice == .sidecar ? value.sidecar : value.embedded
+                    guard MetadataConflictDetector.effectiveRating(metadata) == expected else {
+                        throw FileIssue("\(conflict.photo.name) 的星级未通过侧车校验。")
+                    }
+                }
+                if let value = conflict.label, let choice = fieldChoices[.label] {
+                    let expected = choice == .sidecar ? value.sidecar : value.embedded
+                    guard metadata.colorLabel == expected else {
+                        throw FileIssue("\(conflict.photo.name) 的颜色标签未通过侧车校验。")
+                    }
+                }
+                if let value = conflict.flag, let choice = fieldChoices[.flag] {
+                    let expected = choice == .sidecar ? value.sidecar : value.embedded
+                    guard MetadataConflictDetector.explicitFlag(metadata) == expected else {
+                        throw FileIssue("\(conflict.photo.name) 的旗标未通过侧车校验。")
+                    }
+                }
+            })
+            editConflicts.append(conflict)
+        }
+
+        let failures: [(conflict: MetadataConflict, message: String)]
+        if edits.isEmpty {
+            failures = []
+        } else {
+            let editList = edits
+            let conflictList = editConflicts
+            let raw = await Task.detached(priority: .userInitiated) {
+                SidecarStore.writeBatch(editList)
+            }.value
+            failures = raw.map { (conflictList[$0.index], $0.message) }
+        }
+        let failedIDs = Set(failures.map(\.conflict.id))
+        let succeeded = pending.filter { !failedIDs.contains($0.id) }
+        for conflict in succeeded {
+            if let record = resolutionsForConflict[conflict.id] {
+                updatedResolutions[conflict.photo.id.path] = record
+            } else {
+                updatedResolutions.removeValue(forKey: conflict.photo.id.path)
+            }
+            if let fieldChoices = choices[conflict.id] {
+                if let value = conflict.rating, let choice = fieldChoices[.rating] {
+                    ratings[conflict.photo.id] = choice == .sidecar ? value.sidecar : value.embedded
+                }
+                if let value = conflict.label, let choice = fieldChoices[.label] {
+                    labels[conflict.photo.id] = choice == .sidecar ? value.sidecar : value.embedded
+                }
+                if let value = conflict.flag, let choice = fieldChoices[.flag] {
+                    let flag = choice == .sidecar ? value.sidecar : value.embedded
+                    flags[conflict.photo.id] = flag == .unflagged ? nil : flag
+                }
+            }
+            conflictsByPhoto.removeValue(forKey: conflict.id)
+            invalidateMetadataRecord(for: conflict.photo)
+        }
+        if !succeeded.isEmpty {
+            workspace.metadataResolutions = updatedResolutions.isEmpty ? nil : updatedResolutions
+            metadataConflicts = conflictsByPhoto.values.sorted {
+                $0.photo.name.localizedStandardCompare($1.photo.name) == .orderedAscending
+            }
+            save()
+            if filter.active || searchActive { updateMatches() }
+            previewRevision += 1
+        }
+        if !failures.isEmpty {
+            let prefix = failures.count == pending.count ? "元数据选择未能应用。" : "部分元数据选择未能应用。"
+            let lines = failures.map { "\($0.conflict.photo.name)：\($0.message)" }
+            throw FileIssue(prefix + "\n" + lines.prefix(4).joined(separator: "\n"))
         }
     }
 
@@ -1047,6 +1188,12 @@ final class Library {
                 self.issue = "部分 GPS 未能撤销。\n" + failures.prefix(4).joined(separator: "\n")
             }
         }
+    }
+
+    func openCard(for device: CardTransfer.Device) {
+        insertedDevice = nil
+        showCard = true
+        if !card.copying { card.scan(device) }
     }
 
     func chooseFolder() {
@@ -1511,6 +1658,7 @@ final class Library {
                     readingRatings = false
                     metadataProgress = nil
                     finishImportReads()
+                    presentNewMetadataConflictsIfNeeded()
                     if coordinatesChanged {
                         workspace.coordinates = coordinates.isEmpty ? nil : coordinates
                     }
@@ -1615,7 +1763,18 @@ final class Library {
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
                     for photo in chunk {
                         let source = photo.id
-                        guard let url = currentImportPhoto(photo)?.id else { continue }
+                        let current = currentImportPhoto(photo) ?? photo
+                        let url = current.id
+                        if let sidecar = batch.sidecarMetadata[source],
+                           let embedded = batch.embedded[source],
+                           let conflict = MetadataConflictDetector.detect(
+                            photo: current, sidecar: sidecar, embedded: embedded,
+                            resolution: workspace.metadataResolutions?[url.path]
+                                ?? workspace.metadataResolutions?[source.path]) {
+                            conflictsByPhoto[url] = conflict
+                        } else {
+                            conflictsByPhoto.removeValue(forKey: url)
+                        }
                         if let capture = batch.captures[source] { captures[url] = capture }
                         if let rating = batch.ratings[source], !written.contains(url) { ratings[url] = rating }
                         if labelVersion[source] == labelVersions[source], batch.sidecars.contains(source) || batch.labels[source] != nil {
@@ -1663,10 +1822,17 @@ final class Library {
                             addressesChanged = true
                         }
                     }
+                    metadataConflicts = conflictsByPhoto.values.sorted {
+                        $0.photo.name.localizedStandardCompare($1.photo.name) == .orderedAscending
+                    }
                     var wroteRecords = false
                     for photo in chunk {
-                        guard let url = currentImportPhoto(photo)?.id,
-                              pending[photo.id] == nil, !written.contains(photo.id),
+                        guard let url = currentImportPhoto(photo)?.id else { continue }
+                        if conflictsByPhoto[url] != nil {
+                            if metadataRecords.removeValue(forKey: url.path) != nil { wroteRecords = true }
+                            continue
+                        }
+                        guard pending[photo.id] == nil, !written.contains(photo.id),
                               pendingLabels[photo.id] == nil, pendingFlags[photo.id] == nil,
                               labelVersion[photo.id] == labelVersions[photo.id],
                               flagVersion[photo.id] == flagVersions[photo.id],
@@ -1689,6 +1855,13 @@ final class Library {
                 }
             }
         }
+    }
+
+    private func presentNewMetadataConflictsIfNeeded() {
+        let fresh = metadataConflicts.filter { !presentedConflictSignatures.contains($0.signature) }
+        guard !fresh.isEmpty else { return }
+        for item in fresh { presentedConflictSignatures.insert(item.signature) }
+        if !showMetadataConflicts { showMetadataConflicts = true }
     }
 
     private func apply(_ record: MetadataRecord, to photo: Photo,
@@ -2389,8 +2562,9 @@ final class Library {
         let candidateCount = state.candidateCount
         guard candidateCount > 1, delta != 0 else { return }
         state.cursor = ((state.cursor + delta) % candidateCount + candidateCount) % candidateCount
-        comparison = state
-        refreshComparisonPhotos()
+        state.photos = Self.comparisonWindow(pool: state.pool, pinned: state.pinned,
+                                             count: state.count, cursor: state.cursor)
+        comparison = state.photos.count >= 2 ? state : nil
     }
 
     var comparisonCanAdvance: Bool {
@@ -2425,8 +2599,9 @@ final class Library {
                 state.cursor = 0
             }
         }
-        comparison = state
-        refreshComparisonPhotos()
+        state.photos = Self.comparisonWindow(pool: state.pool, pinned: state.pinned,
+                                             count: state.count, cursor: state.cursor)
+        comparison = state.photos.count >= 2 ? state : nil
     }
 
     func toggleComparisonKeep(_ photo: Photo) {
