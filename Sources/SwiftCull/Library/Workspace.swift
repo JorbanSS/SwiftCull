@@ -29,6 +29,8 @@ struct Workspace: Codable, Sendable {
     }
     var transforms: [String: PhotoTransform]?
     var addresses: [String: PhotoAddress]?
+    /// Acknowledged choices for sidecar vs embedded rating/label/flag conflicts, keyed by photo path.
+    var metadataResolutions: [String: MetadataResolution]?
     /// Last known GPS coordinate per photo path, kept in Library.json so the footprint map opens instantly.
     var coordinates: [String: PhotoCoordinate]?
     /// Reverse geocoding cache keyed by the ~100 m coordinate grid.

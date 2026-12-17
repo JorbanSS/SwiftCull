@@ -73,6 +73,14 @@ struct ActivityMoreMenu: View {
 
     var body: some View {
         Menu("更多", systemImage: "ellipsis.circle") {
+            if !library.metadataConflicts.isEmpty {
+                Button("处理元数据冲突（\(library.metadataConflicts.count)）…",
+                       systemImage: "exclamationmark.triangle") {
+                    library.showMetadataConflicts = true
+                }
+                .disabled(library.busy || library.importing || library.readingRatings)
+                Divider()
+            }
             if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
             Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                              set: { library.collapseBursts = $0 }))

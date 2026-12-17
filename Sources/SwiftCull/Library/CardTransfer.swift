@@ -42,10 +42,19 @@ final class CardTransfer {
     private(set) var volumeDevices: [Device] = []
     private(set) var cameraDevices: [Device] = []
     var devices: [Device] { Self.merged(volumes: volumeDevices, cameras: cameraDevices) }
+    var onDeviceInserted: ((Device) -> Void)?
+    @ObservationIgnored private var knownDeviceIDs: Set<String>?
+    @ObservationIgnored private var devicesSeeded = false
+    @ObservationIgnored private var cameraInitialUntil: ContinuousClock.Instant?
 
     static func merged(volumes: [Device], cameras: [Device]) -> [Device] {
         let volumeNames = Set(volumes.map { normalizedDeviceName($0.name) })
         return volumes + cameras.filter { !volumeNames.contains(normalizedDeviceName($0.name)) }
+    }
+
+    nonisolated static func newDevices(previous: Set<String>?, current: [Device]) -> [Device] {
+        guard let previous else { return [] }
+        return current.filter { !previous.contains($0.id) }
     }
 
     private static func normalizedDeviceName(_ name: String) -> String {
@@ -162,18 +171,40 @@ final class CardTransfer {
         if let cameraSession { return cameraSession }
         let session = CameraSession()
         session.onDevicesChanged = { [weak self] devices in
-            self?.cameraDevices = devices.map {
+            guard let self else { return }
+            self.cameraDevices = devices.map {
                 Device(id: "camera:\($0.id)", name: $0.name, kind: .camera, volume: nil, cameraID: $0.id)
             }
+            self.noteDevices()
         }
         cameraSession = session
         return session
     }
 
+    private func noteDevices() {
+        guard devicesSeeded else { return }
+        let current = devices
+        let inserted = Self.newDevices(previous: knownDeviceIDs, current: current)
+        knownDeviceIDs = Set(current.map(\.id))
+        guard let device = inserted.first else { return }
+        if device.kind == .camera, let until = cameraInitialUntil, ContinuousClock.now < until { return }
+        onDeviceInserted?(device)
+    }
+
     func refreshDevices() async {
         let session = ensureCamera()
-        session.start()
+        if cameraInitialUntil == nil {
+            cameraInitialUntil = ContinuousClock.now + .seconds(2)
+            session.start()
+        }
         volumeDevices = await Self.mounted()
+        guard !Task.isCancelled else { return }
+        if !devicesSeeded {
+            knownDeviceIDs = Set(devices.map(\.id))
+            devicesSeeded = true
+        } else {
+            noteDevices()
+        }
     }
 
     func finish() {
