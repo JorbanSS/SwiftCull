@@ -180,7 +180,9 @@ struct WatermarkEditor: View {
     private func importPNG() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png]
+        FolderPanelMemory.configure(panel)
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        FolderPanelMemory.remember(url)
         do {
             let data = try Data(contentsOf: url)
             _ = try Watermark.decode(data)

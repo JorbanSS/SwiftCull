@@ -13,14 +13,14 @@ struct Controls: View {
                     selection
                     editing
                     Spacer(minLength: 0)
-                    rawCleanup
                     FilterPanel(library: library)
                 }
-                VStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     if library.selecting { selection }
-                    ViewThatFits(in: .horizontal) {
-                        HStack { editing; Spacer(); rawCleanup; FilterPanel(library: library) }
-                        VStack(spacing: 4) { editing; rawCleanup; FilterPanel(library: library) }
+                    HStack(spacing: 12) {
+                        editing
+                        Spacer(minLength: 0)
+                        FilterPanel(library: library)
                     }
                 }
             }
@@ -115,35 +115,6 @@ struct Controls: View {
         }
         .disabled(targets.isEmpty || library.moving || library.addressWriting || library.importing || library.exporting)
         .help("设置 Lightroom 兼容旗标（xmpDM:pick）")
-    }
-
-    private var rawCleanup: some View {
-        let selected = library.selected
-        let filtered = library.filteredRAWTargets
-        let marked = library.markedRAWTargets
-        let one = library.lowStarRAWTargets(1)
-        let two = library.lowStarRAWTargets(2)
-        return Menu {
-            Button("仅清理当前照片的 RAW") {
-                if let selected { library.cleanupRAW([selected]) }
-            }.disabled(selected?.raw == nil)
-            if library.selecting {
-                Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
-                    .disabled(marked.isEmpty)
-            }
-            Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
-                .disabled(filtered.isEmpty)
-            Divider()
-            Button("清理一星照片的 RAW（\(one.count) 张）") { library.cleanupRAW(one) }
-                .disabled(one.isEmpty)
-            Button("清理两星照片的 RAW（\(two.count) 张）") { library.cleanupRAW(two) }
-                .disabled(two.isEmpty)
-        } label: {
-            Label("仅清理 RAW", systemImage: "trash.slash")
-        }
-        .controlSize(.small)
-        .help("把配对照片中的 RAW 移入回收站，保留 JPEG")
-        .disabled(!library.canCleanupRAW)
     }
 
     @ViewBuilder

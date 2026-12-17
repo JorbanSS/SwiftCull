@@ -251,27 +251,25 @@ struct Browser: View {
 
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
-        if library.visualSearchActive {
-            ToolbarItem(placement: .principal) {
-                VisualSearchToolbar(library: library)
-            }.sharedBackgroundVisibility(.visible)
-        }
-        ToolbarItem(placement: .navigation) {
+        ToolbarItemGroup(placement: .navigation) {
             Picker("视图", selection: $library.mode) {
                 Text("快筛").tag(Library.Mode.quick)
                 Text("预览").tag(Library.Mode.preview)
                 Text("导出").tag(Library.Mode.grid)
                 Text("看板").tag(Library.Mode.dashboard)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
-        }.sharedBackgroundVisibility(.visible)
-        if library.mode == .quick && !compact {
-            ToolbarItem(placement: .navigation) {
+            if library.mode == .quick && !compact {
                 Button("文件夹", systemImage: "sidebar.left") { showFolders.toggle() }
                     .help("显示或隐藏文件夹侧栏")
             }
         }
-        if library.mode == .dashboard {
-            ToolbarItemGroup(placement: .primaryAction) {
+        if library.visualSearchActive {
+            ToolbarItem(placement: .principal) {
+                VisualSearchToolbar(library: library)
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if library.mode == .dashboard {
                 ActivityStatus(library: library)
                 Button {
                     library.showReport = true
@@ -285,9 +283,7 @@ struct Browser: View {
                 .disabled(library.analyticsSnapshot == nil)
                 .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
-        }
-        if library.inBin && library.mode != .dashboard {
-            ToolbarItemGroup(placement: .primaryAction) {
+            if library.inBin && library.mode != .dashboard {
                 ActivityStatus(library: library)
                 Button("恢复", systemImage: "arrow.uturn.backward") {
                     if let photo = library.selected { library.restore(photo) }
@@ -297,9 +293,7 @@ struct Browser: View {
                         library.requestDeletePermanently()
                     }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
                 }
-            }
-        } else if library.quick {
-            ToolbarItemGroup(placement: .primaryAction) {
+            } else if library.quick {
                 ActivityStatus(library: library)
                 Button("保留", systemImage: "checkmark") {
                     library.requestDecision(.keep, animate: true)
@@ -308,10 +302,7 @@ struct Browser: View {
                     library.requestDecision(.discard, animate: animate && !reduceMotion)
                 }.disabled(!library.canMove).help("移入回收站 ⌫")
             }
-        }
-        if !library.grid && showsWorkspace {
-            if library.quick || library.inBin { ToolbarSpacer(.fixed, placement: .primaryAction) }
-            ToolbarItemGroup(placement: .primaryAction) {
+            if !library.grid && showsWorkspace {
                 if !library.quick && !library.inBin { ActivityStatus(library: library) }
                 Button("缩略图", systemImage: "rectangle.split.3x1") { library.showFilmstrip.toggle() }
                     .help("切换缩略图 ⌘T")
@@ -321,15 +312,14 @@ struct Browser: View {
                         library.showInspector = true
                     } else { library.showInspector.toggle() }
                 }
-                    .help("切换照片信息 ⌘I")
+                .help("切换照片信息 ⌘I")
             }
-        }
-        if library.grid && !library.inBin && library.folders.isEmpty {
-            ToolbarItemGroup(placement: .primaryAction) { ActivityStatus(library: library) }
-        }
-        if !library.grid || library.inBin || library.folders.isEmpty {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ActivityTools(library: library)
+            if library.grid && !library.inBin && library.folders.isEmpty {
+                ActivityStatus(library: library)
+            }
+            if !library.grid || library.inBin || library.folders.isEmpty {
+                ActivityMoreMenu(library: library)
+            }
         }
     }
 }

@@ -140,7 +140,11 @@ struct CardPanel: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        if panel.runModal() == .OK, let url = panel.url { card.scan(url) }
+        FolderPanelMemory.configure(panel)
+        if panel.runModal() == .OK, let url = panel.url {
+            FolderPanelMemory.remember(url)
+            card.scan(url)
+        }
     }
 }
 

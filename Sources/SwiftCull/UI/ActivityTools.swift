@@ -38,28 +38,62 @@ struct ActivityStatus: View {
 
 struct ActivityTools: ToolbarContent {
     let library: Library
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            ActivityMoreMenu(library: library)
+        }
+    }
+}
+
+struct ActivityMoreMenu: View {
+    let library: Library
     @AppStorage("animateDeletion") private var animate = true
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("showQuickFolders") private var showFolders = true
 
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Menu("更多", systemImage: "ellipsis.circle") {
-                if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
-                Toggle("显示叠加信息", isOn: $showOverlay)
-                Toggle("网格删除动效", isOn: $animate)
-                Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
-                                                 set: { library.collapseBursts = $0 }))
-                    .disabled(library.inBin || library.quick)
-                Divider()
-                Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
-                    library.recomputeBursts()
-                }
-                .disabled(!library.canRecomputeBursts)
-                Divider()
-                SettingsLink { Text("设置…") }
-            }.help("更多选项")
+    var body: some View {
+        Menu("更多", systemImage: "ellipsis.circle") {
+            if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
+            Toggle("显示叠加信息", isOn: $showOverlay)
+            Toggle("网格删除动效", isOn: $animate)
+            Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
+                                             set: { library.collapseBursts = $0 }))
+                .disabled(library.inBin || library.quick)
+            Divider()
+            Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
+                library.recomputeBursts()
+            }
+            .disabled(!library.canRecomputeBursts)
+            rawCleanup
+            Divider()
+            SettingsLink { Text("设置…") }
+        }.help("更多选项")
+    }
+
+    private var rawCleanup: some View {
+        let selected = library.selected
+        let filtered = library.filteredRAWTargets
+        let marked = library.markedRAWTargets
+        let one = library.lowStarRAWTargets(1)
+        let two = library.lowStarRAWTargets(2)
+        return Menu("仅清理 RAW", systemImage: "trash.slash") {
+            Button("仅清理当前照片的 RAW") {
+                if let selected { library.cleanupRAW([selected]) }
+            }.disabled(selected?.raw == nil)
+            if library.selecting {
+                Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
+                    .disabled(marked.isEmpty)
+            }
+            Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
+                .disabled(filtered.isEmpty)
+            Divider()
+            Button("清理一星照片的 RAW（\(one.count) 张）") { library.cleanupRAW(one) }
+                .disabled(one.isEmpty)
+            Button("清理两星照片的 RAW（\(two.count) 张）") { library.cleanupRAW(two) }
+                .disabled(two.isEmpty)
         }
+        .disabled(!library.canCleanupRAW)
     }
 }
 

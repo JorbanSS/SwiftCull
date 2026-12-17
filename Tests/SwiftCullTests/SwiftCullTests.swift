@@ -549,6 +549,35 @@ private func settle(_ library: Library) async throws {
     #expect(try Workspace.read(from: f.session).folders.map(\.url) == [b])
 }
 
+@Test @MainActor func browseUpdatesImmediatelyAndRemembersFolder() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let a = f.root.appending(path: "第一组", directoryHint: .isDirectory)
+    let b = f.root.appending(path: "第二组", directoryHint: .isDirectory)
+    for folder in [a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+    let a1 = try f.jpeg("第一组/1.jpg")
+    _ = try f.jpeg("第二组/1.jpg")
+    let library = f.library()
+    library.open([a, b], recursive: false)
+    try await settle(library)
+    library.browse(library.folders[0])
+    // The folder scope switches before the background rescan completes.
+    #expect(library.workspace.active == a)
+    #expect(library.importing)
+    #expect(library.items.map(\.id) == [a1])
+    try await settle(library)
+    library.browse(library.folders[1])
+    try await settle(library)
+    library.finish()
+
+    let reopened = f.library()
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    #expect(reopened.workspace.active == b)
+    #expect(reopened.items.allSatisfy { $0.id.path.contains("/第二组/") })
+    reopened.finish()
+}
+
 @Test @MainActor func overlappingAndOfflineFolders() async throws {
     let f = try Fixture()
     defer { f.remove() }

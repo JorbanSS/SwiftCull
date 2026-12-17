@@ -483,7 +483,11 @@ final class CardTransfer {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "拷贝到这里"
-        if panel.runModal() == .OK, let folder = panel.url { copy(to: folder) }
+        FolderPanelMemory.configure(panel)
+        if panel.runModal() == .OK, let folder = panel.url {
+            FolderPanelMemory.remember(folder)
+            copy(to: folder)
+        }
     }
 
     func copy(to destination: URL) {

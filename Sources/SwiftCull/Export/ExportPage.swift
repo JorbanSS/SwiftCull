@@ -75,9 +75,8 @@ struct ExportPage: View {
                     Button("导出 \(selection.count) 张…", systemImage: "square.and.arrow.up", action: start)
                         .help("选择文件夹并导出 \(selection.count) 张照片").disabled(!canExport)
                 }
+                ActivityMoreMenu(library: library)
             }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ActivityTools(library: library)
         }
         .onChange(of: library.exporting) { if library.exporting { editing = false } }
         .onChange(of: editing) { library.editingExport = editing }
@@ -305,7 +304,9 @@ struct ExportPage: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "导出"
+        FolderPanelMemory.configure(panel)
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        FolderPanelMemory.remember(folder)
         isAirDrop = false
         error = nil
         destination = folder

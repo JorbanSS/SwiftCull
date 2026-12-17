@@ -3,6 +3,7 @@ import SwiftUI
 struct FolderList: View {
     let library: Library
     @ViewState private var expanded: Set<URL> = []
+    @ViewState private var hoveredCollection: String?
     @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
     @AppStorage("folderSortDescending") private var sortDescending = false
 
@@ -102,16 +103,25 @@ struct FolderList: View {
             HStack {
                 Label(title, systemImage: icon)
                 Spacer()
-                Text(usage.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                if library.importing && selected {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(usage.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                }
             }.contentShape(.rect)
         }.help(usage.summary)
+        .onHover { hovering in
+            if hovering { hoveredCollection = title }
+            else if hoveredCollection == title { hoveredCollection = nil }
+        }
         .listRowSeparator(.hidden)
-        .listRowBackground(selectionBackground(selected))
+        .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == title))
     }
 
-    private func selectionBackground(_ selected: Bool) -> some View {
+    private func selectionBackground(_ selected: Bool, hovered: Bool = false) -> some View {
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+            .fill(selected ? Color.accentColor.opacity(0.32)
+                  : (hovered ? Color.primary.opacity(0.08) : Color.clear))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
     }
@@ -122,6 +132,7 @@ private struct FolderBranch: View {
     let url: URL
     @Binding var expanded: Set<URL>
     let sortOrder: FolderSortOrder
+    @ViewState private var hovered = false
 
     var body: some View {
         let children = sortOrder.sorted(library.storage.children[url] ?? [])
@@ -139,13 +150,15 @@ private struct FolderBranch: View {
         }.listRowSeparator(.hidden)
         .listRowBackground(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+                .fill(selected ? Color.accentColor.opacity(0.32)
+                      : (hovered ? Color.primary.opacity(0.08) : Color.clear))
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
         )
     }
 
     private var row: some View {
+        let selected = !library.inBin && library.workspace.active == url
         let offline = library.unavailable.contains(url)
         let imported = library.folders.first { $0.id == url }
         let folder = imported ?? Workspace.Folder(url: url, recursive: true)
@@ -155,9 +168,14 @@ private struct FolderBranch: View {
                 Label(url.lastPathComponent, systemImage: offline ? "exclamationmark.triangle" : "folder")
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(offline ? "不可用" : usage.count.formatted()).foregroundStyle(.secondary).monospacedDigit()
+                if library.importing && selected {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(offline ? "不可用" : usage.count.formatted()).foregroundStyle(.secondary).monospacedDigit()
+                }
             }.contentShape(.rect)
         }.help("\(url.path)\n\(usage.summary)")
+        .onHover { hovered = $0 }
         .listRowSeparator(.hidden)
         .contextMenu {
             if let imported {

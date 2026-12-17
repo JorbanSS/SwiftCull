@@ -11,6 +11,19 @@ final class AirDropSharer: NSObject, NSSharingServiceDelegate {
         super.init()
     }
 
+    func share(_ files: [URL]) -> Bool {
+        if let service { finish(service) }
+        cleanupStale()
+        guard !files.isEmpty,
+              let service = NSSharingService(named: .sendViaAirDrop),
+              service.canPerform(withItems: files) else { return false }
+        self.service = service
+        folder = nil
+        service.delegate = self
+        service.perform(withItems: files)
+        return true
+    }
+
     func share(_ files: [URL], cleanup folder: URL) -> Bool {
         if let service { finish(service) }
         cleanupStale(keeping: folder)

@@ -530,12 +530,14 @@ final class Library {
         dialog.allowsMultipleSelection = true
         dialog.prompt = "导入"
         dialog.message = "选择一个或多个照片文件夹"
+        FolderPanelMemory.configure(dialog)
         let toggle = NSButton(checkboxWithTitle: "同时导入子文件夹", target: nil, action: nil)
         toggle.state = UserDefaults.standard.bool(forKey: "recursive") ? .on : .off
         toggle.sizeToFit()
         dialog.accessoryView = toggle
         dialog.isAccessoryViewDisclosed = true
         if dialog.runModal() == .OK, !dialog.urls.isEmpty {
+            FolderPanelMemory.remember(dialog.urls.last ?? dialog.urls[0])
             let recursive = toggle.state == .on
             UserDefaults.standard.set(recursive, forKey: "recursive")
             open(dialog.urls, recursive: recursive)
@@ -574,6 +576,7 @@ final class Library {
         guard !busy, !exporting else { return }
         workspace.active = folder?.id
         workspace.position.inBin = false
+        applyImmediateScope(inBin: false)
         refresh()
     }
 
@@ -586,7 +589,29 @@ final class Library {
         }
         workspace.active = nil
         workspace.position.inBin = true
+        applyImmediateScope(inBin: true)
         refresh()
+    }
+
+    /// Shows the newly browsed scope from the already indexed library before the background rescan lands.
+    private func applyImmediateScope(inBin targetBin: Bool) {
+        let root = workspace.active
+        let scopedPhotos = allPhotos.filter { storage.includes($0, root: root) }
+        let scopedDiscarded = allDiscarded.filter { storage.includes($0, root: root, discarded: true) }
+        endSelection()
+        clearVisualState()
+        comparison = nil
+        photos = scopedPhotos
+        discarded = scopedDiscarded
+        inBin = targetBin
+        if filter.active { filter = PhotoFilter() }
+        if !searchQuery.isEmpty { searchQuery = "" }
+        _ = updateBurstVisibility()
+        let position = workspace.position
+        let list = targetBin ? discarded : photos
+        let target = targetBin ? position.discarded : position.photo
+        let fallback = targetBin ? position.binIndex : position.index
+        select(restoredIndex(target, fallback: fallback, in: list), remember: false)
     }
 
     func remove(_ folder: Workspace.Folder) {
@@ -1512,7 +1537,12 @@ final class Library {
                     guard let result = outcome else { continue }
                     guard let slot = photos.firstIndex(where: { $0.id == photo.id }) else { continue }
                     photos[slot] = result.remaining
+                    if let allSlot = allPhotos.firstIndex(where: { $0.id == photo.id }) {
+                        allPhotos[allSlot] = result.remaining
+                    }
                     discarded.insert(result.discarded, at: 0)
+                    allDiscarded.removeAll { $0.id == result.discarded.id }
+                    allDiscarded.insert(result.discarded, at: 0)
                     storage.detachRAW(from: photo, remaining: result.remaining, discarded: result.discarded)
                     fileRevision &+= 1
                 } catch {
