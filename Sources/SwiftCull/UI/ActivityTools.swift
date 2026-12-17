@@ -53,9 +53,11 @@ struct ActivityTools: ToolbarContent {
 }
 
 struct DisplayOptionsMenu: View {
+    let creating: Bool
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage(ReviewAssistKeys.clippingWarning) private var clippingWarning = false
     @AppStorage(ReviewAssistKeys.focusPeaking) private var focusPeaking = false
+    @ViewState private var showShortcuts = false
 
     var body: some View {
         Menu("显示内容", systemImage: "eye") {
@@ -63,20 +65,34 @@ struct DisplayOptionsMenu: View {
             Divider()
             Toggle("过曝与欠曝警告", isOn: $clippingWarning)
             Toggle("对焦峰值", isOn: $focusPeaking)
-        }.help("选择叠加在照片上的信息")
+            Divider()
+            Button("显示所有快捷键…", systemImage: "keyboard") {
+                showShortcuts = true
+            }
+        }
+        .help("选择叠加在照片上的信息")
+        .sheet(isPresented: $showShortcuts) {
+            ShortcutReferenceSheet(creating: creating)
+        }
     }
 }
 
 struct ActivityMoreMenu: View {
     let library: Library
-    @AppStorage("showQuickFolders") private var showFolders = true
 
     var body: some View {
         Menu("更多", systemImage: "ellipsis.circle") {
-            if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
+            if !library.metadataConflicts.isEmpty {
+                Button("处理元数据冲突（\(library.metadataConflicts.count)）…",
+                       systemImage: "exclamationmark.triangle") {
+                    library.showMetadataConflicts = true
+                }
+                .disabled(library.busy || library.importing || library.readingRatings)
+                Divider()
+            }
             Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                              set: { library.collapseBursts = $0 }))
-                .disabled(library.inBin || library.quick)
+                .disabled(library.inBin)
             Divider()
             Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
                 library.recomputeBursts()

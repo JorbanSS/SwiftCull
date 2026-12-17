@@ -116,6 +116,7 @@ struct LocationCard: View {
                     Button("移除地址", systemImage: "trash", role: .destructive) {
                         confirmRemove = true
                     }
+                    .foregroundStyle(.red)
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

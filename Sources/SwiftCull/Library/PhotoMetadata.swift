@@ -11,12 +11,25 @@ enum PhotoMetadata {
     }
 
     static func run(_ arguments: [String], files: [URL], allowPartial: Bool = false) throws -> Data {
+        try runCommands([(arguments, files)], allowPartial: allowPartial)
+    }
+
+    /// Runs multiple ExifTool commands in one Perl process using -execute, saving process startup per file.
+    static func runCommands(_ commands: [(arguments: [String], files: [URL])],
+                            allowPartial: Bool = false) throws -> Data {
+        guard !commands.isEmpty else { return Data() }
         guard fm.isReadableFile(atPath: executable.path) else {
             throw FileIssue("未找到 ExifTool，请运行 Scripts/build.sh 重新打包。")
         }
+        var arguments: [String] = []
+        for (index, command) in commands.enumerated() {
+            if index > 0 { arguments.append("-execute") }
+            arguments.append(contentsOf: command.arguments)
+            arguments.append(contentsOf: command.files.map(\.path))
+        }
         let task = Process()
         task.executableURL = URL(filePath: "/usr/bin/perl")
-        task.arguments = [executable.path, "-config", "", "-charset", "filename=UTF8"] + arguments + files.map(\.path)
+        task.arguments = [executable.path, "-config", "", "-charset", "filename=UTF8"] + arguments
         task.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         let output = Pipe()
         task.standardOutput = output

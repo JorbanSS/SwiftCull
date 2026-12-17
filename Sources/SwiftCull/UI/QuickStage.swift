@@ -45,9 +45,19 @@ struct QuickStage: View {
                     .opacity(amount)
                     .allowsHitTesting(finished)
                 }
+                let group = library.burstGroup(for: photo)
+                let toggle: (() -> Void)? = library.burstCollapseApplies && group != nil ? {
+                    if let group { library.toggleBurst(group.id) }
+                } : nil
+                let compare: (() -> Void)? = (group?.count ?? 0) > 1 ? {
+                    library.startBurstComparison(for: photo)
+                } : nil
                 Stage(photo: photo, preview: preview, cache: library.cache, active: !finished,
                       transform: library.transform(for: photo), showOverlay: showOverlay,
                       card: true, swipeHints: !finished && library.quickHintPhoto == photo.id, displacement: progress,
+                      burstCount: group?.count ?? 0,
+                      burstExpanded: group.map { library.isBurstExpanded($0.id) } ?? false,
+                      onToggleBurst: toggle, onCompareBurst: compare,
                       swipe: { track($0, width: width) },
                       dragCard: { delta, ended in
                           guard library.canMove else { return }

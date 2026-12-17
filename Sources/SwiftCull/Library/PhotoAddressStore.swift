@@ -48,7 +48,16 @@ enum PhotoAddressStore {
     }
 
     static func write(_ address: PhotoAddress?, to photo: Photo) throws {
-        if let address, address.formatted.isEmpty { throw FileIssue("地址不能为空。") }
+        let failures = write(address, to: [photo])
+        if let failure = failures.first { throw FileIssue(failure.message) }
+    }
+
+    /// Writes the same address to many photos in one ExifTool batch, returning per-photo failures.
+    static func write(_ address: PhotoAddress?, to photos: [Photo]) -> [(photo: Photo, message: String)] {
+        guard !photos.isEmpty else { return [] }
+        if let address, address.formatted.isEmpty {
+            return photos.map { ($0, "地址不能为空。") }
+        }
         var arguments = [
             "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=",
             "-XMP-exif:GPSAltitude=", "-XMP-exif:GPSAltitudeRef=", "-XMP-iptcCore:Location="
@@ -59,12 +68,15 @@ enum PhotoAddressStore {
                 arguments += ["-XMP-exif:GPSLatitude=\(latitude)", "-XMP-exif:GPSLongitude=\(longitude)"]
             }
         }
-        try SidecarStore.write(to: photo, field: .address, arguments: arguments) { metadata in
-            guard matches(Metadata(location: metadata.location,
-                                   latitude: metadata.latitude, longitude: metadata.longitude), address) else {
-                throw FileIssue("\(photo.preview.lastPathComponent) 未通过 XMP 侧车地址校验。")
+        let edits = photos.map { photo in
+            SidecarStore.BatchEdit(photo: photo, field: .address, arguments: arguments) { metadata in
+                guard matches(Metadata(location: metadata.location,
+                                       latitude: metadata.latitude, longitude: metadata.longitude), address) else {
+                    throw FileIssue("\(photo.preview.lastPathComponent) 未通过 XMP 侧车地址校验。")
+                }
             }
         }
+        return SidecarStore.writeBatch(edits).map { (photos[$0.index], $0.message) }
     }
 
     private static func matches(_ value: Metadata, _ address: PhotoAddress?) -> Bool {

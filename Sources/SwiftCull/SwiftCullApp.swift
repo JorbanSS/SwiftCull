@@ -14,9 +14,9 @@ struct SwiftCullApp: App {
 
     private var inspector: Binding<Bool> {
         Binding {
-            library.showInspector && !(library.mode == .quick && compact && showFolders)
+            library.showInspector && !(library.browsing && compact && showFolders)
         } set: { visible in
-            if visible && library.mode == .quick && compact { showFolders = false }
+            if visible && library.browsing && compact { showFolders = false }
             library.showInspector = visible
         }
     }
@@ -28,7 +28,7 @@ struct SwiftCullApp: App {
                 .onAppear {
                     delegate.library = library
                     library.start(arguments: CommandLine.arguments)
-                    library.mode = .quick
+                    library.mode = .preview
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
@@ -126,7 +126,7 @@ struct SwiftCullApp: App {
                     Button("取消旗标") { library.setFlag(.unflagged, for: library.flagTargets) }
                         .keyboardShortcut("u", modifiers: []).disabled(!library.hasEditTargets)
                     Divider()
-                    if library.quick {
+                    if library.quick && !library.grid && !library.comparing {
                         Button("保留并查看下一张") { library.requestDecision(.keep, animate: true) }
                             .keyboardShortcut(.space, modifiers: []).disabled(!library.canMove)
                     }

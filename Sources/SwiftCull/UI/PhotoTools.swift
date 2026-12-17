@@ -1,28 +1,53 @@
 import SwiftUI
 
-/// Icon-only single/grid/compare layout control shared by preview and export pages.
+/// Icon-only single/grid/two-up/four-up layout control shared by preview and export pages.
 struct PhotoLayoutPicker: View {
     let library: Library
 
+    private var canCompare: Bool {
+        library.comparing || library.items.count >= 2 || library.marked.count >= 2
+    }
+
+    private var selection: Int {
+        if library.comparing {
+            return (library.comparison?.count ?? 2) <= 2 ? 2 : 3
+        }
+        return library.grid ? 1 : 0
+    }
+
     var body: some View {
         Picker("预览方式", selection: Binding(
-            get: { library.comparing ? 2 : (library.grid ? 1 : 0) },
+            get: { selection },
             set: { value in
-                if value == 2 { library.compareSelection() } else { library.grid = value == 1 }
+                switch value {
+                case 0:
+                    if library.comparing { library.exitComparison() }
+                    library.grid = false
+                case 1:
+                    library.grid = true
+                case 2:
+                    if library.comparing { library.setComparisonCount(2) }
+                    else { library.compareSelection(count: 2) }
+                default:
+                    if library.comparing { library.setComparisonCount(4) }
+                    else { library.compareSelection(count: 4) }
+                }
             }
         )) {
             Label("单图", systemImage: "squares.below.rectangle").tag(0)
             Label("网格", systemImage: "square.grid.3x3").tag(1)
             if !library.inBin {
-                Label("对比", systemImage: "rectangle.split.2x1").tag(2)
-                    .disabled(!library.comparing && library.items.count < 2 && library.marked.count < 2)
+                Label("对比两张", systemImage: "rectangle.split.2x1").tag(2)
+                    .disabled(!canCompare)
+                Label("对比四张", systemImage: "square.grid.2x2").tag(3)
+                    .disabled(!canCompare)
             }
         }
         .pickerStyle(.segmented)
         .labelStyle(.iconOnly)
         .labelsHidden()
         .fixedSize()
-        .help(library.inBin ? "切换单图和网格" : "切换单图、网格或对比所选照片")
+        .help(library.inBin ? "切换单图和网格" : "切换单图、网格、两张对比或四张对比")
         .accessibilityLabel("预览方式")
     }
 }

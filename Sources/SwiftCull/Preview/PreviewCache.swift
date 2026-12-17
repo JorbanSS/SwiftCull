@@ -5,16 +5,29 @@ import CoreGraphics
 final class PreviewCache {
     private var nearby: [URL: Preview] = [:]
     private let small = NSCache<NSURL, Preview>()
+    private let frames = NSCache<NSURL, Preview>()
     private var loading: [URL: Task<Preview?, Never>] = [:]
+    private var prefetching: Set<URL> = []
+    private var generation = 0
     let disk: DiskCache
 
     init(disk: DiskCache = DiskCache()) {
         self.disk = disk
         small.totalCostLimit = 40 * 1024 * 1024
+        frames.totalCostLimit = 192 * 1024 * 1024
+    }
+
+    private func cost(_ preview: Preview) -> Int {
+        preview.image.map { $0.bytesPerRow * $0.height } ?? 0
+    }
+
+    private func storeFrame(_ preview: Preview, for url: URL) {
+        frames.setObject(preview, forKey: url as NSURL, cost: cost(preview))
     }
 
     func cached(_ url: URL, thumbnail: Bool = false) -> Preview? {
-        thumbnail ? small.object(forKey: url as NSURL) : nearby[url]
+        if thumbnail { return small.object(forKey: url as NSURL) }
+        return nearby[url] ?? frames.object(forKey: url as NSURL)
     }
 
     func focus(_ urls: [URL]) {
@@ -57,11 +70,31 @@ final class PreviewCache {
     func preview(_ url: URL) async -> Preview? {
         if let ready = await load(url) { return ready }
         guard !Task.isCancelled else { return nil }
-        return await disk.load(url, kind: .previews)
+        let snapshot = generation
+        let result = await disk.load(url, kind: .previews)
+        guard !Task.isCancelled else { return result }
+        if let result, snapshot == generation { storeFrame(result, for: url) }
+        return result
+    }
+
+    /// Keeps nearby comparison candidates warm so toggling two/four panes does not reload disk frames.
+    func prefetch(_ urls: [URL]) {
+        for url in urls where cached(url) == nil && !prefetching.contains(url) {
+            prefetching.insert(url)
+            let snapshot = generation
+            Task(priority: .utility) { [weak self] in
+                guard let self else { return }
+                let result = await self.disk.load(url, kind: .previews)
+                self.prefetching.remove(url)
+                guard snapshot == self.generation else { return }
+                if let result { self.storeFrame(result, for: url) }
+            }
+        }
     }
 
     func invalidatePreview(_ url: URL) {
         nearby[url] = nil
+        frames.removeObject(forKey: url as NSURL)
         loading[url]?.cancel()
         loading[url] = nil
     }
@@ -76,7 +109,12 @@ final class PreviewCache {
 
     func clear(_ kinds: Set<DiskCache.Kind>) async throws -> [DiskCache.Kind: Int64] {
         if kinds.contains(.thumbnails) { small.removeAllObjects() }
-        if kinds.contains(.previews) { nearby.removeAll() }
+        if kinds.contains(.previews) {
+            generation &+= 1
+            nearby.removeAll()
+            frames.removeAllObjects()
+            prefetching.removeAll()
+        }
         return try await disk.usage(removing: kinds)
     }
 }

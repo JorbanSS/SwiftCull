@@ -95,6 +95,12 @@ struct Browser: View {
         .task {
             await library.card.refreshDevices()
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            Task { await library.card.refreshDevices() }
+        }
         .task(id: LoadKey(cache: ObjectIdentifier(library.cache), url: library.selected?.id,
                           revision: library.previewRevision, single: !library.grid && !library.comparing, mode: library.mode)) {
             await updatePreview()
@@ -119,6 +125,18 @@ struct Browser: View {
             }
         }
         .sheet(isPresented: $library.showCard) { CardPanel(card: library.card, cache: library.cache) }
+        .sheet(isPresented: $library.showMetadataConflicts) {
+            MetadataConflictSheet(library: library)
+        }
+        .alert("检测到设备", isPresented: Binding(
+            get: { library.insertedDevice != nil },
+            set: { if !$0 { library.insertedDevice = nil } }
+        ), presenting: library.insertedDevice) { device in
+            Button("前往拷卡") { library.openCard(for: device) }
+            Button("稍后", role: .cancel) { library.insertedDevice = nil }
+        } message: { device in
+            Text("已连接“\(device.name)”。前往拷卡查看并导入其中的照片？")
+        }
         .sheet(item: $library.addressRequest) { request in
             AddressSheet(library: library, targets: request.photos)
         }
@@ -137,7 +155,7 @@ struct Browser: View {
     }
 
     private var exportPage: Bool { library.mode == .export && !library.inBin && !library.folders.isEmpty }
-    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation && !library.quick }
+    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation }
     private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
 
     private var subtitle: String {
@@ -166,7 +184,7 @@ struct Browser: View {
             }
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
-        } else if !showsWorkspace && !library.inBin && (library.mode != .quick || library.folders.isEmpty) {
+        } else if !showsWorkspace && !library.inBin && (!library.browsing || library.folders.isEmpty) {
             Welcome(library: library)
         } else {
             workspace(available: available)
@@ -174,7 +192,7 @@ struct Browser: View {
     }
 
     private func workspace(available: CGFloat) -> some View {
-        let foldersVisible = library.mode == .quick && showFolders
+        let foldersVisible = library.browsing && showFolders
         let leftMax = max(220, min(440, available - 360))
         let leftWidth = max(220, min(leftMax, folderWidth))
         let remaining = available - (foldersVisible ? leftWidth + 1 : 0)
@@ -183,7 +201,7 @@ struct Browser: View {
         let width = min(maxWidth, max(310, inspectorWidth))
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if library.mode == .quick {
+                if library.browsing {
                     HStack(spacing: 0) {
                         FolderList(library: library).frame(width: leftWidth)
                         Divider().overlay {
@@ -234,7 +252,12 @@ struct Browser: View {
             .clipped()
             .animation(sidebarAnimation, value: showFolders)
             .animation(sidebarAnimation, value: inspector)
-            if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
+            if showsWorkspace && library.comparing {
+                if library.comparisonShowsStrip && library.showFilmstrip {
+                    Divider()
+                    CompareFilmstrip(library: library)
+                }
+            } else if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
                 Divider()
                 Controls(library: library, grid: library.grid, gridWidth: remaining)
                     .frame(maxWidth: .infinity)
@@ -272,8 +295,10 @@ struct Browser: View {
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Picker("视图", selection: $library.mode) {
-                Text("快筛").tag(Library.Mode.quick)
+            Picker("视图", selection: Binding(
+                get: { library.browsing ? .preview : library.mode },
+                set: { library.mode = $0 }
+            )) {
                 Text("预览").tag(Library.Mode.preview)
                 Text("导出").tag(Library.Mode.export)
                 Text("创作").tag(Library.Mode.creation)
@@ -289,7 +314,7 @@ struct Browser: View {
             if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
             }
-            if library.mode == .quick {
+            if library.browsing {
                 Button("文件夹", systemImage: "sidebar.left") {
                     withAnimation(sidebarAnimation) { showFolders.toggle() }
                 }
@@ -359,7 +384,9 @@ struct Browser: View {
                     }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
                     Button("彻底删除…", systemImage: "trash", role: .destructive) {
                         library.requestDeletePermanently()
-                    }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
+                    }
+                    .tint(.red)
+                    .disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
                 } else if library.quick {
                     ActivityStatus(library: library)
                 }
@@ -371,15 +398,19 @@ struct Browser: View {
                 }
             }
             .sharedBackgroundVisibility(.visible)
-            if library.quick {
+            if library.quick && !library.grid && !library.comparing {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("保留", systemImage: "checkmark") {
                         library.requestDecision(.keep, animate: true)
-                    }.disabled(!library.canMove).help("保留并查看下一张")
-                    Button("移入回收站", systemImage: "trash") {
+                    }
+                    .tint(.green)
+                    .disabled(!library.canMove).help("保留并查看下一张")
+                    Button("移入回收站", systemImage: "trash", role: .destructive) {
                         library.requestDecision(.discard, animate: false)
-                    }.disabled(!library.canMove).help("移入回收站")
+                    }
+                    .tint(.red)
+                    .disabled(!library.canMove).help("移入回收站")
                 }
                 .sharedBackgroundVisibility(.visible)
             }
@@ -403,7 +434,7 @@ struct Browser: View {
             if library.mode != .dashboard {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
-                    DisplayOptionsMenu()
+                    DisplayOptionsMenu(creating: library.mode == .creation)
                     ActivityMoreMenu(library: library)
                 }
                 .sharedBackgroundVisibility(.visible)

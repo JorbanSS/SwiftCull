@@ -127,9 +127,10 @@ struct Filmstrip: View {
         }
         if !library.inBin && item.raw != nil {
             Divider()
-            Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash") {
+            Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash", role: .destructive) {
                 library.cleanupRAW([item])
             }
+            .foregroundStyle(.red)
             .disabled(!library.canCleanupRAW || !library.canDiscard(item))
         }
         Divider()

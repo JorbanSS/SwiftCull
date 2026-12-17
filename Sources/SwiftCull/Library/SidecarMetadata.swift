@@ -150,14 +150,64 @@ enum SidecarStore {
     }
 
     static func read(at url: URL, allowPartial: Bool = true) throws -> SidecarMetadata {
-        let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields, files: [url], allowPartial: allowPartial)
-        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw FileIssue("无法解析 XMP 侧车文件。")
+        let parsed = parseRows([url], allowPartial: allowPartial)
+        if let metadata = parsed.metadata[url] { return metadata }
+        throw FileIssue(parsed.errors[url] ?? "无法读取 \(url.lastPathComponent)。")
+    }
+
+    private static func parseRows(_ urls: [URL], allowPartial: Bool)
+        -> (metadata: [URL: SidecarMetadata], errors: [URL: String]) {
+        var metadata: [URL: SidecarMetadata] = [:]
+        var errors: [URL: String] = [:]
+        guard !urls.isEmpty else { return (metadata, errors) }
+        do {
+            let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields,
+                                             files: urls, allowPartial: allowPartial)
+            guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw FileIssue("无法解析 XMP 侧车文件。")
+            }
+            var rowsByPath: [String: [String: Any]] = [:]
+            for row in rows {
+                guard let path = row["SourceFile"] as? String else { continue }
+                rowsByPath[path] = row
+            }
+            for url in urls {
+                guard let row = rowsByPath[url.path] else {
+                    errors[url] = "无法读取 \(url.lastPathComponent)。"
+                    continue
+                }
+                if let error = row["Error"] as? String {
+                    errors[url] = error.isEmpty ? "无法读取 \(url.lastPathComponent)。" : error
+                } else {
+                    metadata[url] = parse(row: row)
+                }
+            }
+        } catch {
+            for url in urls { errors[url] = error.localizedDescription }
         }
-        guard let row = rows.first(where: { $0["SourceFile"] != nil }), row["Error"] == nil else {
-            throw FileIssue("无法读取 \(url.lastPathComponent)。")
+        return (metadata, errors)
+    }
+
+    private static func embeddedMetadata(for photos: [Photo]) -> [URL: SidecarMetadata] {
+        let previews = Array(Set(photos.map(\.preview)))
+        guard !previews.isEmpty,
+              let data = try? PhotoMetadata.run([
+                "-q", "-j", "-n", "-G1",
+                "-IFD0:Rating", "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick",
+                "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef",
+                "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude", "-XMP-iptcCore:Location"
+              ], files: previews, allowPartial: true),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return [:]
         }
-        return parse(row: row)
+        let byPath = Dictionary(uniqueKeysWithValues: previews.map { ($0.path, $0) })
+        var result: [URL: SidecarMetadata] = [:]
+        for row in rows {
+            guard let path = row["SourceFile"] as? String, let preview = byPath[path],
+                  row["Error"] == nil else { continue }
+            result[preview] = parseEmbedded(row: row)
+        }
+        return result
     }
 
     static func parseEmbedded(row: [String: Any]) -> SidecarMetadata {
@@ -266,10 +316,116 @@ enum SidecarStore {
     <?xpacket end="w"?>
     """
 
+    struct BatchEdit: Sendable {
+        let photo: Photo
+        let field: Field
+        let arguments: [String]
+        let verify: @Sendable (SidecarMetadata) throws -> Void
+    }
+
     /// Atomically update only the sidecar file; the original photo is never opened for writing.
     static func write(to photo: Photo, field: Field, arguments: [String],
-                      verify: (SidecarMetadata) throws -> Void) throws {
-        try update(photo, field: field, expected: nil, arguments: arguments, verify: verify)
+                      verify: @escaping @Sendable (SidecarMetadata) throws -> Void) throws {
+        let failures = writeBatch([BatchEdit(photo: photo, field: field,
+                                             arguments: arguments, verify: verify)])
+        if let failure = failures.first { throw FileIssue(failure.message) }
+    }
+
+    /// Writes many sidecars without paying one ExifTool process per file. Each sidecar is still
+    /// staged, verified and atomically replaced independently; failures do not block the others.
+    static func writeBatch(_ edits: [BatchEdit]) -> [(index: Int, message: String)] {
+        guard !edits.isEmpty else { return [] }
+        let fm = FileManager.default
+        let lockIndices = Set(edits.map { lockIndex(for: $0.photo) }).sorted()
+        for index in lockIndices { locks[index].lock() }
+        defer { for index in lockIndices.reversed() { locks[index].unlock() } }
+
+        var failures: [Int: String] = [:]
+        var items: [(index: Int, edit: BatchEdit, target: URL, existed: Bool)] = []
+        for (index, edit) in edits.enumerated() {
+            let target = url(for: edit.photo)
+            let existed = fm.fileExists(atPath: target.path)
+            if existed {
+                do { try FileIssue.checkFile(target) }
+                catch { failures[index] = error.localizedDescription; continue }
+            }
+            items.append((index, edit, target, existed))
+        }
+
+        let existingURLs = Array(Set(items.filter(\.existed).map(\.target)))
+        let existing = parseRows(existingURLs, allowPartial: true)
+        let missingPhotos = items.filter { !$0.existed }.map(\.edit.photo)
+        let embedded = embeddedMetadata(for: missingPhotos)
+
+        var stagingItems: [(index: Int, edit: BatchEdit, target: URL, existed: Bool, staging: URL)] = []
+        var stagingPaths: [URL] = []
+        var commands: [(arguments: [String], files: [URL])] = []
+        defer { for path in stagingPaths { try? fm.removeItem(at: path) } }
+
+        for item in items {
+            if item.existed {
+                if let message = existing.errors[item.target] {
+                    failures[item.index] = message
+                    continue
+                }
+                if let current = existing.metadata[item.target],
+                   (try? item.edit.verify(current)) != nil {
+                    continue
+                }
+            }
+            let folder = item.target.deletingLastPathComponent()
+            let staging = folder.appending(path: ".SwiftCull-sidecar-\(UUID()).xmp",
+                                           directoryHint: .notDirectory)
+            stagingPaths.append(staging)
+            do {
+                if item.existed { try fm.copyItem(at: item.target, to: staging) }
+                var values = item.edit.arguments
+                if !item.existed {
+                    let seed = rowArguments(for: embedded[item.edit.photo.preview] ?? SidecarMetadata(),
+                                            excluding: item.edit.field)
+                    values = seed + item.edit.arguments.filter { !$0.hasSuffix("=") }
+                }
+                if values.isEmpty {
+                    guard !item.existed else {
+                        throw FileIssue("\(item.target.lastPathComponent) 侧车内容与预期不一致。")
+                    }
+                    try Data(emptyPacket.utf8).write(to: staging, options: .atomic)
+                } else {
+                    commands.append((["-overwrite_original"] + values, [staging]))
+                }
+                stagingItems.append((item.index, item.edit, item.target, item.existed, staging))
+            } catch {
+                failures[item.index] = error.localizedDescription
+            }
+        }
+
+        if !commands.isEmpty {
+            _ = try? PhotoMetadata.runCommands(commands, allowPartial: true)
+        }
+        let verification = parseRows(stagingItems.map(\.staging), allowPartial: true)
+        for item in stagingItems {
+            if let message = verification.errors[item.staging] {
+                failures[item.index] = message
+                continue
+            }
+            guard let written = verification.metadata[item.staging] else {
+                failures[item.index] = "无法验证 \(item.target.lastPathComponent)。"
+                continue
+            }
+            do {
+                try item.edit.verify(written)
+                if item.existed {
+                    guard renamex_np(item.staging.path, item.target.path, UInt32(RENAME_SWAP)) == 0 else {
+                        throw FileIssue("无法安全写入 \(item.target.lastPathComponent)。\(String(cString: strerror(errno)))")
+                    }
+                } else {
+                    try fm.moveItem(at: item.staging, to: item.target)
+                }
+            } catch {
+                failures[item.index] = error.localizedDescription
+            }
+        }
+        return failures.map { (index: $0.key, message: $0.value) }.sorted { $0.index < $1.index }
     }
 
     static func migrate(_ photo: Photo, expected: SidecarMetadata?, arguments: [String],
@@ -280,10 +436,17 @@ enum SidecarStore {
     // Serialize edits to the same packet without making unrelated folders wait on ExifTool.
     private static let locks = (0..<32).map { _ in NSLock() }
 
+    private static func lockKey(for photo: Photo) -> String {
+        (photo.raw ?? photo.preview).deletingPathExtension().standardizedFileURL.path.lowercased()
+    }
+
+    private static func lockIndex(for photo: Photo) -> Int {
+        Int(UInt(bitPattern: lockKey(for: photo).hashValue) % UInt(locks.count))
+    }
+
     private static func update(_ photo: Photo, field: Field?, expected: SidecarMetadata?,
                                arguments: [String], verify: (SidecarMetadata) throws -> Void) throws {
-        let key = (photo.raw ?? photo.preview).deletingPathExtension().standardizedFileURL.path.lowercased()
-        let lock = locks[Int(UInt(bitPattern: key.hashValue) % UInt(locks.count))]
+        let lock = locks[lockIndex(for: photo)]
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default

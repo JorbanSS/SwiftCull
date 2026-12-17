@@ -89,28 +89,20 @@ struct CompareStage: View {
                 let layout = CompareLayout(count: comparison.photos.count, size: proxy.size)
                 let paneSize = CGSize(width: layout.cellWidth, height: layout.cellHeight)
                 let center = CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     canvas
-                    VStack(spacing: layout.spacing) {
-                        ForEach(0..<layout.rows, id: \.self) { row in
-                            HStack(spacing: layout.spacing) {
-                                ForEach(0..<layout.columns, id: \.self) { column in
-                                    let index = row * layout.columns + column
-                                    if comparison.photos.indices.contains(index) {
-                                        let photo = comparison.photos[index]
-                                        CompareCell(library: library, photo: photo, zoom: zoom,
-                                                    pinned: comparison.pinned == photo.id,
-                                                    kept: comparison.kept.contains(photo.id),
-                                                    similarity: library.visualScores[photo.id],
-                                                    showOverlay: showOverlay)
-                                            .frame(width: layout.cellWidth, height: layout.cellHeight)
-                                    } else {
-                                        Color.clear
-                                            .frame(width: layout.cellWidth, height: layout.cellHeight)
-                                    }
-                                }
-                            }
-                        }
+                    ForEach(comparison.photos) { photo in
+                        let index = comparison.photos.firstIndex { $0.id == photo.id } ?? 0
+                        let row = index / layout.columns
+                        let column = index % layout.columns
+                        CompareCell(library: library, photo: photo, zoom: zoom,
+                                    pinned: comparison.pinned == photo.id,
+                                    kept: comparison.kept.contains(photo.id),
+                                    similarity: library.visualScores[photo.id],
+                                    showOverlay: showOverlay)
+                            .frame(width: layout.cellWidth, height: layout.cellHeight)
+                            .position(x: CGFloat(column) * (layout.cellWidth + layout.spacing) + layout.cellWidth / 2,
+                                      y: CGFloat(row) * (layout.cellHeight + layout.spacing) + layout.cellHeight / 2)
                     }
                 }
                 .clipped()
@@ -166,6 +158,9 @@ struct CompareStage: View {
                 }
             }
             .onChange(of: comparison.source) { pinch = nil; dragStart = nil; zoom.reset() }
+            .task(id: library.comparisonPrefetchIDs) {
+                library.cache.prefetch(library.comparisonPrefetchIDs)
+            }
         }
     }
 }
@@ -217,12 +212,6 @@ private struct CompareCell: View {
                 if showOverlay {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
-                            if pinned {
-                                Label("基准", systemImage: "pin.fill")
-                                    .font(.callout.weight(.semibold)).foregroundStyle(.white)
-                                    .padding(.horizontal, 9).padding(.vertical, 4)
-                                    .background(Color.accentColor.opacity(0.92), in: .capsule)
-                            }
                             if kept {
                                 Label("已保留", systemImage: "checkmark.circle.fill")
                                     .font(.callout.weight(.semibold)).foregroundStyle(.white)
@@ -313,9 +302,9 @@ private struct CompareCell: View {
             }
             .overlay {
                 if pinned {
-                    Rectangle().stroke(Color.accentColor, lineWidth: 3)
+                    Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
                 } else if kept {
-                    Rectangle().stroke(Color.green.opacity(0.85), lineWidth: 2)
+                    Rectangle().strokeBorder(Color.green.opacity(0.85), lineWidth: 2)
                 }
             }
         }

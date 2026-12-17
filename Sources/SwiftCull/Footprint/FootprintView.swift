@@ -203,6 +203,7 @@ struct FootprintView: View {
                             focusToken += 1
                         }
                     }
+                    .foregroundStyle(.red)
                 }
             }
         } label: {

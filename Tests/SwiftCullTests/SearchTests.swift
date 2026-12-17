@@ -284,7 +284,7 @@ private func makeLibrary(root: URL) throws -> Library {
     #expect(library.items.count == 3)
 
     library.mode = .quick
-    #expect(library.items.count == 5)
+    #expect(library.items.count == 3)
     library.mode = .preview
     #expect(library.items.count == 3)
 

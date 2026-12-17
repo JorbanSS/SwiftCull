@@ -115,7 +115,12 @@ struct ExportPage: View {
                     PhotoCanvas(library: library, frame: frame)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .simultaneousGesture(TapGesture().onEnded { editing = false })
-                    if library.grid || library.showFilmstrip {
+                    if library.comparing {
+                        if library.comparisonShowsStrip && library.showFilmstrip {
+                            Divider()
+                            CompareFilmstrip(library: library)
+                        }
+                    } else if library.grid || library.showFilmstrip {
                         Divider()
                         Controls(library: library, grid: library.grid, gridWidth: available - width - 1)
                         if !library.grid && library.showFilmstrip {
