@@ -289,6 +289,18 @@ struct Browser: View {
                     }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
                 } else if library.quick {
                     ActivityStatus(library: library)
+                }
+                if !library.inBin && showsWorkspace && !library.quick {
+                    ActivityStatus(library: library)
+                }
+                if library.mode == .export && !library.inBin && library.folders.isEmpty {
+                    ActivityStatus(library: library)
+                }
+            }
+            .sharedBackgroundVisibility(.visible)
+            if library.quick {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
                     Button("保留", systemImage: "checkmark") {
                         library.requestDecision(.keep, animate: true)
                     }.disabled(!library.canMove).help("保留并查看下一张")
@@ -296,31 +308,33 @@ struct Browser: View {
                         library.requestDecision(.discard, animate: false)
                     }.disabled(!library.canMove).help("移入回收站")
                 }
-                if !library.inBin && showsWorkspace {
-                    if !library.quick { ActivityStatus(library: library) }
-                    if !library.grid {
-                        Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
-                            withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
+                .sharedBackgroundVisibility(.visible)
+            }
+            if !library.inBin && showsWorkspace && !library.grid {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
+                        withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
+                    }
+                    .help("切换缩略图")
+                    if !library.comparing {
+                        Button("照片信息", systemImage: "sidebar.right") {
+                            withAnimation(sidebarAnimation) { inspector = !inspector }
                         }
-                        .help("切换缩略图")
-                        if !library.comparing {
-                            Button("照片信息", systemImage: "sidebar.right") {
-                                withAnimation(sidebarAnimation) { inspector = !inspector }
-                            }
-                            .foregroundStyle(.primary)
-                            .help("切换照片信息")
-                        }
+                        .foregroundStyle(.primary)
+                        .help("切换照片信息")
                     }
                 }
-                if library.mode == .export && !library.inBin && library.folders.isEmpty {
-                    ActivityStatus(library: library)
-                }
-                if library.mode != .dashboard {
+                .sharedBackgroundVisibility(.visible)
+            }
+            if library.mode != .dashboard {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
                     DisplayOptionsMenu()
                     ActivityMoreMenu(library: library)
                 }
+                .sharedBackgroundVisibility(.visible)
             }
-            .sharedBackgroundVisibility(.visible)
             if library.mode != .dashboard && !library.comparing {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
