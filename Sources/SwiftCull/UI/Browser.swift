@@ -334,6 +334,12 @@ struct Browser: View {
                 if library.mode == .dashboard {
                     ActivityStatus(library: library)
                     if !library.showsFootprintMap {
+                        Button("更新看板", systemImage: "arrow.clockwise") {
+                            library.refreshAnalytics()
+                        }
+                        .labelStyle(.iconOnly)
+                        .disabled(library.analyticsProgress != nil)
+                        .help("重新分析图库并更新看板")
                         Button {
                             library.showReport = true
                         } label: {
@@ -344,7 +350,7 @@ struct Browser: View {
                             .fixedSize()
                         }
                         .disabled(library.analyticsSnapshot == nil)
-                        .help("导出摄影复盘长图（PNG / 隔空投送）")
+                        .help("导出摄影复盘长图（PNG / 分享）")
                     }
                 } else if library.inBin {
                     ActivityStatus(library: library)

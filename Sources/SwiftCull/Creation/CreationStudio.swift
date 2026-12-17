@@ -277,14 +277,14 @@ final class CreationStudio {
         } catch { issue = error.localizedDescription }
     }
 
-    enum Destination { case disk, photos, airDrop }
+    enum Destination { case disk, photos, share }
 
     func export(_ format: CreationExport.Format, library: Library, batch: Bool = false, target: Destination = .disk) {
         guard exportTask == nil, ready, !project.photos.isEmpty else { return }
         let url: URL
         let temporary: URL?
         if target != .disk {
-            let prefix = target == .airDrop ? "SwiftCull-AirDrop-" : "SwiftCull-Live-"
+            let prefix = target == .share ? "SwiftCull-Share-" : "SwiftCull-Live-"
             let folder = FileManager.default.temporaryDirectory.appending(path: prefix + UUID().uuidString, directoryHint: .isDirectory)
             temporary = folder
             let name = project.kind.rawValue
@@ -335,11 +335,11 @@ final class CreationStudio {
                     try Task.checkCancellation()
                     try await pair.saveToPhotos()
                     savedToPhotos = true
-                case .airDrop:
+                case .share:
                     try Task.checkCancellation()
                     let files = format == .live ? pair.files : [url]
-                    guard let temporary, AirDropSharer.shared.share(files, cleanup: temporary) else {
-                        throw FileIssue("无法打开隔空投送，请检查 Wi-Fi 和蓝牙后重试。")
+                    guard let temporary, ShareService.shared.present(files, cleanup: temporary) else {
+                        throw FileIssue("无法打开分享面板，请稍后重试。")
                     }
                     sharing = true
                 }

@@ -100,7 +100,7 @@ struct ReportSheet: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("存储为 PNG…", systemImage: "square.and.arrow.down") { save() }
                     .disabled(file == nil)
-                Button("隔空投送", systemImage: "dot.radiowaves.left.and.right") { airDrop() }
+                Button("分享", systemImage: "square.and.arrow.up") { share() }
                     .buttonStyle(.borderedProminent)
                     .disabled(file == nil)
             }
@@ -183,13 +183,13 @@ struct ReportSheet: View {
         }
     }
 
-    private func airDrop() {
+    private func share() {
         guard let file, let folder else { return }
-        if AirDropSharer.shared.share([file], cleanup: folder) {
+        if ShareService.shared.present([file], cleanup: folder) {
             shared = true
             error = nil
         } else {
-            error = "无法打开隔空投送，请确认已开启 Wi-Fi 和蓝牙。"
+            error = "无法打开分享面板。"
         }
     }
 

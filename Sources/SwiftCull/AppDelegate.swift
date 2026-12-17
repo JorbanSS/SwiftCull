@@ -49,13 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let library else { return .terminateNow }
         guard library.busy || library.card.copying || library.importing else {
             library.finish()
-            AirDropSharer.shared.cleanupStale()
+            ShareService.shared.cleanupStale()
             return .terminateNow
         }
         Task {
             while library.busy || library.card.copying || library.importing { try? await Task.sleep(for: .milliseconds(80)) }
             library.finish()
-            AirDropSharer.shared.cleanupStale()
+            ShareService.shared.cleanupStale()
             if let issue = library.issue {
                 let alert = NSAlert()
                 alert.messageText = "有更改未能保存"

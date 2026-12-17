@@ -79,10 +79,15 @@ struct AnalyticsDashboard: View {
                         .frame(maxWidth: 1448)
                         .frame(maxWidth: .infinity)
                 } else {
-                    Text(library.analyticsProgress != nil ? "正在分析图库数据…" : "暂无图库统计数据")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 320)
+                    VStack(spacing: 10) {
+                        if library.analyticsProgress != nil {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(library.analyticsProgress != nil ? "正在分析图库数据…" : "正在准备看板数据…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 320)
                 }
             }
         }

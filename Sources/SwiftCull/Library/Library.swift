@@ -33,6 +33,19 @@ private struct FlagChange: Sendable {
     var committed: PhotoFlag?
 }
 
+private actor AnalyticsSnapshotStore {
+    private var latestVersion = 0
+
+    func save(_ snapshot: AnalyticsSnapshot, version: Int, to url: URL) {
+        guard version >= latestVersion else { return }
+        latestVersion = version
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let directory = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+}
+
 @Observable @MainActor
 final class Library {
     private(set) var workspace = Workspace()
@@ -44,6 +57,8 @@ final class Library {
     @ObservationIgnored private let ledgerFile: URL
     private(set) var exportedPaths: Set<String> = []
     @ObservationIgnored private let exportedFile: URL
+    @ObservationIgnored private let analyticsFile: URL
+    @ObservationIgnored private let analyticsStore = AnalyticsSnapshotStore()
     private(set) var analyticsSnapshot: AnalyticsSnapshot?
     var analyticsProgress: JobProgress?
     var showReport = false
@@ -123,7 +138,7 @@ final class Library {
         didSet {
             guard mode != oldValue else { return }
             if mode != .dashboard { showsFootprintMap = false }
-            if mode == .dashboard && analyticsDirty { scheduleAnalytics() }
+            if mode == .dashboard { scheduleAnalytics() }
             quickFinished = false
             decision = nil
             if mode != .quick { quickHintPhoto = nil }
@@ -337,6 +352,7 @@ final class Library {
         self.ledger = StatsLedger.load(from: ledgerURL)
         let exportedURL = sessionFile.deletingLastPathComponent().appending(path: "Exported.json")
         self.exportedFile = exportedURL
+        self.analyticsFile = directory.appending(path: "AnalyticsSnapshot.json", directoryHint: .notDirectory)
         if let data = try? Data(contentsOf: exportedURL),
            let list = try? JSONDecoder().decode([String].self, from: data) {
             self.exportedPaths = Set(list)
@@ -354,6 +370,7 @@ final class Library {
             self?.semanticAvailabilityChanged()
         }
         self.gpxTracks = GPXTrackStore.load(from: gpxTracksFile)
+        self.analyticsSnapshot = Self.loadAnalyticsSnapshot(from: analyticsFile)
     }
 
     func addCopiedFolder(_ url: URL) {
@@ -1343,7 +1360,25 @@ final class Library {
 
     // MARK: - Analytics background task
 
-    /// Only imports, exports and explicit dashboard actions start a full pass.
+    /// Manual refresh from the dashboard toolbar.
+    func refreshAnalytics() {
+        scheduleAnalytics()
+    }
+
+    private static func loadAnalyticsSnapshot(from url: URL) -> AnalyticsSnapshot? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(AnalyticsSnapshot.self, from: data)
+    }
+
+    private func saveAnalyticsSnapshot(_ snapshot: AnalyticsSnapshot, version: Int) {
+        let url = analyticsFile
+        let store = analyticsStore
+        Task.detached(priority: .utility) {
+            await store.save(snapshot, version: version, to: url)
+        }
+    }
+
+    /// Imports, exports, explicit dashboard refresh and each dashboard visit start a full pass.
     func scheduleAnalytics() {
         analyticsGeneration &+= 1
         let generation = analyticsGeneration
@@ -1382,6 +1417,7 @@ final class Library {
         analyticsSnapshot = built
         analyticsProgress = nil
         analyticsTask = nil
+        saveAnalyticsSnapshot(built, version: generation)
     }
 
     // MARK: - Stats ledger

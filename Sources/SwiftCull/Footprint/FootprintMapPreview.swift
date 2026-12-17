@@ -108,13 +108,34 @@ struct FootprintMapPreview: View {
     }
 }
 
+private struct FootprintMarkerShape: Shape {
+    let imageSide: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        FootprintMarkerStyle.markerPath(imageSide: imageSide)
+    }
+}
+
 private struct FootprintPreviewPin: View {
     let image: CGImage?
     let count: Int
-    let size: CGFloat = 34
+    let size: CGFloat = 42
+
+    private var ratio: CGFloat { size / FootprintMarkerStyle.imageSide }
+    private var border: CGFloat { FootprintMarkerStyle.border * ratio }
+    private var tailHeight: CGFloat { FootprintMarkerStyle.tailHeight * ratio }
+    private var outerSide: CGFloat { size + border * 2 }
+    private var corner: CGFloat { size * FootprintMarkerStyle.cornerRatio }
 
     var body: some View {
-        VStack(spacing: -2) {
+        ZStack(alignment: .top) {
+            ZStack {
+                FootprintMarkerShape(imageSide: size)
+                    .fill(.ultraThinMaterial)
+                FootprintMarkerShape(imageSide: size)
+                    .fill(.white.opacity(0.42))
+            }
+
             ZStack(alignment: .bottomLeading) {
                 Group {
                     if let image {
@@ -131,27 +152,19 @@ private struct FootprintPreviewPin: View {
                     }
                 }
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: size * 0.2, style: .continuous)
-                        .stroke(.white, lineWidth: 1.5)
-                }
-                .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
 
-                Text("\(count)")
-                    .font(.system(size: 9, weight: .bold))
+                Text(count.formatted())
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(.black.opacity(0.58), in: Capsule())
-                    .padding(3)
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                    .padding(.leading, 5)
+                    .padding(.bottom, 4)
             }
-            Image(systemName: "arrowtriangle.down.fill")
-                .font(.system(size: 8))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                .offset(y: -1)
+            .frame(width: size, height: size)
+            .padding(.top, border)
         }
+        .frame(width: outerSide, height: outerSide + tailHeight, alignment: .top)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(count) 张照片")
     }

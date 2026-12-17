@@ -987,14 +987,14 @@ private func settle(_ library: Library) async throws {
     #expect(AppAppearance.dark.nativeAppearance?.name == .darkAqua)
 }
 
-@Test @MainActor func airDropCleanupKeepsActiveExport() throws {
+@Test @MainActor func shareCleanupKeepsActiveExport() throws {
     let root = FileManager.default.temporaryDirectory
-    let stale = root.appending(path: "SwiftCull-AirDrop-\(UUID())", directoryHint: .isDirectory)
-    let active = root.appending(path: "SwiftCull-AirDrop-\(UUID())", directoryHint: .isDirectory)
+    let stale = root.appending(path: "SwiftCull-Share-\(UUID())", directoryHint: .isDirectory)
+    let active = root.appending(path: "SwiftCull-Share-\(UUID())", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: false)
     try FileManager.default.createDirectory(at: active, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: active) }
-    AirDropSharer.shared.cleanupStale(keeping: active)
+    ShareService.shared.cleanupStale(keeping: active)
     #expect(!FileManager.default.fileExists(atPath: stale.path))
     #expect(FileManager.default.fileExists(atPath: active.path))
 }
@@ -1564,7 +1564,8 @@ private func settle(_ library: Library) async throws {
         try await Task.sleep(for: .milliseconds(20))
     }
     #expect(next.burstGroup(for: photos[0])?.count == 3)
-    #expect(next.burstProgress == nil && next.analyticsSnapshot == nil)
+    #expect(next.burstProgress == nil && next.analyticsProgress == nil)
+    #expect(next.analyticsSnapshot != nil)
     next.toggleBin()
     next.restoreSelection()
     try await settle(next)
@@ -1883,7 +1884,7 @@ private func settle(_ library: Library) async throws {
 @Test @MainActor func shareRecordsSuccessOnlyOnceAndCleansUpCancellation() throws {
     let f = try Fixture()
     defer { f.remove() }
-    let sharer = AirDropSharer()
+    let sharer = ShareService()
     let cancelled = NSSharingService(title: "Cancel", image: NSImage(), alternateImage: nil) {}
     let completed = NSSharingService(title: "Complete", image: NSImage(), alternateImage: nil) {}
     var count = 0

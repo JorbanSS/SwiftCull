@@ -43,10 +43,10 @@ struct CreationTools: ToolbarContent {
                         }
                     }
                     Divider()
-                    Menu("隔空投送", systemImage: "dot.radiowaves.left.and.right") {
+                    Menu("分享", systemImage: "square.and.arrow.up") {
                         ForEach(CreationExport.Format.allCases, id: \.self) { format in
                             Button(format == .live ? "实况照片（JPEG + MOV）…" : "\(format.rawValue)…") {
-                                studio.export(format, library: library, target: .airDrop)
+                                studio.export(format, library: library, target: .share)
                             }
                         }
                     }
@@ -57,8 +57,8 @@ struct CreationTools: ToolbarContent {
                         }
                     }
                 } label: {
-                    if compact { Label("导出作品", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
-                    else { Label("导出作品", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon) }
+                    if compact { Label("导出作品", systemImage: "arrow.down.circle").labelStyle(.iconOnly) }
+                    else { Label("导出作品", systemImage: "arrow.down.circle").labelStyle(.titleAndIcon) }
                 }.help("导出作品")
                 .disabled(!studio.ready || studio.project.photos.isEmpty || library.exporting || studio.loading)
             } else {
