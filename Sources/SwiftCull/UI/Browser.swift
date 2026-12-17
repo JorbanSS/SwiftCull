@@ -378,7 +378,9 @@ struct Browser: View {
                     }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
                     Button("彻底删除…", systemImage: "trash", role: .destructive) {
                         library.requestDeletePermanently()
-                    }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
+                    }
+                    .tint(.red)
+                    .disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
                 } else if library.quick {
                     ActivityStatus(library: library)
                 }
@@ -395,10 +397,14 @@ struct Browser: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("保留", systemImage: "checkmark") {
                         library.requestDecision(.keep, animate: true)
-                    }.disabled(!library.canMove).help("保留并查看下一张")
-                    Button("移入回收站", systemImage: "trash") {
+                    }
+                    .tint(.green)
+                    .disabled(!library.canMove).help("保留并查看下一张")
+                    Button("移入回收站", systemImage: "trash", role: .destructive) {
                         library.requestDecision(.discard, animate: false)
-                    }.disabled(!library.canMove).help("移入回收站")
+                    }
+                    .tint(.red)
+                    .disabled(!library.canMove).help("移入回收站")
                 }
                 .sharedBackgroundVisibility(.visible)
             }

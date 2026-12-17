@@ -139,6 +139,7 @@ struct CreationCanvas: View {
                             }
                             Button("替换…") { studio.choosePhotos(library: library, replacing: item.url) }
                             Button("从作品移除", role: .destructive) { studio.project.photos.removeAll { $0.id == item.id } }
+                                .foregroundStyle(.red)
                         }
                     }
                 }.padding(.horizontal, 16)
