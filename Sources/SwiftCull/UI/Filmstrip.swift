@@ -114,28 +114,16 @@ struct Filmstrip: View {
             Divider()
             Menu("旗标", systemImage: library.flags[item.id] == .picked ? "flag.fill"
                  : (library.flags[item.id] == .rejected ? "flag.slash.fill" : "flag")) {
-                Button("标为选取") { library.setFlag(.picked, for: [item]) }
+                Button("标为选取", systemImage: "flag.fill") { library.setFlag(.picked, for: [item]) }
                     .keyboardShortcut("p", modifiers: [])
-                Button("标为排除") { library.setFlag(.rejected, for: [item]) }
+                Button("标为排除", systemImage: "flag.slash.fill") { library.setFlag(.rejected, for: [item]) }
                     .keyboardShortcut("x", modifiers: [])
                 Divider()
-                Button("取消旗标") { library.setFlag(.unflagged, for: [item]) }
+                Button("取消旗标", systemImage: "flag") { library.setFlag(.unflagged, for: [item]) }
                     .keyboardShortcut("u", modifiers: [])
             }
             .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
-            Menu("颜色标签", systemImage: "circle.fill") {
-                ForEach(PhotoColorLabel.allCases, id: \.self) { label in
-                    if let key = label.shortcutKey {
-                        Button(label.title) { library.setLabel(label, for: [item]) }
-                            .keyboardShortcut(KeyEquivalent(key), modifiers: [])
-                    } else {
-                        Button(label.title) { library.setLabel(label, for: [item]) }
-                    }
-                }
-                Divider()
-                Button("无标签") { library.setLabel(nil, for: [item]) }
-            }
-            .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+            colorLabelMenu(item)
         }
         if !library.inBin && item.raw != nil {
             Divider()
@@ -149,12 +137,53 @@ struct Filmstrip: View {
             Button("恢复到原文件夹", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
                 .disabled(library.busy || library.importing)
         }
-        Button(library.inBin ? "彻底删除…" : "删除", systemImage: "trash", role: .destructive) {
+        Button(role: .destructive) {
             guard let index = library.items.firstIndex(of: item) else { return }
             library.select(index)
             if library.inBin { library.requestDeletePermanently(item) }
             else { library.requestDecision(.discard, animate: false) }
+        } label: {
+            Label(library.inBin ? "彻底删除…" : "移入回收站",
+                  systemImage: library.inBin ? "trash.fill" : "trash")
         }
+        .foregroundStyle(.red)
         .disabled(library.inBin ? library.busy || library.importing : !library.canDiscard(item))
+    }
+
+    private func colorLabelMenu(_ item: Photo) -> some View {
+        let current = library.labels[item.id]
+        return Menu {
+            ForEach(PhotoColorLabel.allCases, id: \.self) { label in
+                colorLabelButton(label, item: item)
+            }
+            Divider()
+            Button("无标签", systemImage: "circle.dashed") { library.setLabel(nil, for: [item]) }
+        } label: {
+            Label {
+                Text("颜色标签")
+            } icon: {
+                Image(systemName: current == nil ? "circle.dashed" : "circle.fill")
+                    .foregroundStyle(current?.swatch ?? Color.secondary)
+            }
+        }
+        .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+    }
+
+    @ViewBuilder
+    private func colorLabelButton(_ label: PhotoColorLabel, item: Photo) -> some View {
+        let button = Button {
+            library.setLabel(label, for: [item])
+        } label: {
+            Label {
+                Text(label.title)
+            } icon: {
+                Image(systemName: "circle.fill").foregroundStyle(label.swatch)
+            }
+        }
+        if let key = label.shortcutKey {
+            button.keyboardShortcut(KeyEquivalent(key), modifiers: [])
+        } else {
+            button
+        }
     }
 }

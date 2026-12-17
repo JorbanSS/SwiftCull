@@ -316,6 +316,7 @@ struct Browser: View {
                     ActivityStatus(library: library)
                 }
                 if library.mode != .dashboard {
+                    DisplayOptionsMenu()
                     ActivityMoreMenu(library: library)
                 }
             }

@@ -5,6 +5,9 @@ struct SwiftCullApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ViewState private var library = Library()
     @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage(ReviewAssistKeys.clippingWarning) private var clippingWarning = false
+    @AppStorage(ReviewAssistKeys.focusPeaking) private var focusPeaking = false
+    @ViewState private var textFocus = TextInputFocus.shared
 
     @AppStorage("showQuickFolders") private var showFolders = true
     @ViewState private var compact = false
@@ -41,6 +44,27 @@ struct SwiftCullApp: App {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(!library.hasEditTargets)
                 }
+            }
+            CommandGroup(after: .toolbar) {
+                Divider()
+                Toggle("过曝与欠曝警告", isOn: Binding(
+                    get: { clippingWarning },
+                    set: { value in
+                        guard !textFocus.isActive else { return }
+                        clippingWarning = value
+                    }
+                ))
+                .keyboardShortcut("j", modifiers: [])
+                .disabled(textFocus.isActive)
+                Toggle("对焦峰值", isOn: Binding(
+                    get: { focusPeaking },
+                    set: { value in
+                        guard !textFocus.isActive else { return }
+                        focusPeaking = value
+                    }
+                ))
+                .keyboardShortcut("k", modifiers: [])
+                .disabled(textFocus.isActive)
             }
             if library.mode != .creation && !library.exporting && !library.editingExport {
                 CommandGroup(replacing: .undoRedo) {
