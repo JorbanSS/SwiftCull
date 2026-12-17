@@ -27,12 +27,12 @@ struct PhotoLayoutPicker: View {
     }
 }
 
-/// Photo-level editing actions. They target the current photo or every marked photo in a multi-selection.
-struct PhotoEditingToolbar: ToolbarContent {
+/// Rotation and flip actions in their own toolbar group.
+struct PhotoTransformTools: ToolbarContent {
     let library: Library
 
     var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .principal) {
+        ToolbarItemGroup(placement: .primaryAction) {
             Button("顺时针旋转", systemImage: "rotate.right") {
                 library.transformCurrent(.rotate)
             }
@@ -50,9 +50,15 @@ struct PhotoEditingToolbar: ToolbarContent {
             .disabled(!library.canEditSelection)
         }
         .sharedBackgroundVisibility(.visible)
-        ToolbarSpacer(.fixed, placement: .principal)
+    }
+}
 
-        ToolbarItemGroup(placement: .principal) {
+/// Star rating in its own toolbar group, separate from the transform buttons.
+struct PhotoRatingTools: ToolbarContent {
+    let library: Library
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
             let stars = library.editRating
             StarRating(stars: stars) { value in
                 library.rate(stars == value ? 0 : value)
@@ -61,8 +67,15 @@ struct PhotoEditingToolbar: ToolbarContent {
             .disabled(!library.canEditSelection)
         }
         .sharedBackgroundVisibility(.visible)
+    }
+}
 
-        ToolbarItemGroup(placement: .principal) {
+/// Color label and flag menus for the current photo or marked selection.
+struct PhotoMarkingTools: View {
+    let library: Library
+
+    var body: some View {
+        Group {
             let label = library.editLabel
             Menu {
                 ForEach(PhotoColorLabel.allCases, id: \.self) { item in
@@ -109,6 +122,5 @@ struct PhotoEditingToolbar: ToolbarContent {
             .help("设置 Lightroom 兼容旗标（xmpDM:pick）")
             .disabled(!library.canEditSelection)
         }
-        .sharedBackgroundVisibility(.visible)
     }
 }

@@ -63,7 +63,9 @@ struct ExportSettingsView: View {
                         } else {
                             HStack(spacing: 10) {
                                 Text("质量").frame(width: 72, alignment: .leading)
-                                Slider(value: $config.quality, in: 1...100, step: 1) { Text("质量") }
+                                Slider(value: Binding(get: { config.quality }, set: { value in
+                                    config.quality = value.rounded()
+                                }), in: 1...100) { Text("质量") }
                                     .labelsHidden()
                                 Text("\(Int(config.quality))%")
                                     .monospacedDigit().frame(width: 38, alignment: .trailing)

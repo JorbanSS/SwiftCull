@@ -80,6 +80,13 @@ struct ExportPage: View {
                 }
                 ActivityMoreMenu(library: library)
             }
+            .sharedBackgroundVisibility(.visible)
+            if !library.comparing {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    SearchToolbarItem(library: library)
+                }
+            }
         }
         .onChange(of: library.exporting) { if library.exporting { editing = false } }
         .onChange(of: editing) { library.editingExport = editing }
@@ -108,10 +115,12 @@ struct ExportPage: View {
                     PhotoCanvas(library: library, frame: frame)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .simultaneousGesture(TapGesture().onEnded { editing = false })
-                    Divider()
-                    Controls(library: library, grid: library.grid, gridWidth: available - width - 1)
-                    if !library.grid && library.showFilmstrip {
-                        Filmstrip(library: library, grid: false)
+                    if library.grid || library.showFilmstrip {
+                        Divider()
+                        Controls(library: library, grid: library.grid, gridWidth: available - width - 1)
+                        if !library.grid && library.showFilmstrip {
+                            Filmstrip(library: library, grid: false)
+                        }
                     }
                 }
             }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)

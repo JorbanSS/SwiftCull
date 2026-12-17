@@ -217,7 +217,9 @@ struct CreationInspector: View {
     private func control(_ title: String, _ binding: Binding<Double>, _ bounds: ClosedRange<Double>, step: Double = 1, suffix: String = "") -> some View {
         HStack(spacing: 10) {
             Text(title).frame(minWidth: 32, alignment: .leading)
-            Slider(value: binding, in: bounds, step: step) { Text(title) }.labelsHidden()
+            Slider(value: Binding(get: { binding.wrappedValue }, set: { value in
+                binding.wrappedValue = (value / step).rounded() * step
+            }), in: bounds) { Text(title) }.labelsHidden()
             Text(binding.wrappedValue.formatted(.number.precision(.fractionLength(0...2))) + suffix)
                 .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 42, alignment: .trailing)
         }
