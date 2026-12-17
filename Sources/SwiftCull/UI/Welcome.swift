@@ -38,7 +38,7 @@ struct Welcome: View {
             }
             Spacer()
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(shortcuts, id: \.title) { item in
+                ForEach(ShortcutCatalog.welcome) { item in
                     ShortcutRow(title: item.title, keys: item.keys)
                 }
             }
@@ -48,10 +48,6 @@ struct Welcome: View {
             .padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var shortcuts: [(title: String, keys: String)] {
-        [("切换照片", "← →"), ("评星", "1 – 5"), ("取消星级", "0"), ("移入回收站", "⌫")]
     }
 
     private var title: String {
