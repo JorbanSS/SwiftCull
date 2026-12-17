@@ -40,7 +40,6 @@ struct FootprintView: View {
                                    selectedClusterIDs = []
                                    selectingCluster = false
                                })
-                .clipShape(.rect(cornerRadius: 16, style: .continuous))
                 .overlay(alignment: .topTrailing) {
                     if !library.gpxTracks.isEmpty {
                         trackControls.padding(10)
@@ -63,9 +62,6 @@ struct FootprintView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .padding(.top, 2)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: colorScheme == .dark ? .windowBackgroundColor : .underPageBackgroundColor))
         .overlay(alignment: .bottomLeading) {
