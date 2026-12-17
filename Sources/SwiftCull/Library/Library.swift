@@ -87,7 +87,7 @@ final class Library {
     @ObservationIgnored private var flagVersion: [URL: Int] = [:]
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
-    enum Mode { case export, preview, quick, dashboard }
+    enum Mode { case export, preview, quick, dashboard, creation }
     private var previewGrid = false
     private var exportGrid = true
     private var binGrid = true

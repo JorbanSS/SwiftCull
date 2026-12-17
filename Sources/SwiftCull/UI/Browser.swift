@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Browser: View {
     @Bindable var library: Library
+    @ViewState private var studio = CreationStudio()
     @ViewState private var preview: Preview?
     @ViewState private var previewID: URL?
     @AppStorage("inspectorWidth") private var inspectorWidth = 354.0
@@ -37,7 +38,7 @@ struct Browser: View {
 
     var body: some View {
         Group {
-            if library.mode == .dashboard || library.comparing {
+            if library.mode == .dashboard || library.comparing || library.mode == .creation {
                 mainContent
             } else {
                 mainContent
@@ -46,7 +47,7 @@ struct Browser: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if library.visualSearchActive && library.mode != .dashboard {
+            if library.visualSearchActive && library.mode != .dashboard && library.mode != .creation {
                 VisualSearchToolbar(library: library)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .frame(maxWidth: .infinity)
@@ -55,11 +56,15 @@ struct Browser: View {
         }
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < min(440, max(220, folderWidth)) + 590 } action: { compact = $0 }
-        .navigationTitle(library.title)
+        .navigationTitle(library.mode == .creation ? (studio.editing ? studio.project.kind.rawValue : "创作") : library.title)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
         }
         .dropDestination(for: URL.self, isEnabled: library.canImport) { urls, _ in
+            if library.mode == .creation {
+                studio.receive(urls, library: library)
+                return
+            }
             let folders = urls.filter {
                 $0.isFileURL && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
@@ -111,7 +116,7 @@ struct Browser: View {
     }
 
     private var showsWorkspace: Bool {
-        library.mode != .dashboard && (library.selected != nil || library.filter.active
+        library.mode != .creation && library.mode != .dashboard && (library.selected != nil || library.filter.active
             || library.searchActive || library.comparing)
     }
 
@@ -120,10 +125,13 @@ struct Browser: View {
     }
 
     private var exportPage: Bool { library.mode == .export && !library.inBin && !library.folders.isEmpty }
-    private var showsLayoutPicker: Bool { library.mode != .dashboard && !library.quick }
-    private var showsPhotoEditing: Bool { library.mode != .dashboard && !library.inBin && !library.comparing }
+    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation && !library.quick }
+    private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
 
     private var subtitle: String {
+        if library.mode == .creation {
+            return studio.editing && !studio.project.photos.isEmpty ? "\(studio.project.photos.count) 张" : ""
+        }
         if !library.pending.isEmpty { return "正在写入 \(library.pending.count) 组星级…" }
         guard library.selected != nil else {
             return library.filter.active || library.searchActive ? "0 张" : ""
@@ -133,7 +141,9 @@ struct Browser: View {
 
     @ViewBuilder
     private func page(available: CGFloat) -> some View {
-        if library.mode == .dashboard {
+        if library.mode == .creation {
+            CreationPage(studio: studio, library: library, width: available)
+        } else if library.mode == .dashboard {
             AnalyticsDashboard(library: library)
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
@@ -228,7 +238,7 @@ struct Browser: View {
     }
 
     private func updatePreview() async {
-        guard !library.grid, !library.comparing, library.mode != .dashboard else { preview = nil; previewID = nil; return }
+        guard !library.grid, !library.comparing, library.mode != .dashboard, library.mode != .creation else { preview = nil; previewID = nil; return }
         guard let url = library.selected?.id else {
             previewID = nil
             preview = nil
@@ -247,6 +257,7 @@ struct Browser: View {
                 Text("快筛").tag(Library.Mode.quick)
                 Text("预览").tag(Library.Mode.preview)
                 Text("导出").tag(Library.Mode.export)
+                Text("创作").tag(Library.Mode.creation)
                 Text("看板").tag(Library.Mode.dashboard)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
         }.sharedBackgroundVisibility(.visible)
@@ -282,7 +293,9 @@ struct Browser: View {
                 .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
         }
-        if library.inBin && library.mode != .dashboard {
+        if library.mode == .creation {
+            CreationTools(studio: studio, library: library, compact: compact)
+        } else if library.inBin && library.mode != .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
                 Button("恢复", systemImage: "arrow.uturn.backward") {
@@ -325,7 +338,7 @@ struct Browser: View {
         if library.mode == .export && !library.inBin && library.folders.isEmpty {
             ToolbarItemGroup(placement: .primaryAction) { ActivityStatus(library: library) }
         }
-        if !exportPage {
+        if !exportPage && library.mode != .creation {
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ActivityTools(library: library)
         }
