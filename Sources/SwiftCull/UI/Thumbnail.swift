@@ -115,7 +115,7 @@ struct Thumbnail: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .accessibilityLabel(accessibilityText)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityAddTraits((selecting ? marked : selected) ? .isSelected : [])
             if burstCount > 1 {
                 if let onToggleBurst {
                     Button(action: onToggleBurst) { burstBadge }

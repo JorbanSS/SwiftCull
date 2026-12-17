@@ -1,0 +1,114 @@
+import SwiftUI
+
+/// Icon-only single/grid/compare layout control shared by preview and export pages.
+struct PhotoLayoutPicker: View {
+    let library: Library
+
+    var body: some View {
+        Picker("预览方式", selection: Binding(
+            get: { library.comparing ? 2 : (library.grid ? 1 : 0) },
+            set: { value in
+                if value == 2 { library.compareSelection() } else { library.grid = value == 1 }
+            }
+        )) {
+            Label("单图", systemImage: "photo").tag(0)
+            Label("网格", systemImage: "square.grid.3x3").tag(1)
+            if !library.inBin {
+                Label("对比", systemImage: "rectangle.split.2x1").tag(2)
+                    .disabled(!library.comparing && library.items.count < 2 && library.marked.count < 2)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelStyle(.iconOnly)
+        .labelsHidden()
+        .fixedSize()
+        .help(library.inBin ? "切换单图和网格" : "切换单图、网格或对比所选照片")
+        .accessibilityLabel("预览方式")
+    }
+}
+
+/// Photo-level editing actions. They target the current photo or every marked photo in a multi-selection.
+struct PhotoEditingToolbar: ToolbarContent {
+    let library: Library
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .principal) {
+            Button("顺时针旋转", systemImage: "rotate.right") {
+                library.transformCurrent(.rotate)
+            }
+            .help(library.selecting ? "顺时针旋转所选的 \(library.marked.count) 张照片" : "顺时针旋转 90°")
+            .disabled(!library.canEditSelection)
+            Button("水平翻转", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                library.transformCurrent(.horizontal)
+            }
+            .help(library.selecting ? "水平翻转所选的 \(library.marked.count) 张照片" : "水平翻转")
+            .disabled(!library.canEditSelection)
+            Button("竖直翻转", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
+                library.transformCurrent(.vertical)
+            }
+            .help(library.selecting ? "竖直翻转所选的 \(library.marked.count) 张照片" : "竖直翻转")
+            .disabled(!library.canEditSelection)
+        }
+        .sharedBackgroundVisibility(.visible)
+        ToolbarSpacer(.fixed, placement: .principal)
+
+        ToolbarItemGroup(placement: .principal) {
+            let stars = library.editRating
+            StarRating(stars: stars) { value in
+                library.rate(stars == value ? 0 : value)
+            }
+            .help(library.selecting ? "为所选的 \(library.marked.count) 张照片评星，再点同一颗星清零" : "给当前照片评星，再点同一颗星清零")
+            .disabled(!library.canEditSelection)
+        }
+        .sharedBackgroundVisibility(.visible)
+
+        ToolbarItemGroup(placement: .principal) {
+            let label = library.editLabel
+            Menu {
+                ForEach(PhotoColorLabel.allCases, id: \.self) { item in
+                    if let key = item.shortcutKey {
+                        Button {
+                            library.setLabel(item, for: library.labelTargets)
+                        } label: {
+                            Label(item.title, systemImage: label == item ? "checkmark.circle.fill" : "circle.fill")
+                        }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: [])
+                    } else {
+                        Button {
+                            library.setLabel(item, for: library.labelTargets)
+                        } label: {
+                            Label(item.title, systemImage: label == item ? "checkmark.circle.fill" : "circle.fill")
+                        }
+                    }
+                }
+                Divider()
+                Button("无标签") { library.setLabel(nil, for: library.labelTargets) }
+                    .disabled(!library.hasEditLabel)
+            } label: {
+                Label("颜色标签", systemImage: label == nil ? "circle.dashed" : "circle.fill")
+                    .foregroundStyle(label?.swatch ?? Color.secondary)
+            }
+            .help("设置颜色标签，按通用 xmp:Label 写入同名 XMP 侧车")
+            .disabled(!library.canEditSelection)
+
+            let flag = library.editFlag
+            Menu {
+                Button("标为选取") { library.setFlag(.picked, for: library.flagTargets) }
+                    .keyboardShortcut("p", modifiers: [])
+                Button("标为排除") { library.setFlag(.rejected, for: library.flagTargets) }
+                    .keyboardShortcut("x", modifiers: [])
+                Divider()
+                Button("取消旗标") { library.setFlag(.unflagged, for: library.flagTargets) }
+                    .keyboardShortcut("u", modifiers: [])
+                    .disabled(!library.hasEditFlag)
+            } label: {
+                Label("旗标", systemImage: flag == nil ? "flag"
+                      : (flag == .picked ? "flag.fill" : "flag.slash.fill"))
+                    .foregroundStyle(flag == .picked ? Color.green : (flag == .rejected ? Color.red : Color.secondary))
+            }
+            .help("设置 Lightroom 兼容旗标（xmpDM:pick）")
+            .disabled(!library.canEditSelection)
+        }
+        .sharedBackgroundVisibility(.visible)
+    }
+}

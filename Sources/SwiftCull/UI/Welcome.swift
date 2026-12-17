@@ -37,14 +37,21 @@ struct Welcome: View {
                 }
             }
             Spacer()
-            HStack(spacing: 12) {
-                Text("←  →  切换照片")
-                Text("1 – 5  评星")
-                Text("0  取消星级")
-                Text("⌫  移入回收站")
-            }.font(.callout).foregroundStyle(.secondary).padding(.bottom, 24).lineLimit(1).minimumScaleFactor(0.7)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(shortcuts, id: \.title) { item in
+                    ShortcutRow(title: item.title, keys: item.keys)
+                }
+            }
+            .frame(width: 190, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.trailing, 24)
+            .padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var shortcuts: [(title: String, keys: String)] {
+        [("切换照片", "← →"), ("评星", "1 – 5"), ("取消星级", "0"), ("移入回收站", "⌫")]
     }
 
     private var title: String {

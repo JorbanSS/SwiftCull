@@ -6,6 +6,10 @@ struct FileFingerprint: Codable, Equatable, Sendable {
     let modifiedSeconds: Int64
     let modifiedNanoseconds: Int64
 
+    func cacheKey(for url: URL, version: String) -> String {
+        FileHash.digest("\(version)|\(inode)|\(size)|\(modifiedSeconds)|\(modifiedNanoseconds)|\(RecycleBin.cachePath(for: url))")
+    }
+
     static func read(_ url: URL) -> FileFingerprint? {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
@@ -24,6 +28,7 @@ struct MetadataRecord: Codable, Sendable {
     var flag: PhotoFlag? = nil
     var sidecarChecked: Bool? = nil
     var sidecarFingerprint: FileFingerprint? = nil
+    var burstID: URL? = nil
 }
 
 /// Persists EXIF/rating results keyed by path and file fingerprint so unchanged

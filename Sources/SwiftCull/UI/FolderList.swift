@@ -49,8 +49,7 @@ struct FolderList: View {
                             while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
                             library.chooseFolder()
                         }
-                    }
-                    .help("添加文件夹 ⌘O")
+                    }.help("添加文件夹")
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)

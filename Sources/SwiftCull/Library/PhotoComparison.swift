@@ -18,4 +18,5 @@ struct PhotoComparison: Equatable, Sendable {
     var kept: Set<URL> = []
     var cursor = 0
     var count: Int
+    var candidateCount: Int { pool.count - (pinned == nil ? 0 : 1) }
 }

@@ -1,5 +1,4 @@
 import CoreGraphics
-import CryptoKit
 import Foundation
 import Vision
 
@@ -50,11 +49,7 @@ struct SearchIndexStore: Sendable {
 
     /// Shares the thumbnail cache fingerprint so edits or replaces invalidate old annotations.
     static func key(for url: URL) -> String? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        let time = info.st_mtimespec
-        let id = "s\(Record.currentVersion)|\(info.st_ino)|\(info.st_size)|\(time.tv_sec)|\(time.tv_nsec)|\(url.path)"
-        return SHA256Hex.digest(id)
+        FileFingerprint.read(url)?.cacheKey(for: url, version: "s\(Record.currentVersion)")
     }
 
     private func file(for key: String) -> URL {
@@ -132,14 +127,6 @@ struct SearchIndexStore: Sendable {
             total -= entry.bytes
             if total < limit * 9 / 10 { break }
         }
-    }
-}
-
-private enum SHA256Hex {
-    static func digest(_ text: String) -> String {
-        // CryptoKit is available on macOS 10.15+.
-        let hash = SHA256.hash(data: Data(text.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
     }
 }
 

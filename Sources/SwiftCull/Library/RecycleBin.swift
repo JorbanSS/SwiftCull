@@ -30,6 +30,17 @@ enum RecycleBin {
         UUID(uuidString: String(folder.lastPathComponent.suffix(36))) != nil
     }
 
+    /// A move into our bin preserves the inode, size and modification time. Keep the original
+    /// path component of cache keys too, without changing how files are opened or validated.
+    static func cachePath(for url: URL) -> String {
+        let path = url.path
+        guard path.contains("/\(name)/") else { return path }
+        let folder = url.deletingLastPathComponent()
+        guard validEntry(folder) else { return path }
+        return folder.deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: url.lastPathComponent, directoryHint: .notDirectory).path
+    }
+
     static func discard(_ photo: Photo) throws -> Photo {
         let bin = photo.preview.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)

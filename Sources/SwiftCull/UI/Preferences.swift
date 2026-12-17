@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Preferences: View {
     let library: Library
-    @AppStorage("animateDeletion") private var animate = true
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
@@ -69,7 +68,6 @@ struct Preferences: View {
             }
             Section("浏览") {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
-                Toggle("网格移入回收站时播放动效", isOn: $animate)
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Toggle("自动折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                                  set: { library.collapseBursts = $0 }))

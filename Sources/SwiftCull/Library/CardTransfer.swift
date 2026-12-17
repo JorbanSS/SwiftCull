@@ -90,7 +90,11 @@ final class CardTransfer {
     @ObservationIgnored private var metadataTask: Task<Void, Never>?
     @ObservationIgnored private var cameraSession: CameraSession?
     @ObservationIgnored private var selectedCameraID: String?
-    @ObservationIgnored private var cameraThumbnails: [String: CGImage] = [:]
+    @ObservationIgnored private let cameraThumbnails: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 40 * 1024 * 1024
+        return cache
+    }()
     @ObservationIgnored private let historyURL: URL
     @ObservationIgnored private var sourceIdentity: String?
     @ObservationIgnored private var sourceSignature: String?
@@ -177,7 +181,7 @@ final class CardTransfer {
         metadataTask?.cancel()
         cameraSession?.stop()
         cameraSession = nil
-        cameraThumbnails = [:]
+        cameraThumbnails.removeAllObjects()
     }
 
     var sourceHelp: String {
@@ -186,10 +190,12 @@ final class CardTransfer {
     }
 
     func cameraThumbnail(for entry: CameraSession.Entry) async -> CGImage? {
-        if let ready = cameraThumbnails[entry.id] { return ready }
+        if let ready = cameraThumbnails.object(forKey: entry.id as NSString) { return ready }
         guard isCamera, let session = cameraSession else { return nil }
         let image = await session.thumbnail(for: entry.preview)
-        if let image { cameraThumbnails[entry.id] = image }
+        if let image, !Task.isCancelled, isCamera {
+            cameraThumbnails.setObject(image, forKey: entry.id as NSString, cost: image.bytesPerRow * image.height)
+        }
         return image
     }
 
@@ -217,7 +223,7 @@ final class CardTransfer {
         isCamera = false
         cameraEntries = []
         cameraMatches = []
-        cameraThumbnails = [:]
+        cameraThumbnails.removeAllObjects()
         failedPhotos = []
         failedCameraEntries = []
         previousCopies = []
@@ -316,7 +322,7 @@ final class CardTransfer {
         catalog = Catalog()
         captures = [:]; ratings = [:]; fileEntries = [:]
         cameraEntries = []; cameraMatches = []; matches = []
-        cameraThumbnails = [:]
+        cameraThumbnails.removeAllObjects()
         cameras = []; lenses = []; days = []
         filter = PhotoFilter()
         onlyNew = true

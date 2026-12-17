@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Reads and decodes run concurrently. Writes, size checks and cleanup share one FIFO.
@@ -16,6 +15,12 @@ final class DiskCache {
     private let queue = DispatchQueue(label: "SwiftCull.disk-cache", qos: .utility)
     private var generations: [Kind: Int] = [:]
     private var writes: [Kind: Int] = [:]
+    private struct Request: Hashable {
+        let url: URL
+        let kind: Kind
+        let generation: Int
+    }
+    private var loading: [Request: Task<Preview?, Never>] = [:]
     private var encoding = 0
     private(set) var hits: [Kind: Int] = [:]
 
@@ -23,8 +28,18 @@ final class DiskCache {
         self.root = root
     }
 
+    // Grid, comparison, indexer and import warming can request the same decode concurrently.
     func load(_ url: URL, kind: Kind) async -> Preview? {
-        let generation = generations[kind, default: 0]
+        guard !Task.isCancelled else { return nil }
+        let request = Request(url: url, kind: kind, generation: generations[kind, default: 0])
+        if let task = loading[request] { return await task.value }
+        let task = Task { await decode(url, kind: kind, generation: request.generation) }
+        loading[request] = task
+        defer { loading[request] = nil }
+        return await task.value
+    }
+
+    private func decode(_ url: URL, kind: Kind, generation: Int) async -> Preview? {
         let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
         guard let result = await Self.read(url, directory: directory, small: kind == .thumbnails),
               !Task.isCancelled else { return nil }
@@ -57,20 +72,33 @@ final class DiskCache {
         return result.preview
     }
 
-    /// Returns URLs that do not yet have a cache file for this kind.
-    func missing(_ urls: [URL], kind: Kind) async -> Set<URL> {
-        let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
-        let small = kind == .thumbnails
-        return await Task.detached(priority: .utility) {
-            var result = Set<URL>()
-            let fm = FileManager.default
-            for url in urls {
-                guard let key = Self.key(for: url, small: small) else { continue }
+    struct Missing: Sendable {
+        let url: URL
+        let thumbnail: Bool
+        let preview: Bool
+    }
+
+    /// One stat per original, off the main actor. A cancelled import stops its scan immediately.
+    @concurrent
+    func missing(_ photos: [Photo]) async -> [Missing] {
+        let thumbnails = root.appending(path: Kind.thumbnails.rawValue, directoryHint: .isDirectory)
+        let previews = root.appending(path: Kind.previews.rawValue, directoryHint: .isDirectory)
+        let fm = FileManager.default
+        var result: [Missing] = []
+        for photo in photos {
+            guard !Task.isCancelled else { return [] }
+            let url = photo.id
+            guard let fingerprint = FileFingerprint.read(url) else { continue }
+            func absent(_ directory: URL, small: Bool) -> Bool {
+                let key = Self.key(for: url, fingerprint: fingerprint, small: small)
                 let file = directory.appending(path: key + ".scache", directoryHint: .notDirectory)
-                if !fm.fileExists(atPath: file.path) { result.insert(url) }
+                return !fm.fileExists(atPath: file.path)
             }
-            return result
-        }.value
+            let thumbnail = absent(thumbnails, small: true)
+            let preview = absent(previews, small: false)
+            if thumbnail || preview { result.append(Missing(url: url, thumbnail: thumbnail, preview: preview)) }
+        }
+        return result
     }
 
     func warm(_ url: URL, kind: Kind) async {
@@ -105,11 +133,11 @@ final class DiskCache {
     }
 
     private nonisolated static func key(for url: URL, small: Bool) -> String? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        let time = info.st_mtimespec
-        let id = (small ? "v3" : "v2") + "|\(info.st_ino)|\(info.st_size)|\(time.tv_sec)|\(time.tv_nsec)|\(url.path)"
-        return SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+        FileFingerprint.read(url).map { key(for: url, fingerprint: $0, small: small) }
+    }
+
+    private nonisolated static func key(for url: URL, fingerprint: FileFingerprint, small: Bool) -> String {
+        fingerprint.cacheKey(for: url, version: small ? "v3" : "v2")
     }
 
     private nonisolated static func files(_ folder: URL) throws -> [(url: URL, bytes: Int64, date: Date)] {
