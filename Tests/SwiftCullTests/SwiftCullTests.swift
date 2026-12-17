@@ -2251,6 +2251,138 @@ private func settle(_ library: Library) async throws {
     #expect(try SidecarStore.read(at: SidecarStore.url(for: photo)).colorLabel == nil)
 }
 
+@Test func addressBatchWritePreservesOtherFieldsAndReportsPartialFailure() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    var photos: [Photo] = []
+    var originals: [URL: Data] = [:]
+    for index in 0..<20 {
+        let url = try f.jpeg("batch-\(index).jpg")
+        photos.append(Photo(preview: url))
+        originals[url] = try Data(contentsOf: url)
+    }
+    try RatingStore.write(4, to: photos[0])
+    let bad = photos[19]
+    let badSidecar = SidecarStore.url(for: bad)
+    try FileManager.default.createDirectory(at: badSidecar, withIntermediateDirectories: false)
+
+    let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
+                               latitude: 24.438, longitude: 118.096)
+    let clock = ContinuousClock()
+    let start = clock.now
+    let failures = PhotoAddressStore.write(address, to: photos)
+    print("20-photo batch address write:", start.duration(to: clock.now))
+
+    #expect(failures.count == 1 && failures.first?.photo.id == bad.id)
+    let written = try PhotoAddressStore.read(Array(photos.dropLast()).map(\.preview))
+    #expect(written.count == 19)
+    for photo in photos.dropLast() {
+        let meta = try #require(written[photo.preview])
+        #expect(meta.location == address.formatted)
+        #expect(abs((meta.latitude ?? 0) - 24.438) < 0.00001)
+        #expect(abs((meta.longitude ?? 0) - 118.096) < 0.00001)
+        #expect(try Data(contentsOf: photo.preview) == originals[photo.preview])
+    }
+    let firstMeta = try SidecarStore.read(at: SidecarStore.url(for: photos[0]))
+    #expect(firstMeta.rating == 4 && firstMeta.location == address.formatted)
+    #expect(throws: (any Error).self) { try SidecarStore.read(at: badSidecar) }
+}
+
+@Test @MainActor func metadataConflictRequiresUserChoiceAndPersistsResolution() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("conflict.jpg")
+    let same = try f.jpeg("same.jpg")
+    _ = try PhotoMetadata.run([
+        "-overwrite_original", "-IFD0:Rating=2", "-XMP-xmp:Rating=2",
+        "-XMP-xmp:Label=Blue", "-XMP-xmpDM:pick=1"
+    ], files: [jpg])
+    let sidecar = jpg.deletingPathExtension().appendingPathExtension("xmp")
+    _ = try PhotoMetadata.run([
+        "-overwrite_original", "-XMP-xmp:Rating=5", "-XMP-xmp:Label=Red",
+        "-XMP-xmpDM:pick=-1"
+    ], files: [sidecar])
+    _ = try PhotoMetadata.run(["-overwrite_original", "-IFD0:Rating=3"], files: [same])
+    let sameSidecar = same.deletingPathExtension().appendingPathExtension("xmp")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=3"], files: [sameSidecar])
+
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.readingRatings {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+
+    let conflict = try #require(library.metadataConflicts.first(where: { $0.photo.id == jpg }))
+    #expect(library.metadataConflicts.count == 1)
+    #expect(conflict.rating == MetadataConflictValue(sidecar: 5, embedded: 2))
+    #expect(conflict.label == MetadataConflictValue(sidecar: .red, embedded: .blue))
+    #expect(conflict.flag == MetadataConflictValue(sidecar: .rejected, embedded: .picked))
+    #expect(library.showMetadataConflicts)
+    #expect(library.ratings[jpg] == 5 && library.labels[jpg] == .red && library.flags[jpg] == .rejected)
+
+    try await library.resolveMetadataConflicts([
+        jpg: [.rating: .sidecar, .label: .embedded, .flag: .embedded]
+    ])
+    #expect(library.metadataConflicts.isEmpty)
+    #expect(library.ratings[jpg] == 5 && library.labels[jpg] == .blue && library.flags[jpg] == .picked)
+    #expect(library.workspace.metadataResolutions?[jpg.path]?.rating != nil)
+    #expect(library.workspace.metadataResolutions?[jpg.path]?.label == nil)
+    #expect(library.workspace.metadataResolutions?[jpg.path]?.flag == nil)
+    let resolved = try SidecarStore.read(at: sidecar)
+    #expect(resolved.rating == 5 && resolved.colorLabel == .blue && resolved.flag == .picked)
+
+    library.finish()
+    let reopened = f.library()
+    defer { reopened.finish() }
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    while reopened.readingRatings {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(reopened.metadataConflicts.isEmpty)
+    #expect(reopened.ratings[jpg] == 5 && reopened.labels[jpg] == .blue && reopened.flags[jpg] == .picked)
+}
+
+@Test @MainActor func metadataConflictKeepSidecarDoesNotRewritePacket() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let jpg = try f.jpeg("keep.jpg")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-IFD0:Rating=2", "-XMP-xmp:Rating=2"], files: [jpg])
+    let sidecar = jpg.deletingPathExtension().appendingPathExtension("xmp")
+    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=5"], files: [sidecar])
+    let before = try Data(contentsOf: sidecar)
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.readingRatings {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.metadataConflicts.count == 1)
+    try await library.resolveMetadataConflicts([jpg: [.rating: .sidecar]])
+    #expect(library.metadataConflicts.isEmpty)
+    #expect(try Data(contentsOf: sidecar) == before)
+    #expect(try SidecarStore.read(at: sidecar).rating == 5)
+}
+
+@Test func insertedDevicesOnlyReportNewIDs() {
+    let volume = CardTransfer.Device(id: "volume:/Volumes/CARD", name: "CARD", kind: .volume,
+                                     volume: URL(filePath: "/Volumes/CARD", directoryHint: .isDirectory),
+                                     cameraID: nil)
+    let camera = CardTransfer.Device(id: "camera:cam", name: "USB 相机", kind: .camera,
+                                     volume: nil, cameraID: "cam")
+    #expect(CardTransfer.newDevices(previous: nil, current: [volume, camera]).isEmpty)
+    #expect(CardTransfer.newDevices(previous: [volume.id], current: [volume, camera]).map(\.id) == [camera.id])
+    #expect(CardTransfer.newDevices(previous: [volume.id, camera.id], current: [camera]).isEmpty)
+}
+
 @Test func fileHashDetectsChanges() throws {
     let f = try Fixture()
     defer { f.remove() }
