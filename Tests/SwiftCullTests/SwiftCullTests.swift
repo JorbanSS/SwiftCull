@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import CoreGraphics
@@ -1599,6 +1600,81 @@ private func settle(_ library: Library) async throws {
     #expect(second.skippedCopied == 0)
 }
 
+@Test @MainActor func shareRecordsSuccessOnlyOnceAndCleansUpCancellation() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let sharer = AirDropSharer()
+    let cancelled = NSSharingService(title: "Cancel", image: NSImage(), alternateImage: nil) {}
+    let completed = NSSharingService(title: "Complete", image: NSImage(), alternateImage: nil) {}
+    var count = 0
+    let first = f.root.appending(path: "cancelled", directoryHint: .isDirectory)
+    let second = f.root.appending(path: "completed", directoryHint: .isDirectory)
+    for folder in [first, second] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    }
+    sharer.track(cancelled, cleanup: first) { count += 1 }
+    sharer.sharingService(cancelled, didFailToShareItems: [], error: CocoaError(.userCancelled))
+    #expect(!FileManager.default.fileExists(atPath: first.path))
+    sharer.track(completed, cleanup: second) { count += 1 }
+    sharer.sharingService(cancelled, didShareItems: [])
+    #expect(count == 0)
+    #expect(FileManager.default.fileExists(atPath: second.path))
+    sharer.sharingService(completed, didShareItems: [])
+    sharer.sharingService(completed, didShareItems: [])
+    #expect(count == 1)
+    #expect(!FileManager.default.fileExists(atPath: second.path))
+}
+
+@Test func staleMigrationKeepsNewerRating() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let photo = Photo(preview: try f.jpeg("migration.jpg"))
+    try RatingStore.write(5, to: photo)
+    try SidecarStore.migrate(photo, expected: nil,
+                             arguments: SidecarStore.arguments(for: SidecarMetadata(rating: 1))) { _ in
+        Issue.record("A stale scan must not replace the new XMP file")
+    }
+    let saved = try SidecarStore.read(at: SidecarStore.url(for: photo))
+    #expect(saved.rating == 5)
+}
+
+@Test @MainActor func concurrentMetadataEditsPreserveAllFieldsAndBlockMoves() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    _ = try f.jpeg("a.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let photo = try #require(library.selected)
+    library.setLabel(.red, for: photo)
+    #expect(!library.canDiscard(photo))
+    #expect(!library.canCleanupRAW)
+    library.setFlag(.picked, for: photo)
+    library.rate(4, for: photo)
+    library.discard(photo: photo)
+    try await settle(library)
+    #expect(library.canDiscard(photo))
+    let metadata = try SidecarStore.read(at: SidecarStore.url(for: photo))
+    #expect(metadata.rating == 4)
+    #expect(metadata.colorLabel == .red)
+    #expect(metadata.flag == .picked)
+
+    // Replacing the packet with a directory forces a deterministic write failure.
+    let packet = SidecarStore.url(for: photo)
+    try FileManager.default.removeItem(at: packet)
+    try FileManager.default.createDirectory(at: packet, withIntermediateDirectories: false)
+    library.setFlag(.rejected, for: photo)
+    #expect(!library.canDiscard(photo))
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.issue != nil)
+    #expect(library.flags[photo.id] == .picked)
+}
+
 @Test @MainActor func cleanupRAWKeepsJPEGAndRestoresCompanion() async throws {
     let f = try Fixture()
     defer { f.remove() }
@@ -1619,7 +1695,7 @@ private func settle(_ library: Library) async throws {
     #expect(library.filteredRAWTargets.count == 1)
     library.filter = PhotoFilter()
 
-    library.cleanupRAW([paired])
+    library.cleanupRAW([paired, paired])
     try await settle(library)
     #expect(FileManager.default.fileExists(atPath: jpeg.path))
     #expect(!FileManager.default.fileExists(atPath: raw.path))
@@ -1629,6 +1705,8 @@ private func settle(_ library: Library) async throws {
     let discarded = try #require(library.discarded.first)
     #expect(discarded.id.path.contains(".SwiftCull-Trash"))
     #expect(library.storage.bin.count == 1)
+    #expect(library.allPhotos == library.photos)
+    #expect(library.allDiscarded == library.discarded)
     #expect(library.storage.bin.bytes == rawSize)
     #expect(library.storage.total.bytes == beforeTotal - rawSize)
 
@@ -1637,6 +1715,8 @@ private func settle(_ library: Library) async throws {
     #expect(FileManager.default.fileExists(atPath: raw.path))
     #expect(library.discarded.isEmpty)
     #expect(library.photos.first { $0.id == jpeg }?.raw == raw)
+    #expect(library.allPhotos == library.photos)
+    #expect(library.allDiscarded.isEmpty)
     #expect(library.storage.total.bytes == beforeTotal)
     #expect(library.storage.bin.bytes == 0)
 }

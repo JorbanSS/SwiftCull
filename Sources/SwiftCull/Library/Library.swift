@@ -10,11 +10,13 @@ struct AddressRequest: Identifiable, Sendable {
 private struct LabelChange: Sendable {
     let id = UUID()
     let value: PhotoColorLabel?
+    var committed: PhotoColorLabel?
 }
 
 private struct FlagChange: Sendable {
     let id = UUID()
     let value: PhotoFlag
+    var committed: PhotoFlag?
 }
 
 @Observable @MainActor
@@ -71,11 +73,11 @@ final class Library {
     private(set) var pending: [URL: Int] = [:]
     private(set) var ratings: [URL: Int] = [:]
     private(set) var labels: [URL: PhotoColorLabel] = [:]
-    @ObservationIgnored private var pendingLabels: [URL: LabelChange] = [:]
+    private var pendingLabels: [URL: LabelChange] = [:]
     @ObservationIgnored private var labelWriter: Task<Void, Never>?
     @ObservationIgnored private var labelVersion: [URL: Int] = [:]
     private(set) var flags: [URL: PhotoFlag] = [:]
-    @ObservationIgnored private var pendingFlags: [URL: FlagChange] = [:]
+    private var pendingFlags: [URL: FlagChange] = [:]
     @ObservationIgnored private var flagWriter: Task<Void, Never>?
     @ObservationIgnored private var flagVersion: [URL: Int] = [:]
     private(set) var cache: PreviewCache
@@ -88,6 +90,7 @@ final class Library {
             quickFinished = false
             decision = nil
             if mode != .quick { quickHintPhoto = nil }
+            if mode != .preview { comparison = nil }
             let keep = selected?.id
             let changed = updateBurstVisibility()
             if changed {
@@ -441,24 +444,26 @@ final class Library {
     // Importing runs in the background. Adding, browsing or removing can restart the scan.
     var canImport: Bool { !busy && !exporting }
     var canMove: Bool {
-        guard !quickFinished, let selected else { return false }
+        guard !comparing, mode != .dashboard, !quickFinished, let selected else { return false }
         return canDiscard(selected)
     }
     func canDiscard(_ photo: Photo) -> Bool {
         (!moving || drainingTrash) && !addressWriting && !exporting && pending[photo.id] == nil
+            && pendingLabels[photo.id] == nil && pendingFlags[photo.id] == nil
     }
     var canDeletePermanently: Bool {
-        inBin && selected != nil && !moving && !addressWriting && !importing && !exporting
+        inBin && mode != .dashboard && selected != nil && !busy && !importing
     }
     func canRate(_ photo: Photo?) -> Bool {
         guard photo != nil else { return false }
         return !quickFinished && !inBin && !moving && !addressWriting && !exporting
     }
-    var canRate: Bool { canRate(selected) }
-    var addressTargets: [Photo] {
-        guard !inBin else { return [] }
-        if selecting { return photos.filter { marked.contains($0.id) } }
-        return selected.map { [$0] } ?? []
+    var canRate: Bool { !comparing && mode != .dashboard && canRate(selected) }
+    var addressTargets: [Photo] { metadataTargets }
+
+    private var metadataTargets: [Photo] {
+        guard !inBin, !comparing, mode != .dashboard else { return [] }
+        return selecting ? exportPhotos : selected.map { [$0] } ?? []
     }
 
     func address(for photo: Photo) -> PhotoAddress? {
@@ -852,14 +857,13 @@ final class Library {
         var hasher = Hasher()
         hasher.combine(allPhotos.count)
         hasher.combine(allDiscarded.count)
-        let kept = allPhotos.sorted { $0.id.path < $1.id.path }
-        let discarded = allDiscarded.sorted { $0.id.path < $1.id.path }
-        for photo in kept {
+        // Reordering may invalidate the snapshot. Avoid sorting on the main actor.
+        for photo in allPhotos {
             hasher.combine(photo.id.path)
             hasher.combine(0)
             combineAnalyticsFields(photo, into: &hasher)
         }
-        for photo in discarded {
+        for photo in allDiscarded {
             hasher.combine(photo.id.path)
             hasher.combine(1)
             combineAnalyticsFields(photo, into: &hasher)
@@ -873,13 +877,13 @@ final class Library {
         hasher.combine(storage.bin.count)
         hasher.combine(storage.total.bytes)
         hasher.combine(storage.total.count)
-        for path in exportedPaths.sorted() { hasher.combine(path) }
+        hasher.combine(exportedPaths)
         return hasher.finalize()
     }
 
     private func combineAnalyticsFields(_ photo: Photo, into hasher: inout Hasher) {
         hasher.combine(storage.sizes[photo.id] ?? 0)
-        hasher.combine(ratings[photo.id])
+        hasher.combine(pending[photo.id] ?? ratings[photo.id])
         if let capture = captures[photo.id] {
             hasher.combine(capture.camera)
             hasher.combine(capture.lens)
@@ -1010,6 +1014,9 @@ final class Library {
         }
         readingRatings = true
         let store = metadataStore
+        // Capture before the first suspension, including cache reads and earlier chunks.
+        let labelVersions = labelVersion
+        let flagVersions = flagVersion
         readTask = Task {
             var addressesChanged = false
             defer {
@@ -1049,7 +1056,8 @@ final class Library {
                    record.fingerprint == fingerprint,
                    record.sidecarChecked == true,
                    record.sidecarFingerprint == currentSidecar {
-                    apply(record, to: photo)
+                    apply(record, to: photo, labelVersionAtStart: labelVersions[photo.id],
+                          flagVersionAtStart: flagVersions[photo.id])
                 } else {
                     misses.append(photo)
                     if let fingerprint = fingerprints[key] { missFingerprints[key] = fingerprint }
@@ -1065,8 +1073,6 @@ final class Library {
                 let chunk = Array(misses[start..<min(start + 96, misses.count)])
                 let batchURLs = chunk.map(\.preview)
                 let storedAddresses = workspace.addresses ?? [:]
-                let labelVersions = Dictionary(uniqueKeysWithValues: chunk.map { ($0.id, labelVersion[$0.id] ?? 0) })
-                let flagVersions = Dictionary(uniqueKeysWithValues: chunk.map { ($0.id, flagVersion[$0.id] ?? 0) })
                 do {
                     let outcome = try await Task.detached(priority: .utility) { () -> (SidecarMigrator.Batch, [URL: SidecarMetadata]) in
                         let batch = try RatingStore.readBatch(batchURLs)
@@ -1134,7 +1140,11 @@ final class Library {
                     var wroteRecords = false
                     for photo in chunk {
                         let key = photo.preview.path
-                        guard let fingerprint = missFingerprints[key],
+                        guard pending[photo.id] == nil, !written.contains(photo.id),
+                              pendingLabels[photo.id] == nil, pendingFlags[photo.id] == nil,
+                              labelVersion[photo.id] == labelVersions[photo.id],
+                              flagVersion[photo.id] == flagVersions[photo.id],
+                              let fingerprint = missFingerprints[key],
                               let capture = batch.captures[photo.preview],
                               let rating = batch.ratings[photo.preview] else { continue }
                         let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
@@ -1156,13 +1166,18 @@ final class Library {
         }
     }
 
-    private func apply(_ record: MetadataRecord, to photo: Photo) {
+    private func apply(_ record: MetadataRecord, to photo: Photo,
+                       labelVersionAtStart: Int?, flagVersionAtStart: Int?) {
         captures[photo.id] = record.capture
         if pending[photo.id] == nil, !written.contains(photo.id) {
             ratings[photo.id] = record.rating
         }
-        if let label = record.label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
-        if let flag = record.flag, flag != .unflagged { flags[photo.id] = flag } else { flags.removeValue(forKey: photo.id) }
+        if labelVersion[photo.id] == labelVersionAtStart, pendingLabels[photo.id] == nil {
+            labels[photo.id] = record.label
+        }
+        if flagVersion[photo.id] == flagVersionAtStart, pendingFlags[photo.id] == nil {
+            flags[photo.id] = record.flag == .unflagged ? nil : record.flag
+        }
     }
 
     private func saveMetadataCache() {
@@ -1232,7 +1247,7 @@ final class Library {
     }
 
     func toggleBin() {
-        guard !moving, !addressWriting, !importing, !exporting else { return }
+        guard !busy, !importing else { return }
         endSelection()
         filter = PhotoFilter()
         clearVisualState()
@@ -1248,7 +1263,7 @@ final class Library {
     }
 
     func rate(_ stars: Int) {
-        guard let photo = selected else { return }
+        guard canRate, let photo = selected else { return }
         rate(stars, for: photo)
     }
 
@@ -1276,6 +1291,7 @@ final class Library {
                     updateMetadataRecordAfterWrite(item, rating: value)
                     scheduleAnalytics()
                 } catch {
+                    scheduleAnalytics()
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
                 if pending[url] == value { pending[url] = nil }
@@ -1285,11 +1301,7 @@ final class Library {
         }
     }
 
-    var labelTargets: [Photo] {
-        guard !inBin else { return [] }
-        if selecting { return photos.filter { marked.contains($0.id) } }
-        return selected.map { [$0] } ?? []
-    }
+    var labelTargets: [Photo] { metadataTargets }
 
     func setLabel(_ label: PhotoColorLabel?, for targets: [Photo]) {
         for photo in targets { setLabel(label, for: photo) }
@@ -1305,14 +1317,15 @@ final class Library {
 
     func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              photos.contains(where: { $0.id == photo.id }) else { return }
-        if let label { labels[photo.id] = label } else { labels.removeValue(forKey: photo.id) }
+              allPhotos.contains(where: { $0.id == photo.id }) else { return }
+        let committed = pendingLabels[photo.id].map { $0.committed } ?? labels[photo.id]
+        pendingLabels[photo.id] = LabelChange(value: label, committed: committed)
+        labels[photo.id] = label
         labelVersion[photo.id, default: 0] += 1
-        pendingLabels[photo.id] = LabelChange(value: label)
         guard labelWriter == nil else { return }
         labelWriter = Task {
             while let (url, change) = pendingLabels.first {
-                guard let item = photos.first(where: { $0.id == url }) else {
+                guard let item = allPhotos.first(where: { $0.id == url }) else {
                     pendingLabels.removeValue(forKey: url)
                     continue
                 }
@@ -1321,7 +1334,9 @@ final class Library {
                         try PhotoLabelStore.write(change.value, to: item)
                     }.value
                     invalidateMetadataRecord(for: item)
+                    pendingLabels[url]?.committed = change.value
                 } catch {
+                    if pendingLabels[url]?.id == change.id { labels[url] = change.committed }
                     issue = "\(item.name) 颜色标签写入失败。\n\(error.localizedDescription)"
                 }
                 if pendingLabels[url]?.id == change.id { pendingLabels.removeValue(forKey: url) }
@@ -1330,11 +1345,7 @@ final class Library {
         }
     }
 
-    var flagTargets: [Photo] {
-        guard !inBin else { return [] }
-        if selecting { return photos.filter { marked.contains($0.id) } }
-        return selected.map { [$0] } ?? []
-    }
+    var flagTargets: [Photo] { metadataTargets }
 
     func setFlag(_ flag: PhotoFlag, for targets: [Photo]) {
         for photo in targets { setFlag(flag, for: photo) }
@@ -1342,14 +1353,15 @@ final class Library {
 
     func setFlag(_ flag: PhotoFlag, for photo: Photo) {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              photos.contains(where: { $0.id == photo.id }) else { return }
-        if flag == .unflagged { flags.removeValue(forKey: photo.id) } else { flags[photo.id] = flag }
+              allPhotos.contains(where: { $0.id == photo.id }) else { return }
+        let committed = pendingFlags[photo.id].map { $0.committed } ?? flags[photo.id]
+        pendingFlags[photo.id] = FlagChange(value: flag, committed: committed)
+        flags[photo.id] = flag == .unflagged ? nil : flag
         flagVersion[photo.id, default: 0] += 1
-        pendingFlags[photo.id] = FlagChange(value: flag)
         guard flagWriter == nil else { return }
         flagWriter = Task {
             while let (url, change) = pendingFlags.first {
-                guard let item = photos.first(where: { $0.id == url }) else {
+                guard let item = allPhotos.first(where: { $0.id == url }) else {
                     pendingFlags.removeValue(forKey: url)
                     continue
                 }
@@ -1358,7 +1370,9 @@ final class Library {
                         try PhotoFlagStore.write(change.value, to: item)
                     }.value
                     invalidateMetadataRecord(for: item)
+                    pendingFlags[url]?.committed = change.value == .unflagged ? nil : change.value
                 } catch {
+                    if pendingFlags[url]?.id == change.id { flags[url] = change.committed }
                     issue = "\(item.name) 旗标写入失败。\n\(error.localizedDescription)"
                 }
                 if pendingFlags[url]?.id == change.id { pendingFlags.removeValue(forKey: url) }
@@ -1385,7 +1399,7 @@ final class Library {
     private var drainingTrash = false
 
     func discard(animate: Bool) {
-        guard let photo = selected else { return }
+        guard canMove, let photo = selected else { return }
         discard(photo: photo, animate: animate)
     }
 
@@ -1469,6 +1483,10 @@ final class Library {
 
     var filteredRAWTargets: [Photo] {
         guard !inBin, filter.active || searchActive else { return [] }
+        if visualSearchActive {
+            let visible = Set(currentResults.map(\.id))
+            return photos.filter { $0.raw != nil && visible.contains($0.id) }
+        }
         return currentResults.filter { $0.raw != nil }
     }
 
@@ -1485,33 +1503,32 @@ final class Library {
     }
 
     var canCleanupRAW: Bool {
-        !inBin && !moving && !addressWriting && !importing && !exporting && !photos.isEmpty
+        !inBin && !comparing && mode != .dashboard && !busy && !importing && !photos.isEmpty
     }
 
     /// Move only RAW companions of paired photos to the recycle bin, leaving JPEG files in place.
     func cleanupRAW(_ targets: [Photo]) {
         guard canCleanupRAW else { return }
-        var seen = Set<URL>()
-        var unique: [Photo] = []
-        for target in targets where target.raw != nil && !seen.contains(target.id) {
-            seen.insert(target.id)
-            if let current = photos.first(where: { $0.id == target.id }), current.raw != nil {
-                unique.append(current)
-            }
-        }
-        guard !unique.isEmpty else { return }
+        let requested = Set(targets.filter { $0.raw != nil }.map(\.id))
+        let slots = photos.indices.filter { photos[$0].raw != nil && requested.contains(photos[$0].id) }
+        guard !slots.isEmpty else { return }
+        let globalSlots = Dictionary(allPhotos.indices.map { (allPhotos[$0].id, $0) },
+                                     uniquingKeysWith: { first, _ in first })
         moving = true
         Task {
             var failures: [String] = []
-            for photo in unique {
+            for slot in slots {
                 if Task.isCancelled { break }
+                let photo = photos[slot]
                 do {
                     let outcome = try await Task.detached(priority: .userInitiated) {
                         try RecycleBin.discardRAW(photo)
                     }.value
                     guard let result = outcome else { continue }
-                    guard let slot = photos.firstIndex(where: { $0.id == photo.id }) else { continue }
                     photos[slot] = result.remaining
+                    if let global = globalSlots[photo.id] { allPhotos[global] = result.remaining }
+                    allDiscarded.insert(result.discarded, at: 0)
+                    invalidateMetadataRecord(for: photo)
                     discarded.insert(result.discarded, at: 0)
                     storage.detachRAW(from: photo, remaining: result.remaining, discarded: result.discarded)
                     fileRevision &+= 1
@@ -1520,6 +1537,8 @@ final class Library {
                 }
             }
             moving = false
+            scheduleAnalytics()
+            if visualSearchActive { refreshVisualMatches(rebuild: false) }
             if filter.active || searchActive {
                 rebuild(keeping: selected?.id, fallback: index)
             } else {
@@ -1533,7 +1552,7 @@ final class Library {
     }
 
     func restore(_ photo: Photo) {
-        guard !moving, !addressWriting, !importing, !exporting, discarded.contains(photo) else { return }
+        guard !busy, !importing, discarded.contains(photo) else { return }
         moving = true
         Task {
             defer { moving = false }
@@ -1552,6 +1571,13 @@ final class Library {
                         let previous = photos[slot]
                         let merged = Photo(preview: previous.preview, raw: original.preview)
                         photos[slot] = merged
+                        if let global = allPhotos.firstIndex(where: { $0.id == merged.id }) {
+                            allPhotos[global] = merged
+                        }
+                        allDiscarded.removeAll { $0.id == photo.id }
+                        invalidateMetadataRecord(for: previous)
+                        scheduleAnalytics()
+                        if visualSearchActive { refreshVisualMatches(rebuild: false) }
                         discarded.removeAll { $0 == photo }
                         savedIndices.removeValue(forKey: photo.id)
                         storage.mergeRestoredRAW(merged, previous: previous, discarded: photo)
@@ -1586,7 +1612,7 @@ final class Library {
     }
 
     func requestDeletePermanently(_ photo: Photo? = nil) {
-        guard inBin, let photo = photo ?? selected, discarded.contains(photo) else { return }
+        guard canDeletePermanently, let photo = photo ?? selected, discarded.contains(photo) else { return }
         deleteCandidate = photo
     }
 
@@ -1827,6 +1853,7 @@ final class Library {
     }
 
     func discardFromComparison(_ photo: Photo) {
+        guard comparison?.photos.contains(photo) == true else { return }
         discard(photo: photo)
     }
 
@@ -1844,6 +1871,7 @@ final class Library {
     private func removeComparisonPhoto(_ id: URL) {
         guard var state = comparison else { return }
         state.pool.removeAll { $0.id == id }
+        state.count = min(state.count, state.pool.count)
         state.kept.remove(id)
         if state.pinned == id {
             state.pinned = nil

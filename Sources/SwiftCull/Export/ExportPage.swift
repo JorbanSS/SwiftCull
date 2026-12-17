@@ -353,11 +353,6 @@ struct ExportPage: View {
             let result = await PhotoExporter.run(photos, format: format, destination: folder,
                                               transforms: library.workspace.transforms ?? [:], options: settings,
                                               naming: config.naming, captures: library.captures) { done = $0 }
-            if !result.cancelled, result.completed > 0 {
-                library.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
-                                     photos: result.completed, destination: "隔空投送")
-                library.recordExported(result.completedPhotos)
-            }
             job = nil
             guard !result.cancelled, result.files > 0 else {
                 library.exporting = false
@@ -379,7 +374,12 @@ struct ExportPage: View {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(120))
                 library.exporting = false
-                if AirDropSharer.shared.share(files, cleanup: folder) {
+                let started = AirDropSharer.shared.share(files, cleanup: folder) { [weak library = self.library] in
+                    library?.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
+                                          photos: result.completed, destination: "隔空投送")
+                    library?.recordExported(result.completedPhotos)
+                }
+                if started {
                     if !result.failures.isEmpty {
                         library.issue = "\(result.failures.count) 张照片未能准备隔空投送。\n"
                             + result.failures.prefix(3).joined(separator: "\n")

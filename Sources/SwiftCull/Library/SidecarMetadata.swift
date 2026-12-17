@@ -244,34 +244,44 @@ enum SidecarStore {
     /// Atomically update only the sidecar file; the original photo is never opened for writing.
     static func write(to photo: Photo, field: Field, arguments: [String],
                       verify: (SidecarMetadata) throws -> Void) throws {
-        let existing = embeddedMetadata(for: photo)
-        var seed: [String] = []
-        if !exists(for: photo.raw ?? photo.preview) {
-            seed = rowArguments(for: existing, excluding: field)
-            // Empty assignments only remove tags from an existing packet.
-            let values = seed + arguments.filter { !$0.hasSuffix("=") }
-            try write(to: photo, seedArguments: [], arguments: values, verify: verify)
-            return
-        }
-        try write(to: photo, seedArguments: [], arguments: arguments, verify: verify)
+        try update(photo, field: field, expected: nil, arguments: arguments, verify: verify)
     }
 
-    static func write(to photo: Photo, seedArguments: [String], arguments: [String],
-                      verify: (SidecarMetadata) throws -> Void) throws {
+    static func migrate(_ photo: Photo, expected: SidecarMetadata?, arguments: [String],
+                        verify: (SidecarMetadata) throws -> Void) throws {
+        try update(photo, field: nil, expected: expected, arguments: arguments, verify: verify)
+    }
+
+    // Serialize edits to the same packet without making unrelated folders wait on ExifTool.
+    private static let locks = (0..<32).map { _ in NSLock() }
+
+    private static func update(_ photo: Photo, field: Field?, expected: SidecarMetadata?,
+                               arguments: [String], verify: (SidecarMetadata) throws -> Void) throws {
+        let key = (photo.raw ?? photo.preview).deletingPathExtension().standardizedFileURL.path.lowercased()
+        let lock = locks[Int(UInt(bitPattern: key.hashValue) % UInt(locks.count))]
+        lock.lock()
+        defer { lock.unlock() }
         let fm = FileManager.default
         let target = url(for: photo)
         let existed = fm.fileExists(atPath: target.path)
-        if existed {
-            try FileIssue.checkFile(target)
-            if let current = try? read(at: target), (try? verify(current)) != nil { return }
+        if existed { try FileIssue.checkFile(target) }
+        let current = existed ? try read(at: target) : nil
+        // A scan may have started before a manual edit or a move. Never apply a stale migration.
+        if field == nil {
+            guard current == expected, fm.fileExists(atPath: photo.preview.path) else { return }
         }
+        if let current, (try? verify(current)) != nil { return }
         let folder = target.deletingLastPathComponent()
         let staging = folder.appending(path: ".SwiftCull-sidecar-\(UUID()).xmp", directoryHint: .notDirectory)
         defer { try? fm.removeItem(at: staging) }
         if existed {
             try fm.copyItem(at: target, to: staging)
         }
-        let values = existed ? arguments : (seedArguments + arguments)
+        var values = arguments
+        if !existed {
+            let seed = field.map { rowArguments(for: embeddedMetadata(for: photo), excluding: $0) } ?? []
+            values = seed + arguments.filter { !$0.hasSuffix("=") }
+        }
         if values.isEmpty {
             try Data(emptyPacket.utf8).write(to: staging, options: .atomic)
         } else {

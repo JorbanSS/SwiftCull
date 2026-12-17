@@ -4,7 +4,7 @@ import ImageCaptureCore
 import ImageIO
 
 @MainActor
-final class CameraSession: NSObject, @preconcurrency ICDeviceBrowserDelegate, @preconcurrency ICCameraDeviceDelegate {
+final class CameraSession: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
     struct Device: Identifiable, Sendable {
         let id: String
         let name: String

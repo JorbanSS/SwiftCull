@@ -24,7 +24,7 @@ struct Controls: View {
                     }
                 }
             }
-            if library.searchActive && !library.visualSearchActive { searchSummary }
+            if library.searchActive && !library.visualSearchActive && !library.items.isEmpty { searchSummary }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -126,7 +126,7 @@ struct Controls: View {
         return Menu {
             Button("仅清理当前照片的 RAW") {
                 if let selected { library.cleanupRAW([selected]) }
-            }.disabled(selected?.raw == nil)
+            }.disabled(selected?.raw == nil || (library.visualSearchActive && !library.photos.contains { $0.id == selected?.id }))
             if library.selecting {
                 Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
                     .disabled(marked.isEmpty)
