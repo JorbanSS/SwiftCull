@@ -37,11 +37,13 @@ enum BurstDetector {
         parseTimestamp(text)?.value
     }
 
+    private static let timestampPattern = try? NSRegularExpression(
+        pattern: #"^(\d{4})[:\-/](\d{1,2})[:\-/](\d{1,2})[ T](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?"#)
+
     static func parseTimestamp(_ text: String) -> ParsedTimestamp? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let pattern = #"^(\d{4})[:\-/](\d{1,2})[:\-/](\d{1,2})[ T](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = timestampPattern,
               let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) else {
             return nil
         }

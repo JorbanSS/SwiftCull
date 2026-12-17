@@ -110,7 +110,7 @@ struct Thumbnail: View {
         .buttonStyle(.plain)
         .focusable(false)
         .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits((selecting ? marked : selected) ? .isSelected : [])
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }
 }

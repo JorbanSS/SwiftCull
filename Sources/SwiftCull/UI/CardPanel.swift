@@ -5,6 +5,7 @@ struct CardPanel: View {
     let cache: PreviewCache
     @Environment(\.dismiss) private var dismiss
     @ViewState private var showHistory = false
+    @ViewState private var showPreview = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -23,6 +24,8 @@ struct CardPanel: View {
                 Text(card.bytes.formatted(.byteCount(style: .file)))
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
+                Button("网格预览", systemImage: "square.grid.3x3") { showPreview = true }
+                    .disabled(card.matchCount == 0)
             }
             CardMatchStrip(card: card, cache: cache)
                 .frame(height: 78)
@@ -92,6 +95,7 @@ struct CardPanel: View {
                 }
             }
         }.padding(18).frame(width: 640)
+        .sheet(isPresented: $showPreview) { CardPreview(card: card, cache: cache) }
         .sheet(isPresented: $showHistory) { CardHistoryView(records: card.history) }
         .background(Color(nsColor: .windowBackgroundColor))
         .task { await card.refreshDevices() }
@@ -207,7 +211,8 @@ private struct CardLocalThumbnail: View {
     }
 }
 
-private struct CardCameraThumbnail: View {
+struct CardCameraThumbnail: View {
+    var side: CGFloat = 68
     let card: CardTransfer
     let entry: CameraSession.Entry
     @ViewState private var image: CGImage?
@@ -224,12 +229,8 @@ private struct CardCameraThumbnail: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .frame(width: 68, height: 68)
+        .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-        }
         .help(entry.name)
         .task(id: entry.id) {
             image = await card.cameraThumbnail(for: entry)

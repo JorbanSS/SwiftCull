@@ -38,7 +38,6 @@ struct ActivityStatus: View {
 
 struct ActivityTools: ToolbarContent {
     let library: Library
-    @AppStorage("animateDeletion") private var animate = true
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("showQuickFolders") private var showFolders = true
 
@@ -47,7 +46,6 @@ struct ActivityTools: ToolbarContent {
             Menu("更多", systemImage: "ellipsis.circle") {
                 if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
                 Toggle("显示叠加信息", isOn: $showOverlay)
-                Toggle("网格删除动效", isOn: $animate)
                 Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                                  set: { library.collapseBursts = $0 }))
                     .disabled(library.inBin || library.quick)

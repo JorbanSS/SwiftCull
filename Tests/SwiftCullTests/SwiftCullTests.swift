@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import Observation
+import Synchronization
 import CoreGraphics
 import CoreImage
 import ImageIO
@@ -1388,6 +1390,243 @@ private func settle(_ library: Library) async throws {
     #expect(converted.files == 1)
     let failed = await PhotoExporter.run([photo], format: .jpeg, destination: folder, options: .init(limitKB: 1))
     #expect(failed.files == 0 && failed.failures.count == 1)
+}
+
+@Test @MainActor func recycleBinSelectionAndConfirmedTargets() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for i in 0..<5 { _ = try f.jpeg("\(i).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    model.mode = .quick
+    for _ in 0..<5 { model.discard(animate: false) }
+    try await settle(model)
+    model.toggleBin()
+    let trash = model.items
+    try #require(trash.count == 5)
+    model.pick(1, modifiers: [])
+    model.pick(3, modifiers: .shift)
+    #expect(model.marked == Set(trash[1...3].map(\.id)))
+    model.pick(2, modifiers: .command)
+    #expect(model.marked == [trash[1].id, trash[3].id])
+    model.restoreSelection()
+    try await settle(model)
+    #expect(model.items == [trash[0], trash[2], trash[4]])
+    #expect(model.allPhotos.count == 2 && model.storage.bin.count == 3)
+    #expect(!model.selecting && model.marked.isEmpty)
+    model.beginSelection(all: true)
+    #expect(model.marked.count == 3)
+    model.pick(1, modifiers: .command)
+    model.requestDeletePermanently()
+    let confirmed = model.deleteCandidates
+    #expect(confirmed == [trash[0], trash[4]])
+    model.beginSelection(all: true)
+    model.deletePermanently(confirmed)
+    try await settle(model)
+    #expect(model.items == [trash[2]])
+    #expect(model.ledger.summary.deletedCount == 2)
+    #expect(FileManager.default.fileExists(atPath: trash[2].id.path))
+    #expect(model.deleteCandidates.isEmpty)
+    model.restoreSelection()
+    try await settle(model)
+    #expect(model.discarded.isEmpty && model.allDiscarded.isEmpty)
+    #expect(model.photos.count == 3 && model.allPhotos.count == 3)
+}
+
+@Test @MainActor func binMoveReusesPreviewsAndDoesNotRestartBackgroundWork() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for i in 0..<3 { _ = try f.jpeg("\(i).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    let deadline = ContinuousClock.now + .seconds(20)
+    while model.analyticsSnapshot == nil || model.cacheProgress != nil || model.readingRatings
+            || model.searchIndexing || model.burstProgress != nil {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    model.grid = true
+    let original = model.photos
+    let first = try #require(original.first)
+    let annotation = SearchAnnotation(text: "测试标签")
+    model.mergeAnnotations([first.id: annotation])
+    model.mergeSemanticVectors([first.id: [0.75, 0.25]])
+    model.setBursts([BurstGroup(id: first.id, members: original)])
+    let disk = model.cache.disk
+    _ = await disk.load(first.id, kind: .previews)
+    _ = await disk.load(first.id, kind: .thumbnails)
+    disk.flush()
+    let cache = model.cache
+    let restarted = Mutex(false)
+    withObservationTracking {
+        _ = model.cacheProgress
+        _ = model.scanProgress
+        _ = model.analyticsProgress
+        _ = model.burstProgress
+        _ = model.searchProgress
+        _ = model.metadataProgress
+    } onChange: {
+        restarted.withLock { $0 = true }
+    }
+    model.browse(model.folders[0])
+    model.requestDecision(.discard, animate: true)
+    #expect(model.deletion == 0 && model.photos.count == 2)
+    try await settle(model)
+    model.browseBin()
+    let moved = try #require(model.selected)
+    #expect(model.cache === cache)
+    #expect(model.annotations[moved.id] == annotation)
+    #expect(model.semanticVectors[moved.id] == [0.75, 0.25])
+    #expect(await disk.missing([moved]).isEmpty)
+    #expect(model.burstGroup(for: original[1])?.count == 2)
+    model.restoreSelection()
+    try await settle(model)
+    model.browse(nil)
+    #expect(model.photos == original)
+    #expect(model.annotations[first.id] == annotation)
+    #expect(model.semanticVectors[first.id] == [0.75, 0.25])
+    #expect(model.burstGroup(for: first)?.count == 3)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!restarted.withLock { $0 })
+}
+
+@Test @MainActor func relaunchLoadsBurstMembershipWithoutGeneratingMissingPreviews() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for i in 0..<4 { _ = try f.jpeg("\(i).jpg") }
+    let model = f.library()
+    model.grid = true
+    model.open(f.root, recursive: false)
+    let deadline = ContinuousClock.now + .seconds(20)
+    while model.importing || model.readingRatings || model.searchIndexing || model.burstProgress != nil {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let photos = model.photos
+    try #require(photos.count == 4)
+    model.setBursts([BurstGroup(id: photos[0].id, members: photos)])
+    model.discard(photo: photos[1])
+    try await settle(model)
+    model.finish()
+    _ = try await model.cache.clear([.previews])
+    let next = f.library()
+    defer { next.finish() }
+    next.grid = true
+    next.start(arguments: [])
+    while next.importing || next.readingRatings || next.searchIndexing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(next.burstGroup(for: photos[0])?.count == 3)
+    #expect(next.burstProgress == nil && next.analyticsSnapshot == nil)
+    next.toggleBin()
+    next.restoreSelection()
+    try await settle(next)
+    #expect(next.burstGroup(for: photos[0])?.count == 4)
+    #expect(await next.cache.disk.missing(next.photos).filter(\.preview).count == 4)
+}
+
+@Test @MainActor func bulkRestoreKeepsConflictsAndRestoresOtherPhotos() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let a = try f.jpeg("a.jpg")
+    let b = try f.jpeg("b.jpg")
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    for photo in model.photos { model.discard(photo: photo) }
+    try await settle(model)
+    model.toggleBin()
+    model.beginSelection(all: true)
+    let existing = Data("existing".utf8)
+    try existing.write(to: a)
+    model.restoreSelection()
+    while model.moving { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(try Data(contentsOf: a) == existing)
+    #expect(model.photos.map(\.id) == [b])
+    #expect(model.discarded.map(\.name) == ["a.jpg"])
+    #expect(model.marked == Set(model.discarded.map(\.id)))
+    #expect(model.issue != nil)
+}
+
+@Test @MainActor func toolbarEditsApplyToMultipleSelection() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let a = try f.jpeg("a.jpg")
+    let b = try f.jpeg("b.jpg")
+    let c = try f.jpeg("c.jpg")
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    while model.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    model.beginSelection()
+    model.pick(0, modifiers: .command)
+    model.pick(2, modifiers: .command)
+    #expect(model.editTargets.map(\.id) == [a, c])
+    #expect(model.canEditSelection)
+    model.rate(4)
+    try await settle(model)
+    #expect(model.ratings[a] == 4 && model.ratings[c] == 4 && (model.ratings[b] ?? 0) == 0)
+    #expect(model.editRating == 4)
+    model.transformCurrent(.rotate)
+    model.transformCurrent(.horizontal)
+    #expect(model.transform(for: Photo(preview: a)).orientation == .leftMirrored)
+    #expect(model.transform(for: Photo(preview: c)).orientation == .leftMirrored)
+    #expect(model.transform(for: Photo(preview: b)) == PhotoTransform())
+    model.setLabel(.green, for: model.labelTargets)
+    model.setFlag(.picked, for: model.flagTargets)
+    try await settle(model)
+    #expect(model.labels[a] == .green && model.labels[c] == .green && model.labels[b] == nil)
+    #expect(model.flags[a] == .picked && model.flags[c] == .picked && model.flags[b] == nil)
+    #expect(model.editLabel == .green && model.editFlag == .picked)
+    model.endSelection()
+    model.select(1)
+    #expect(model.editTargets.map(\.id) == [b])
+    #expect(model.editRating == 0)
+    model.transformCurrent(.vertical)
+    #expect(model.transform(for: Photo(preview: a)).orientation == .leftMirrored)
+    #expect(model.transform(for: Photo(preview: b)).orientation == .downMirrored)
+}
+
+@Test @MainActor func previewAndExportLayoutsStayOnTheirPage() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for i in 0..<6 { _ = try f.jpeg("\(i).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    model.setBursts([])
+    let original = model.photos
+    for page in [Library.Mode.preview, .export] {
+        model.mode = page
+        model.grid = true
+        model.select(2)
+        model.compareSelection()
+        #expect(model.mode == page && model.comparing && !model.grid)
+        #expect(model.comparison?.photos.first == original[2])
+        model.exitComparison()
+        #expect(model.grid && model.selected == original[2])
+        model.grid = false
+        #expect(model.mode == page && model.selected == original[2])
+        model.pick(1, modifiers: [])
+        model.pick(3, modifiers: .shift)
+        model.compareSelection()
+        #expect(model.comparison?.photos == Array(original[1...3]))
+        #expect(model.exportPhotos == Array(original[1...3]))
+        model.grid = true
+        #expect(model.mode == page && !model.comparing && model.marked.count == 3)
+        model.endSelection()
+    }
+    model.requestDecision(.discard, animate: true)
+    #expect(model.deletion == 0 && model.photos.count == 5)
+    try await settle(model)
 }
 
 @Test @MainActor func rapidRemovalAndRollback() async throws {

@@ -16,3 +16,8 @@
 - 本机是 CommandLineTools SDK，独立 SwiftUI 宏插件缺失：SwiftUI 视图中**不要用 `@State`**，统一用项目自定义的 `@ViewState`（`Sources/SwiftCull/UI/ViewState.swift`）。
 - 测试依赖 ExifTool 可执行文件，路径为 `.build/vendor/Image-ExifTool-13.68/exiftool`；缺失时运行 `Scripts/prepare.sh`。
 - `dist/` 是打包产物，不要提交到 git。
+
+## 界面规范
+
+- 界面中的快捷键提示统一使用系统语义次要色（较暗）并靠右对齐，参考 macOS 菜单项右侧快捷键样式；不要把快捷键用括号内嵌在标签文字中，也不要使用高亮色。需要显示快捷键的菜单项优先使用 `.keyboardShortcut`，由系统按原生样式右对齐并淡化显示；静态快捷键提示列表使用 `ShortcutRow` / `ShortcutHint`（`Sources/SwiftCull/UI/ShortcutHint.swift`）。工具提示中不要内嵌快捷键符号。
+- 「全选」按钮只在已经进入多选模式后显示；未进入多选时只显示「多选」入口。

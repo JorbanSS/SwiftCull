@@ -45,6 +45,21 @@ final class PreviewCache {
         return await loading[url]?.value
     }
 
+    func moved(from old: URL, to new: URL) {
+        if let thumb = small.object(forKey: old as NSURL) {
+            small.removeObject(forKey: old as NSURL)
+            small.setObject(thumb, forKey: new as NSURL, cost: thumb.image.map { $0.bytesPerRow * $0.height } ?? 0)
+        }
+        invalidatePreview(old)
+    }
+
+    /// Comparison and export may request a frame outside the navigation window.
+    func preview(_ url: URL) async -> Preview? {
+        if let ready = await load(url) { return ready }
+        guard !Task.isCancelled else { return nil }
+        return await disk.load(url, kind: .previews)
+    }
+
     func invalidatePreview(_ url: URL) {
         nearby[url] = nil
         loading[url]?.cancel()

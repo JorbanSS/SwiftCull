@@ -124,38 +124,23 @@ struct CompareStage: View {
                         return true
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Button("退出对比", systemImage: "xmark.circle.fill") {
-                        library.exitComparison()
-                    }
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(.regularMaterial, in: .capsule)
-                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
-                    .buttonStyle(.plain)
-                    .padding(14)
-                    .help("退出多图对比，返回单张预览")
-                }
-                .overlay(alignment: .bottom) {
-                    compareBar(comparison)
-                        .padding(.bottom, 12)
-                }
             }
+            .padding(.bottom, 44)
+            .overlay(alignment: .bottom) { compareBar(comparison).padding(.bottom, 5) }
             .onChange(of: comparison.source) { pinch = nil; dragStart = nil; zoom.reset() }
         }
     }
 
     private func compareBar(_ comparison: PhotoComparison) -> some View {
         let limit = min(4, comparison.pool.count)
-        return HStack(spacing: 10) {
+        return HStack(spacing: 6) {
             HStack(spacing: 2) {
                 ForEach(2...max(2, limit), id: \.self) { count in
                     if count <= limit {
                         Button("\(count) 张") { library.setComparisonCount(count) }
                             .font(.callout.weight(comparison.count == count ? .semibold : .regular))
                             .foregroundStyle(comparison.count == count ? Color.white : Color.primary)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .fixedSize().padding(.horizontal, 7).padding(.vertical, 4)
                             .background(comparison.count == count ? Color.accentColor : Color.clear,
                                         in: .capsule)
                             .help("同时对比 \(count) 张照片")
@@ -176,13 +161,12 @@ struct CompareStage: View {
                     .help("用下一张候选替换对比照片")
             }
             Divider().frame(height: 16)
-            Text("⌘滚轮 / 捏合缩放 · 拖动平移")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            Button("退出对比", systemImage: "xmark.circle.fill") { library.exitComparison() }
+                .labelStyle(.iconOnly)
+                .help("退出多图对比，返回原视图")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .padding(.horizontal, 10).padding(.vertical, 5)
         .background(.regularMaterial, in: .capsule)
         .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
@@ -198,7 +182,6 @@ private struct CompareCell: View {
     let similarity: Float?
     let showOverlay: Bool
     @ViewState private var preview: Preview?
-    @ViewState private var previewRevision: Int?
     @ViewState private var thumbnail: CGImage?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -218,7 +201,7 @@ private struct CompareCell: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { bounds in
             let image = preview?.image ?? thumbnail
             ZStack {
                 canvas
@@ -270,20 +253,32 @@ private struct CompareCell: View {
             }
             .overlay(alignment: .bottom) {
                 HStack(spacing: 7) {
-                    HStack(spacing: 0) {
-                        ForEach(1...5, id: \.self) { n in
-                            Button {
-                                library.rate(rating == n ? 0 : n, for: photo)
-                            } label: {
-                                Image(systemName: n <= rating ? "star.fill" : "star")
-                                    .font(.caption)
-                                    .foregroundStyle(n <= rating ? Color.orange : Color.white.opacity(0.85))
-                                    .frame(width: 18, height: 22)
-                                    .contentShape(.rect)
+                    if bounds.size.width < 210 {
+                        Menu {
+                            ForEach(0...5, id: \.self) { n in
+                                Button(n == 0 ? "取消星级" : "\(n) 星") { library.rate(n, for: photo) }
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!library.canRate(photo))
-                            .accessibilityLabel("\(n) 星")
+                        } label: {
+                            Label("\(rating)", systemImage: "star.fill")
+                        }
+                        .menuStyle(.borderlessButton).fixedSize().environment(\.colorScheme, .dark)
+                        .disabled(!library.canRate(photo)).accessibilityLabel("评星")
+                    } else {
+                        HStack(spacing: 0) {
+                            ForEach(1...5, id: \.self) { n in
+                                Button {
+                                    library.rate(rating == n ? 0 : n, for: photo)
+                                } label: {
+                                    Image(systemName: n <= rating ? "star.fill" : "star")
+                                        .font(.caption)
+                                        .foregroundStyle(n <= rating ? Color.orange : Color.white.opacity(0.85))
+                                        .frame(width: 18, height: 22)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!library.canRate(photo))
+                                .accessibilityLabel("\(n) 星")
+                            }
                         }
                     }
                     Divider().frame(height: 16).overlay(.white.opacity(0.25))
@@ -333,12 +328,12 @@ private struct CompareCell: View {
             }
         }
         .task(id: LoadKey(id: photo.id, revision: library.previewRevision)) {
-            if let cached = library.cache.cached(photo.id) {
-                preview = cached
-            } else {
-                preview = await library.cache.disk.load(photo.id, kind: .previews)
-            }
-            thumbnail = await library.cache.thumbnail(photo.id)
+            preview = library.cache.cached(photo.id)
+            thumbnail = library.cache.cached(photo.id, thumbnail: true)?.image
+            let result = await library.cache.preview(photo.id)
+            guard !Task.isCancelled else { return }
+            preview = result
+            if result?.image == nil { thumbnail = await library.cache.thumbnail(photo.id) }
         }
     }
 }

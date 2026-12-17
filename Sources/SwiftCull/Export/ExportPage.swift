@@ -5,6 +5,7 @@ struct ExportPage: View {
     let available: CGFloat
     @AppStorage("exportSidebarWidth") private var sidebarWidth = 320.0
     @Bindable var config: ExportOptions
+    let frame: Preview?
     @FocusState private var editing: Bool
     @ViewState private var compareMark = false
     @ViewState private var expanded = false
@@ -22,11 +23,13 @@ struct ExportPage: View {
         let id: URL
         let format: PhotoExporter.Format
         let options: ImageEncoder.Options
+        let transform: PhotoTransform
     }
 
     private struct Batch: Equatable {
         let photos: [Photo]
         let sizes: [URL: Int64]
+        let needsRAW: Bool
     }
     @ViewState private var pair: ImageEncoder.Comparison?
     @ViewState private var rendered: Request?
@@ -87,32 +90,30 @@ struct ExportPage: View {
     private var editor: some View {
         let photos = selection
         let sample = library.selected.flatMap { !library.selecting || library.marked.contains($0.id) ? $0 : nil } ?? photos.first
-        let request = sample.map { Request(id: $0.id, format: format, options: settings) }
+        let request = sample.map { Request(id: $0.id, format: format, options: settings, transform: library.transform(for: $0)) }
         let namingExample: String? = {
             guard config.naming.enabled, let sample else { return nil }
             let date = try? sample.preview.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let metadata = FileNaming.Metadata(capture: library.captures[sample.id], fallbackDate: date)
             return config.naming.filename(for: sample.preview, metadata: metadata, sequence: 1)
         }()
-        let batch = Batch(photos: photos, sizes: library.storage.sizes)
+        let batch = Batch(photos: photos, sizes: library.storage.sizes, needsRAW: format.requiresRaw)
         let maximum = max(290, min(520, available - 321))
         let width = min(maximum, max(290, sidebarWidth))
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                Controls(library: library, gridWidth: available - width - 1)
-                Divider()
                 if expanded, let request {
                     preview(request)
-                    Button("返回网格", systemImage: "square.grid.3x3") { expanded = false }.padding(10)
+                    Button("返回照片", systemImage: "arrow.uturn.backward") { expanded = false }.padding(10)
                 } else {
-                    Filmstrip(library: library, grid: true)
+                    PhotoCanvas(library: library, frame: frame)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .simultaneousGesture(TapGesture().onEnded { editing = false })
-                        .overlay {
-                            if library.items.isEmpty {
-                                Text(library.searchActive ? "没有找到照片" : "没有符合条件的照片")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    Divider()
+                    Controls(library: library, grid: library.grid, gridWidth: available - width - 1)
+                    if !library.grid && library.showFilmstrip {
+                        Filmstrip(library: library, grid: false)
+                    }
                 }
             }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1).clipped()
@@ -138,7 +139,7 @@ struct ExportPage: View {
                         Button {
                             expanded.toggle()
                         } label: {
-                            Label(expanded ? "返回网格" : "放大预览", systemImage: expanded ? "square.grid.3x3" : "arrow.up.left.and.arrow.down.right")
+                            Label(expanded ? "返回照片" : "放大导出效果", systemImage: expanded ? "arrow.uturn.backward" : "arrow.up.left.and.arrow.down.right")
                         }.buttonStyle(.borderless)
                     }
                     .font(.caption)
@@ -159,21 +160,29 @@ struct ExportPage: View {
             await update(sample, request)
         }
         .task(id: batch) {
-            bytes = photos.reduce(0) { $0 + (batch.sizes[$1.id] ?? 0) }
-            rawCount = photos.count { $0.rawSource != nil }
             rawBytes = nil
-            rawBytes = await Self.rawTotal(photos)
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let totals = await Self.totals(batch)
+            guard !Task.isCancelled else { return }
+            bytes = totals.bytes
+            rawCount = totals.count
+            rawBytes = totals.raw
         }
     }
 
     @concurrent
-    private static func rawTotal(_ photos: [Photo]) async -> Int64 {
-        var sum: Int64 = 0
-        for photo in photos {
+    private static func totals(_ batch: Batch) async -> (bytes: Int64, count: Int, raw: Int64?) {
+        var bytes: Int64 = 0, rawBytes: Int64 = 0
+        var count = 0
+        for photo in batch.photos {
             if Task.isCancelled { break }
-            if let raw = photo.rawSource { sum += StorageIndex.size(of: Photo(preview: raw)) }
+            bytes += batch.sizes[photo.id] ?? 0
+            if let raw = photo.rawSource {
+                count += 1
+                if batch.needsRAW { rawBytes += StorageIndex.size(of: Photo(preview: raw)) }
+            }
         }
-        return sum
+        return (bytes, count, batch.needsRAW ? rawBytes : nil)
     }
 
     private func update(_ photo: Photo, _ request: Request) async {
@@ -186,7 +195,7 @@ struct ExportPage: View {
                 throw FileIssue("请输入 1 到 1,000,000 KB 的上限。")
             }
             if request.format.converts {
-                let result = try await ImageEncoder.compare(photo, transform: library.transform(for: photo),
+                let result = try await ImageEncoder.compare(photo, transform: request.transform,
                                                             format: request.format,
                                                             options: previewOptions(request.options))
                 try Task.checkCancellation()
@@ -195,9 +204,9 @@ struct ExportPage: View {
             } else {
                 let url = request.format == .raw ? photo.rawSource : photo.preview
                 guard let url else { throw FileIssue("这张照片没有 RAW 原件") }
-                let frame = await Task.detached { Preview(url: url, small: false) }.value
+                let frame = await library.cache.preview(url)
                 try Task.checkCancellation()
-                guard let image = frame.image else { throw FileIssue("无法显示此原件") }
+                guard let image = frame?.image else { throw FileIssue("无法显示此原件") }
                 original = image
                 pair = nil
             }
