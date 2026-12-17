@@ -921,7 +921,7 @@ private struct LensCard: View {
                     Divider().overlay(Color.secondary.opacity(0.12)).padding(.top, 4)
                     if let idle = idleLens, let days = idle.daysIdle {
                         insight(icon: "shippingbox",
-                                text: "\(idle.name) 已在防潮箱静置 \(days) 天")
+                                text: "\(idle.name) 距上次拍摄 \(days) 天")
                     }
                     if let combo = snapshot.topCombo {
                         insight(icon: "camera",

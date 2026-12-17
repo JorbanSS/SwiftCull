@@ -147,6 +147,23 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     #expect(library.visualThreshold == VisualSimilarity.minimumThreshold)
     library.setVisualThreshold(0.99)
 
+    // Leaving comparison returns to single-photo browsing, where cross-folder metadata edits still work.
+    library.exitComparison()
+    #expect(!library.comparing)
+    library.beginSelection(all: true)
+    #expect(library.labelTargets == [photoB])
+    library.setFlag(.picked, for: library.flagTargets)
+    library.toggleLabel(.red)
+    let deadlineForWrites = ContinuousClock.now + .seconds(10)
+    while library.busy {
+        try #require(ContinuousClock.now < deadlineForWrites)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let metadata = try SidecarStore.read(at: SidecarStore.url(for: photoB))
+    #expect(metadata.flag == .picked)
+    #expect(metadata.colorLabel == .red)
+    library.endSelection()
+
     library.clearSearch()
     #expect(!library.visualSearchActive)
     #expect(library.items.map(\.id) == [photoA.id])

@@ -74,7 +74,8 @@ struct ActivityTools: ToolbarContent {
         Section("仅清理 RAW") {
             Button("仅清理当前照片的 RAW") {
                 if let selected { library.cleanupRAW([selected]) }
-            }.disabled(!library.canCleanupRAW || selected?.raw == nil)
+            }.disabled(!library.canCleanupRAW || selected?.raw == nil
+                || (library.visualSearchActive && !library.photos.contains { $0.id == selected?.id }))
             if library.selecting {
                 Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
                     .disabled(!library.canCleanupRAW || marked.isEmpty)

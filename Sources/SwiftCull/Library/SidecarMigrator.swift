@@ -57,7 +57,7 @@ enum SidecarMigrator {
             let arguments = SidecarStore.arguments(for: additions)
             guard !arguments.isEmpty else { continue }
             do {
-                try SidecarStore.write(to: photo, seedArguments: [], arguments: arguments) { written in
+                try SidecarStore.migrate(photo, expected: existing, arguments: arguments) { written in
                     if let rating = additions.rating, written.rating != rating {
                         throw FileIssue("\(photo.name) 旧星级迁移未通过校验。")
                     }

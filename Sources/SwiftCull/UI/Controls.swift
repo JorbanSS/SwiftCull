@@ -23,7 +23,7 @@ struct Controls: View {
                     }
                 }
             }
-            if library.searchActive && !library.visualSearchActive { searchSummary }
+            if library.searchActive && !library.visualSearchActive && !library.items.isEmpty { searchSummary }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

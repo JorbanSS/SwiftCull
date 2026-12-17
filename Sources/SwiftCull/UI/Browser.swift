@@ -6,7 +6,8 @@ struct Browser: View {
     @ViewState private var previewID: URL?
     @AppStorage("inspectorWidth") private var inspectorWidth = 354.0
     @AppStorage("folderWidth") private var folderWidth = 272.0
-    @ViewState private var compact = false
+    @Binding var compact: Bool
+    @Binding var inspector: Bool
     @ViewState private var hovering = false
     @ViewState private var searchExpanded = false
     @AppStorage("showQuickFolders") private var showFolders = true
@@ -38,16 +39,24 @@ struct Browser: View {
 
     var body: some View {
         Group {
-            if library.mode == .dashboard {
+            if library.mode == .dashboard || library.comparing {
                 mainContent
             } else {
                 mainContent
                     .searchable(text: $library.searchQuery, isPresented: $searchExpanded,
-                                placement: .toolbar, prompt: "描述画面、场景、文字或日期")
+                                placement: .toolbar, prompt: "搜索照片、地点或日期")
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if library.visualSearchActive && library.mode != .dashboard {
+                VisualSearchToolbar(library: library)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
             }
         }
         .frame(minWidth: 680, minHeight: 490)
-        .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < folderWidth + 590 } action: { compact = $0 }
+        .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < min(440, max(220, folderWidth)) + 590 } action: { compact = $0 }
         .navigationTitle(library.title)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
@@ -105,39 +114,7 @@ struct Browser: View {
             || library.searchActive || library.comparing)
     }
 
-    private var emptyResults: some View {
-        VStack(spacing: 10) {
-            if library.searchActive && (library.searchIndexing || library.visualSearching) {
-                ProgressView().controlSize(.small)
-                Text(library.visualSearchActive ? "正在查找视觉相似照片…" : "正在分析照片…")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Text(library.visualSearchActive
-                 ? "没有找到视觉相似的照片"
-                 : (library.searchActive ? "没有找到照片" : "没有符合条件的照片"))
-                .font(.headline)
-            if library.searchActive && !library.searchIndexing && !library.visualSearching {
-                if library.visualSearchActive {
-                    Text("本机索引中的 SigLIP 2 向量尚未覆盖全部照片时，可等待后台索引完成后再试。")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Text(library.semantic.isReady
-                         ? "试试「穿红衣服在雨中撑伞的人」或「去年秋天 厦门 海边」这样的描述。"
-                         : "试试「去年秋天 厦门 海边」或「五星 日落」这样的描述。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: 10) {
-                if library.searchActive {
-                    Button("清除搜索") { library.clearSearch() }
-                }
-                if library.filter.active {
-                    Button("清除筛选") { library.filter = PhotoFilter() }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+    private var emptyResults: some View { EmptyResults(library: library) }
 
     private var subtitle: String {
         if !library.pending.isEmpty { return "正在写入 \(library.pending.count) 组星级…" }
@@ -171,7 +148,7 @@ struct Browser: View {
         let leftMax = max(220, min(440, available - 360))
         let leftWidth = max(220, min(leftMax, folderWidth))
         let remaining = available - (foldersVisible ? leftWidth + 1 : 0)
-        let showInfo = showsWorkspace && library.showInspector && remaining >= 589
+        let showInfo = showsWorkspace && !library.comparing && inspector && remaining >= 589
         let maxWidth = max(310, min(480, remaining - 262))
         let width = min(maxWidth, max(310, inspectorWidth))
         let frame = library.selected.flatMap { previewID == $0.id ? preview : library.cache.cached($0.id) }
@@ -236,8 +213,8 @@ struct Browser: View {
             }
             .clipped()
             .animation(sidebarAnimation, value: showFolders)
-            .animation(sidebarAnimation, value: library.showInspector)
-            if showsWorkspace {
+            .animation(sidebarAnimation, value: inspector)
+            if showsWorkspace && !library.comparing {
                 Divider()
                 Controls(library: library, grid: false)
                     .frame(maxWidth: .infinity)
@@ -289,11 +266,6 @@ struct Browser: View {
 
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
-        if library.visualSearchActive {
-            ToolbarItem(placement: .principal) {
-                VisualSearchToolbar(library: library)
-            }.sharedBackgroundVisibility(.visible)
-        }
         ToolbarItem(placement: .navigation) {
             Picker("视图", selection: $library.mode) {
                 Text("快筛").tag(Library.Mode.quick)
@@ -302,7 +274,7 @@ struct Browser: View {
                 Text("看板").tag(Library.Mode.dashboard)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
         }.sharedBackgroundVisibility(.visible)
-        if library.mode == .quick && !compact {
+        if library.mode == .quick {
             ToolbarItem(placement: .navigation) {
                 Button("文件夹", systemImage: "sidebar.left") {
                     withAnimation(sidebarAnimation) { showFolders.toggle() }
@@ -357,18 +329,13 @@ struct Browser: View {
                     withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
                 }
                 .help("切换缩略图 ⌘T")
-                Button("照片信息", systemImage: "sidebar.right") {
-                    withAnimation(sidebarAnimation) {
-                        if compact && library.mode == .quick && showFolders {
-                            showFolders = false
-                            library.showInspector = true
-                        } else {
-                            library.showInspector.toggle()
-                        }
+                if !library.comparing {
+                    Button("照片信息", systemImage: "sidebar.right") {
+                        withAnimation(sidebarAnimation) { inspector = !inspector }
                     }
+                    .foregroundStyle(.primary)
+                    .help("切换照片信息 ⌘I")
                 }
-                .foregroundStyle(.primary)
-                .help("切换照片信息 ⌘I")
             }
         }
         if library.grid && !library.inBin && library.folders.isEmpty {

@@ -7,9 +7,21 @@ struct SwiftCullApp: App {
     @AppStorage("animateDeletion") private var animate = true
     @AppStorage("showOverlay") private var showOverlay = true
 
+    @AppStorage("showQuickFolders") private var showFolders = true
+    @ViewState private var compact = false
+
+    private var inspector: Binding<Bool> {
+        Binding {
+            library.showInspector && !(library.mode == .quick && compact && showFolders)
+        } set: { visible in
+            if visible && library.mode == .quick && compact { showFolders = false }
+            library.showInspector = visible
+        }
+    }
+
     var body: some Scene {
         Window("SwiftCull", id: "browser") {
-            Browser(library: library)
+            Browser(library: library, compact: $compact, inspector: inspector)
                 .appAppearance()
                 .onAppear {
                     delegate.library = library
@@ -37,17 +49,25 @@ struct SwiftCullApp: App {
                         if let last = library.discarded.first { library.restore(last) }
                     }
                     .keyboardShortcut("z")
-                    .disabled(library.discarded.isEmpty || library.moving || library.importing)
+                    .disabled(library.discarded.isEmpty || library.busy || library.importing)
                 }
                 CommandMenu("照片") {
                     Button("选择全部照片") { library.beginSelection(all: true) }
-                        .keyboardShortcut("a").disabled(library.inBin || library.items.isEmpty)
+                        .keyboardShortcut("a").disabled(library.inBin || library.items.isEmpty || library.comparing || library.mode == .dashboard)
                     Button("取消多选", action: library.endSelection).disabled(!library.selecting)
                     Divider()
-                    Button("上一张") { library.select(library.index - 1) }
-                        .keyboardShortcut(.leftArrow, modifiers: []).disabled(library.index == 0)
-                    Button("下一张") { library.select(library.index + 1) }
-                        .keyboardShortcut(.rightArrow, modifiers: []).disabled(library.index + 1 >= library.items.count)
+                    if library.comparing {
+                        Button("上一组") { library.advanceComparison(by: -1) }
+                            .keyboardShortcut(.leftArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
+                        Button("下一组") { library.advanceComparison() }
+                            .keyboardShortcut(.rightArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
+                        Button("退出对比", action: library.exitComparison).keyboardShortcut(.escape, modifiers: [])
+                    } else {
+                        Button("上一张") { library.select(library.index - 1) }
+                            .keyboardShortcut(.leftArrow, modifiers: []).disabled(library.mode == .dashboard || library.index == 0)
+                        Button("下一张") { library.select(library.index + 1) }
+                            .keyboardShortcut(.rightArrow, modifiers: []).disabled(library.mode == .dashboard || library.index + 1 >= library.items.count)
+                    }
                     Divider()
                     ForEach(0...5, id: \.self) { n in
                         Button(n == 0 ? "取消星级" : "评为 \(n) 星") { library.rate(n) }
@@ -77,9 +97,11 @@ struct SwiftCullApp: App {
                     Button("彻底删除…", role: .destructive) { library.requestDeletePermanently() }
                         .disabled(!library.canDeletePermanently)
                     Button(library.inBin ? "返回照片" : "查看回收站", action: library.toggleBin)
-                        .keyboardShortcut("b").disabled(library.folders.isEmpty || library.moving || library.importing)
-                    Toggle("显示照片信息", isOn: $library.showInspector).keyboardShortcut("i")
+                        .keyboardShortcut("b").disabled(library.folders.isEmpty || library.busy || library.importing)
+                    Toggle("显示照片信息", isOn: inspector).keyboardShortcut("i")
+                        .disabled(library.grid || library.comparing || library.mode == .dashboard)
                     Toggle("显示缩略图", isOn: $library.showFilmstrip).keyboardShortcut("t")
+                        .disabled(library.grid || library.comparing || library.mode == .dashboard)
                     Toggle("显示叠加信息", isOn: $showOverlay)
                     Toggle("折叠连拍组", isOn: $library.collapseBursts).disabled(library.inBin)
                 }

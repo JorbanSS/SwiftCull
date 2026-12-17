@@ -6,13 +6,13 @@ final class AirDropSharer: NSObject, NSSharingServiceDelegate {
 
     private var service: NSSharingService?
     private var folder: URL?
+    private var onSuccess: (() -> Void)?
 
-    private override init() {
-        super.init()
-    }
-
-    func share(_ files: [URL], cleanup folder: URL) -> Bool {
-        if let service { finish(service) }
+    func share(_ files: [URL], cleanup folder: URL, onSuccess: @escaping () -> Void = {}) -> Bool {
+        guard service == nil else {
+            try? FileManager.default.removeItem(at: folder)
+            return false
+        }
         cleanupStale(keeping: folder)
         guard !files.isEmpty,
               let service = NSSharingService(named: .sendViaAirDrop),
@@ -20,11 +20,16 @@ final class AirDropSharer: NSObject, NSSharingServiceDelegate {
             try? FileManager.default.removeItem(at: folder)
             return false
         }
-        self.service = service
-        self.folder = folder
-        service.delegate = self
+        track(service, cleanup: folder, onSuccess: onSuccess)
         service.perform(withItems: files)
         return true
+    }
+
+    func track(_ service: NSSharingService, cleanup folder: URL, onSuccess: @escaping () -> Void) {
+        self.service = service
+        self.folder = folder
+        self.onSuccess = onSuccess
+        service.delegate = self
     }
 
     func cleanupStale(keeping active: URL? = nil) {
@@ -40,13 +45,17 @@ final class AirDropSharer: NSObject, NSSharingServiceDelegate {
     private func finish(_ service: NSSharingService) {
         guard self.service === service else { return }
         self.service = nil
+        onSuccess = nil
         service.delegate = nil
         if let folder { try? FileManager.default.removeItem(at: folder) }
         folder = nil
     }
 
     func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        guard service === sharingService else { return }
+        let success = onSuccess
         finish(sharingService)
+        success?()
     }
 
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
