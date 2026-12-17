@@ -20,8 +20,10 @@ final class DiskCache {
         let kind: Kind
         let generation: Int
     }
-    private var loading: [Request: Task<Preview?, Never>] = [:]
-    private var encoding = 0
+    private var loading: [Request: [UUID: CheckedContinuation<Preview?, Never>]] = [:]
+    private var waiting: [Kind: [Request]] = [:]
+    private var active: [Kind: Int] = [:]
+    private var encoding: [Kind: Int] = [:]
     private(set) var hits: [Kind: Int] = [:]
 
     init(root: URL = URL.cachesDirectory.appending(path: Workspace.appDirectory)) {
@@ -32,11 +34,47 @@ final class DiskCache {
     func load(_ url: URL, kind: Kind) async -> Preview? {
         guard !Task.isCancelled else { return nil }
         let request = Request(url: url, kind: kind, generation: generations[kind, default: 0])
-        if let task = loading[request] { return await task.value }
-        let task = Task { await decode(url, kind: kind, generation: request.generation) }
-        loading[request] = task
-        defer { loading[request] = nil }
-        return await task.value
+        let consumer = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let first = loading[request] == nil
+                loading[request, default: [:]][consumer] = continuation
+                if first {
+                    waiting[kind, default: []].append(request)
+                    startNext(kind)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancel(request, consumer: consumer) }
+        }
+    }
+
+    private func cancel(_ request: Request, consumer: UUID) {
+        guard let continuation = loading[request]?.removeValue(forKey: consumer) else { return }
+        continuation.resume(returning: nil)
+        if loading[request]?.isEmpty == true,
+           let index = waiting[request.kind]?.firstIndex(of: request) {
+            waiting[request.kind]?.remove(at: index)
+            loading[request] = nil
+        }
+    }
+
+    // A fast scroll can retire a whole viewport before ImageIO has a free slot.
+    // Keep separate capacity for navigation so thumbnails never block the current frame.
+    private func startNext(_ kind: Kind) {
+        let limit = kind == .thumbnails ? 4 : 2
+        guard active[kind, default: 0] < limit, let request = waiting[kind]?.first else { return }
+        waiting[kind]?.removeFirst()
+        active[kind, default: 0] += 1
+        Task {
+            let preview = await decode(request.url, kind: kind, generation: request.generation)
+            let consumers = loading.removeValue(forKey: request)
+            active[kind, default: 0] -= 1
+            startNext(kind)
+            if let consumers {
+                for consumer in consumers.values { consumer.resume(returning: preview) }
+            }
+        }
     }
 
     private func decode(_ url: URL, kind: Kind, generation: Int) async -> Preview? {
@@ -44,14 +82,13 @@ final class DiskCache {
         guard let result = await Self.read(url, directory: directory, small: kind == .thumbnails),
               !Task.isCancelled else { return nil }
         if result.hit { hits[kind, default: 0] += 1 }
-        guard generation == generations[kind, default: 0], !result.hit,
+        guard loading[Request(url: url, kind: kind, generation: generation)]?.isEmpty == false,
+              generation == generations[kind, default: 0], !result.hit,
               let file = result.file, result.preview.image != nil else { return result.preview }
 
-        // Bound outstanding full-resolution encodes when paging through a large shoot.
-        if kind == .previews {
-            guard encoding < 5 else { return result.preview }
-            encoding += 1
-        }
+        // Bound retained decoded images even while the disk writer is busy trimming.
+        guard encoding[kind, default: 0] < (kind == .previews ? 5 : 96) else { return result.preview }
+        encoding[kind, default: 0] += 1
         writes[kind, default: 0] += 1
         let trim = writes[kind] == 1 || writes[kind, default: 0].isMultiple(of: kind == .previews ? 64 : 512)
         queue.async {
@@ -67,7 +104,7 @@ final class DiskCache {
                     }
                 }
             }
-            if kind == .previews { Task { @MainActor in self.encoding -= 1 } }
+            Task { @MainActor in self.encoding[kind, default: 0] -= 1 }
         }
         return result.preview
     }
@@ -80,7 +117,7 @@ final class DiskCache {
 
     /// One stat per original, off the main actor. A cancelled import stops its scan immediately.
     @concurrent
-    func missing(_ photos: [Photo]) async -> [Missing] {
+    func missing(_ photos: [Photo], includePreviews: Bool = true) async -> [Missing] {
         let thumbnails = root.appending(path: Kind.thumbnails.rawValue, directoryHint: .isDirectory)
         let previews = root.appending(path: Kind.previews.rawValue, directoryHint: .isDirectory)
         let fm = FileManager.default
@@ -95,7 +132,7 @@ final class DiskCache {
                 return !fm.fileExists(atPath: file.path)
             }
             let thumbnail = absent(thumbnails, small: true)
-            let preview = absent(previews, small: false)
+            let preview = includePreviews && absent(previews, small: false)
             if thumbnail || preview { result.append(Missing(url: url, thumbnail: thumbnail, preview: preview)) }
         }
         return result

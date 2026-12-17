@@ -18,14 +18,14 @@ struct FolderSortOrder: Equatable, Sendable {
     var field: FolderSortField = .name
     var descending = false
 
-    func sorted(_ urls: [URL]) -> [URL] {
+    func sorted(_ urls: [URL], dates: [URL: Date]? = nil) -> [URL] {
         urls.sorted { a, b in
             switch field {
             case .name:
                 return byName(a, b)
             case .modified:
-                let dateA = modificationDate(a)
-                let dateB = modificationDate(b)
+                let dateA = dates == nil ? modificationDate(a) : dates?[a]
+                let dateB = dates == nil ? modificationDate(b) : dates?[b]
                 if let dateA, let dateB, dateA != dateB {
                     return descending ? dateA > dateB : dateA < dateB
                 }

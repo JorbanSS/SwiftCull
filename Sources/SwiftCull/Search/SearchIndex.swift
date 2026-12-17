@@ -63,10 +63,12 @@ struct SearchIndexStore: Sendable {
         return record
     }
 
-    func save(_ record: Record, key: String) throws {
+    @discardableResult
+    func save(_ record: Record, key: String) throws -> Int {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let data = try PropertyListEncoder().encode(record)
         try data.write(to: file(for: key), options: .atomic)
+        return data.count
     }
 
     /// Replaces the cached Vision feature print while keeping labels, text and semantic data.
@@ -81,6 +83,20 @@ struct SearchIndexStore: Sendable {
         } catch {
             return false
         }
+    }
+
+    @concurrent
+    func storedVectors(for photos: [Photo], excluding known: [URL: [Float]], model: String,
+                       dimension: Int) async -> [URL: [Float]] {
+        var batch: [URL: [Float]] = [:]
+        for photo in photos where known[photo.id] == nil {
+            guard !Task.isCancelled else { return [:] }
+            guard let key = Self.key(for: photo.id), let record = load(key),
+                  record.semanticModel == model, let vector = record.semanticVector,
+                  vector.count == dimension else { continue }
+            batch[photo.id] = vector
+        }
+        return batch
     }
 
     func vector(for url: URL) -> [Float]? {

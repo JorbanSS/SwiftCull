@@ -33,12 +33,13 @@ enum PhotoFlagStore {
     }
 
     static func write(_ flag: PhotoFlag, to photo: Photo) throws {
-        var arguments = ["-XMP-xmpDM:pick=\(flag.rawValue)"]
-        if flag != .rejected, let current = try? SidecarStore.read(at: SidecarStore.url(for: photo)),
-           current.rating == -1 {
-            arguments.append("-XMP-xmp:Rating=0")
-        }
-        try SidecarStore.write(to: photo, field: .flag, arguments: arguments) { metadata in
+        try edit(flag, to: photo).write()
+    }
+
+    static func edit(_ flag: PhotoFlag, to photo: Photo) -> SidecarStore.BatchEdit {
+        SidecarStore.BatchEdit(photo: photo, field: .flag,
+                               arguments: ["-XMP-xmpDM:pick=\(flag.rawValue)"],
+                               clearsRejectedRating: flag != .rejected) { metadata in
             guard metadata.flag == flag else {
                 throw FileIssue("\(photo.preview.lastPathComponent) 未通过旗标校验。")
             }

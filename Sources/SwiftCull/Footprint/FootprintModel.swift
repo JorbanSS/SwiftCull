@@ -66,6 +66,49 @@ struct FootprintPhotoInput: Equatable, Sendable {
 }
 
 enum FootprintDataBuilder {
+    @concurrent
+    static func incremental(photos: [Photo], captures: [URL: PhotoFilter.Capture], ratings: [URL: Int],
+                            pending: [URL: Int], coordinates: [String: PhotoCoordinate],
+                            previous: [URL: FootprintPhoto]) async
+        -> (dataset: FootprintDataset, cache: [URL: FootprintPhoto], rebuilt: Int) {
+        var dataset = FootprintDataset(totalCount: photos.count)
+        var cache: [URL: FootprintPhoto] = [:]
+        var rebuilt = 0
+        guard !coordinates.isEmpty else { return (dataset, cache, 0) }
+        let capacity = min(photos.count, coordinates.count)
+        dataset.entries.reserveCapacity(capacity)
+        cache.reserveCapacity(capacity)
+        for photo in photos {
+            if Task.isCancelled { break }
+            guard let coordinate = coordinates[photo.id.path] else { continue }
+            let capture = captures[photo.id]
+            let stars = pending[photo.id] ?? ratings[photo.id] ?? 0
+            let taken = capture?.taken ?? ""
+            let camera = capture?.camera ?? ""
+            let lens = capture?.lens ?? ""
+            let focal = capture?.focalLength ?? 0
+            let aperture = capture?.aperture ?? 0
+            let entry: FootprintPhoto
+            if let cached = previous[photo.id], cached.photo == photo,
+               cached.coordinate == coordinate,
+               cached.taken == taken,
+               cached.camera == camera,
+               cached.lens == lens,
+               cached.focalLength == focal,
+               cached.aperture == aperture,
+               cached.stars == stars {
+                entry = cached
+            } else {
+                entry = FootprintPhoto(photo: photo, coordinate: coordinate, taken: taken, camera: camera,
+                                       lens: lens, focalLength: focal, aperture: aperture, stars: stars)
+                rebuilt += 1
+            }
+            cache[photo.id] = entry
+            dataset.entries.append(entry)
+        }
+        return (dataset, cache, rebuilt)
+    }
+
     static func build(photos: [Photo], captures: [URL: PhotoFilter.Capture], ratings: [URL: Int],
                       coordinates: [String: PhotoCoordinate], storage: StorageIndex,
                       query: FootprintQuery) -> FootprintDataset {

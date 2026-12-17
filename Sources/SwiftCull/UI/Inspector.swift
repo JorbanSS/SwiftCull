@@ -6,9 +6,13 @@ struct Inspector: View {
     let preview: Preview?
     @AppStorage("expandExif") private var expanded = false
 
-    private var hasSidecar: Bool {
-        SidecarStore.exists(for: photo.raw ?? photo.preview)
+    private struct SidecarCheck: Equatable {
+        let photo: Photo
+        let revision: Int
+        let busy: Bool
     }
+    @ViewState private var sourceWithoutSidecar: URL?
+    private var hasSidecar: Bool { sourceWithoutSidecar != photo.id }
 
     private var address: PhotoAddress? {
         if let address = library.address(for: photo) { return address }
@@ -47,6 +51,12 @@ struct Inspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentMargins(.top, 0, for: .scrollContent)
+        .task(id: SidecarCheck(photo: photo, revision: library.previewRevision, busy: library.busy)) {
+            let source = photo.raw ?? photo.preview
+            let exists = await Task.detached(priority: .userInitiated) { SidecarStore.exists(for: source) }.value
+            guard !Task.isCancelled else { return }
+            sourceWithoutSidecar = exists ? nil : photo.id
+        }
     }
 
     private func detailsCard(_ details: [String: String]) -> some View {

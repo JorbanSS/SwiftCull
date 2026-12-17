@@ -107,7 +107,11 @@ enum RatingStore {
 
     static func write(_ stars: Int, to photo: Photo) throws {
         guard (0...5).contains(stars) else { throw FileIssue("无效的星级。") }
-        try SidecarStore.write(to: photo, field: .rating,
+        try edit(stars, to: photo).write()
+    }
+
+    static func edit(_ stars: Int, to photo: Photo) -> SidecarStore.BatchEdit {
+        SidecarStore.BatchEdit(photo: photo, field: .rating,
                                arguments: ["-XMP-xmp:Rating=\(stars)"]) { metadata in
             guard metadata.rating == stars else {
                 throw FileIssue("\(photo.preview.lastPathComponent) 未通过星级校验。")

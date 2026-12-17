@@ -16,8 +16,20 @@ struct StorageIndex: Sendable {
     var bin = Usage()
     var folders: [URL: Usage] = [:]
     var sizes: [URL: Int64] = [:]
+    /// Indexed during the catalog walk so edits can resolve the current JPEG/RAW pair by ID.
+    private(set) var kept: [URL: Photo] = [:]
     private var owners: [URL: Set<URL>] = [:]
     private(set) var children: [URL?: [URL]] = [:]
+    private var oldestFirst: [URL?: [URL]] = [:]
+    private var newestFirst: [URL?: [URL]] = [:]
+
+    func children(of folder: URL?, sortedBy order: FolderSortOrder) -> [URL] {
+        if order.field == .modified {
+            return (order.descending ? newestFirst : oldestFirst)[folder] ?? []
+        }
+        let names = children[folder] ?? []
+        return order.descending ? Array(names.reversed()) : names
+    }
 
     // Reuse the catalog walk. A nested directory can be browsed without adding a new import.
     mutating func buildTree(roots: [Workspace.Folder]) {
@@ -40,10 +52,16 @@ struct StorageIndex: Sendable {
             parents[directory] = parent
             links[parent, default: []].append(directory)
         }
-        for key in links.keys {
-            links[key]?.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        // Folder rows are redrawn when the selection changes. Resolve dates once per scan.
+        children = links.mapValues { FolderSortOrder().sorted($0) }
+        var dates: [URL: Date] = [:]
+        for siblings in links.values where siblings.count > 1 {
+            for folder in siblings {
+                dates[folder] = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
         }
-        children = links
+        oldestFirst = links.mapValues { FolderSortOrder(field: .modified).sorted($0, dates: dates) }
+        newestFirst = links.mapValues { FolderSortOrder(field: .modified, descending: true).sorted($0, dates: dates) }
         for directory in Array(owners.keys) {
             var current: URL? = directory
             while let folder = current {
@@ -105,6 +123,7 @@ struct StorageIndex: Sendable {
 
     /// Remove only the RAW companion of a paired photo, keeping the JPEG in place.
     mutating func detachRAW(from original: Photo, remaining: Photo, discarded: Photo) {
+        kept[remaining.id] = remaining
         let previous = sizes[original.id] ?? 0
         let rawSize = StorageIndex.size(of: discarded)
         let remainingSize = StorageIndex.size(of: remaining)
@@ -116,6 +135,7 @@ struct StorageIndex: Sendable {
 
     /// Re-attach a RAW restored from the bin to its surviving JPEG companion.
     mutating func mergeRestoredRAW(_ merged: Photo, previous: Photo, discarded: Photo) {
+        kept[merged.id] = merged
         let previousSize = sizes[previous.id] ?? 0
         let rawSize = sizes[discarded.id] ?? merged.raw.map { StorageIndex.size(of: Photo(preview: $0)) } ?? 0
         let mergedSize = StorageIndex.size(of: merged)
@@ -126,6 +146,8 @@ struct StorageIndex: Sendable {
     }
 
     private mutating func update(_ photo: Photo, count: Int, bytes: Int64) {
+        if count > 0 { kept[photo.id] = photo }
+        if count < 0 { kept.removeValue(forKey: photo.id) }
         total.change(count, bytes)
         for root in owners[Self.parent(photo, false)] ?? [] {
             folders[root, default: Usage()].change(count, bytes)
