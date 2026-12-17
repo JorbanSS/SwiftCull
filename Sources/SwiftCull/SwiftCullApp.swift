@@ -28,6 +28,7 @@ struct SwiftCullApp: App {
                 .onAppear {
                     delegate.library = library
                     library.start(arguments: CommandLine.arguments)
+                    library.mode = .quick
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }

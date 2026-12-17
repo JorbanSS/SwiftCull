@@ -132,7 +132,7 @@ struct Browser: View {
             AnalyticsDashboard(library: library)
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
-        } else if !showsWorkspace && library.mode != .quick && !library.inBin {
+        } else if !showsWorkspace && !library.inBin && (library.mode != .quick || library.folders.isEmpty) {
             Welcome(library: library)
         } else {
             workspace(available: available)

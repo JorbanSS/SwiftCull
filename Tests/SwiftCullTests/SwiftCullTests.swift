@@ -1366,6 +1366,20 @@ private func settle(_ library: Library) async throws {
     #expect(reopened.quickHintPhoto == reopened.selected?.id)
 }
 
+@Test @MainActor func quickHintActivatesWhenStartingInQuickMode() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<2 { _ = try f.jpeg("\(n).jpg") }
+    let library = f.library()
+    defer { library.finish() }
+    library.mode = .quick
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    #expect(library.mode == .quick)
+    #expect(library.quickHintPhoto != nil)
+    #expect(library.quickHintPhoto == library.selected?.id)
+}
+
 @Test @MainActor func quickDecisionRouting() async throws {
     let f = try Fixture()
     defer { f.remove() }

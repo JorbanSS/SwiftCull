@@ -139,9 +139,9 @@ final class Library {
     @ObservationIgnored private var quickHintShown = false
 
     private func activateQuickHintIfNeeded() {
-        guard mode == .quick, !inBin, !quickHintShown else { return }
+        guard mode == .quick, !inBin, !quickHintShown, let selected else { return }
         quickHintShown = true
-        quickHintPhoto = selected?.id
+        quickHintPhoto = selected.id
     }
     func requestDecision(_ action: Decision, animate: Bool) {
         guard canMove, !inBin else { return }
@@ -1276,6 +1276,7 @@ final class Library {
         }
         if !grid && !comparing && mode != .dashboard { cache.focus(nearby) }
         if remember && !importing { rememberSelection() }
+        if mode == .quick && !inBin { activateQuickHintIfNeeded() }
     }
 
     func toggleBin() {
