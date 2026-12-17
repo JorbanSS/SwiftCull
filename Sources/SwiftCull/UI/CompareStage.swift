@@ -14,7 +14,7 @@ private struct CompareLayout {
         if count <= 2 {
             columns = count
         } else if count == 3 {
-            columns = size.width / max(1, size.height) > 1.15 ? 3 : 2
+            columns = size.width >= 750 && size.width / max(1, size.height) > 1.15 ? 3 : 2
         } else {
             columns = 2
         }
@@ -36,6 +36,8 @@ struct CompareStage: View {
     @ViewState private var dragStart: CGSize?
     @ViewState private var pinch: ComparePinch?
     @Environment(\.colorScheme) private var colorScheme
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canvas: Color {
         colorScheme == .dark
@@ -77,7 +79,7 @@ struct CompareStage: View {
                 .contentShape(.rect)
                 .onTapGesture(count: 2) { _ in
                     pinch = nil
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         zoom.toggle(at: center, center: center)
                     }
                 }
@@ -124,23 +126,13 @@ struct CompareStage: View {
                         return true
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Button("退出对比", systemImage: "xmark.circle.fill") {
-                        library.exitComparison()
-                    }
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(.regularMaterial, in: .capsule)
-                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
-                    .buttonStyle(.plain)
-                    .padding(14)
-                    .help("退出多图对比，返回单张预览")
-                }
-                .overlay(alignment: .bottom) {
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
                     compareBar(comparison)
-                        .padding(.bottom, 12)
                 }
+                .background(.bar)
             }
             .onChange(of: comparison.source) { pinch = nil; dragStart = nil; zoom.reset() }
         }
@@ -149,18 +141,14 @@ struct CompareStage: View {
     private func compareBar(_ comparison: PhotoComparison) -> some View {
         let limit = min(4, comparison.pool.count)
         return HStack(spacing: 10) {
-            HStack(spacing: 2) {
-                ForEach(2...max(2, limit), id: \.self) { count in
-                    if count <= limit {
-                        Button("\(count) 张") { library.setComparisonCount(count) }
-                            .font(.callout.weight(comparison.count == count ? .semibold : .regular))
-                            .foregroundStyle(comparison.count == count ? Color.white : Color.primary)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(comparison.count == count ? Color.accentColor : Color.clear,
-                                        in: .capsule)
-                            .help("同时对比 \(count) 张照片")
+            if limit > 2 {
+                Picker("对比张数", selection: Binding(get: { comparison.count }, set: library.setComparisonCount)) {
+                    ForEach(2...limit, id: \.self) { count in
+                        Text("\(count) 张").tag(count)
                     }
                 }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .help("同时对比 \(comparison.count) 张照片")
             }
             if library.comparisonCanAdvance {
                 Divider().frame(height: 16)
@@ -180,12 +168,10 @@ struct CompareStage: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("退出对比", action: library.exitComparison).help("退出多图对比，返回单张预览")
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.regularMaterial, in: .capsule)
-        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 }
 

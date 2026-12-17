@@ -114,6 +114,19 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     #expect(library.exportPhotos.map(\.id) == [photoB.id])
     let score = try #require(library.visualScores[photoB.id])
     #expect(score > 0.99)
+    library.beginSelection(all: true)
+    #expect(library.labelTargets == [photoB])
+    library.setFlag(.picked, for: library.flagTargets)
+    library.toggleLabel(.red)
+    let deadlineForWrites = ContinuousClock.now + .seconds(10)
+    while library.busy {
+        try #require(ContinuousClock.now < deadlineForWrites)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let metadata = try SidecarStore.read(at: SidecarStore.url(for: photoB))
+    #expect(metadata.flag == .picked)
+    #expect(metadata.colorLabel == .red)
+    library.endSelection()
 
     library.setVisualThreshold(0.999)
     #expect(library.visualThreshold == 0.999)

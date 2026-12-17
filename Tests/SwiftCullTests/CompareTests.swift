@@ -48,6 +48,7 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     defer { library.finish() }
     let photos = library.photos
     #expect(photos.count == 5)
+    library.select(4)
 
     library.startComparison(photos)
     #expect(library.comparing)
@@ -70,6 +71,12 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     library.setComparisonCount(2)
     let initial = library.comparison?.photos.map(\.id) ?? []
     #expect(initial == [photos[0].id, photos[1].id])
+    library.requestDecision(.discard, animate: false)
+    library.discardFromComparison(photos[4])
+    library.rate(4)
+    #expect(library.pending.isEmpty)
+    #expect(library.photos == photos)
+    #expect(!library.canRate)
     library.advanceComparison(by: 1)
     #expect(library.comparison?.photos.map(\.id) == [photos[1].id, photos[2].id])
     #expect(library.comparisonPositionText == "2 / 5")

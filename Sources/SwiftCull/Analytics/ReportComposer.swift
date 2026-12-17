@@ -616,7 +616,7 @@ private struct ReportEditorialView: View {
                 if idle != nil || snapshot.topCombo != nil {
                     HStack(spacing: 18) {
                         if let idle, let days = idle.daysIdle {
-                            Text("\(idle.name) 已在防潮箱静置 \(days) 天")
+                            Text("\(idle.name) 距上次拍摄 \(days) 天")
                         }
                         if let combo = snapshot.topCombo {
                             Text("常用组合：\(combo)")
@@ -1184,7 +1184,7 @@ private struct ReceiptReportView: View {
                 }
                 let idle = snapshot.lenses.filter { ($0.daysIdle ?? 0) >= 180 }.max { ($0.daysIdle ?? 0) < ($1.daysIdle ?? 0) }
                 if let idle, let days = idle.daysIdle {
-                    row("  IDLE", "\(idle.name) 已静置 \(days) 天")
+                    row("  IDLE", "\(idle.name) 距上次拍摄 \(days) 天")
                 }
                 if let combo = snapshot.topCombo {
                     row("  COMBO", combo)
