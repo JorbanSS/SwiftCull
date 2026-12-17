@@ -2344,16 +2344,6 @@ final class Library {
         startComparison(items, cursor: index)
     }
 
-    func setComparisonCount(_ count: Int) {
-        guard var state = comparison else { return }
-        let limit = min(4, state.pool.count)
-        let next = min(limit, max(2, count))
-        guard next != state.count else { return }
-        state.count = next
-        comparison = state
-        refreshComparisonPhotos()
-    }
-
     func advanceComparison(by delta: Int = 1) {
         guard var state = comparison else { return }
         let candidateCount = state.candidateCount

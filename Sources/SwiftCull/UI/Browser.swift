@@ -305,6 +305,30 @@ struct Browser: View {
                 PhotoRatingTools(library: library)
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
+            if library.comparing {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if library.comparisonCanAdvance {
+                        Button("上一张", systemImage: "chevron.left") {
+                            library.advanceComparison(by: -1)
+                        }
+                        .help("用上一组候选替换对比照片")
+                        Text(library.comparisonPositionText)
+                            .font(.headline.monospacedDigit())
+                            .fixedSize()
+                            .accessibilityLabel("当前显示第 \(library.comparisonPositionText) 组候选")
+                        Button("下一张", systemImage: "chevron.right") {
+                            library.advanceComparison(by: 1)
+                        }
+                        .help("用下一组候选替换对比照片")
+                    }
+                    Button("退出对比", systemImage: "xmark") {
+                        library.exitComparison()
+                    }
+                    .help("退出多图对比，返回原视图")
+                }
+                .sharedBackgroundVisibility(.visible)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if showsPhotoEditing { PhotoMarkingTools(library: library) }
                 if library.mode == .dashboard {
