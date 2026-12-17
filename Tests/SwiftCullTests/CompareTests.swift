@@ -40,7 +40,7 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     return library
 }
 
-@Test @MainActor func comparisonSupportsTwoToFourPhotosPinningAndCycling() async throws {
+@Test @MainActor func comparisonSupportsUpToFourPhotosPinningAndCycling() async throws {
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
         .appending(path: "SwiftCullCompare-\(UUID())", directoryHint: .isDirectory)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -57,20 +57,8 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     #expect(library.comparison?.photos.count == 4)
     #expect(library.comparisonCanAdvance)
 
-    library.setComparisonCount(2)
-    #expect(library.comparison?.photos.count == 2)
-    library.setComparisonCount(3)
-    #expect(library.comparison?.photos.count == 3)
-    library.setComparisonCount(4)
-    #expect(library.comparison?.photos.count == 4)
-    library.setComparisonCount(8)
-    #expect(library.comparison?.count == 4)
-    library.setComparisonCount(1)
-    #expect(library.comparison?.count == 2)
-
-    library.setComparisonCount(2)
     let initial = library.comparison?.photos.map(\.id) ?? []
-    #expect(initial == [photos[0].id, photos[1].id])
+    #expect(initial == [photos[0].id, photos[1].id, photos[2].id, photos[3].id])
     library.requestDecision(.discard, animate: false)
     library.discardFromComparison(photos[4])
     library.rate(4)
@@ -78,7 +66,7 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     #expect(library.photos == photos)
     #expect(!library.canRate)
     library.advanceComparison(by: 1)
-    #expect(library.comparison?.photos.map(\.id) == [photos[1].id, photos[2].id])
+    #expect(library.comparison?.photos.map(\.id) == [photos[1].id, photos[2].id, photos[3].id, photos[4].id])
     #expect(library.comparisonPositionText == "2 / 5")
 
     // Pin a fixed baseline; cycling replaces only the other panes.
@@ -130,7 +118,7 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     #expect(library.comparison?.source == .visualSimilarity)
     #expect(library.comparison?.pinned == photos[0].id)
     #expect(library.comparison?.photos.first?.id == photos[0].id)
-    library.setComparisonCount(2)
+    #expect(library.comparison?.photos.count == 3)
     let firstCandidate = library.comparison?.photos.dropFirst().first?.id
     library.advanceComparison(by: 1)
     #expect(library.comparison?.photos.first?.id == photos[0].id)
@@ -146,10 +134,10 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     let photos = library.photos
 
     library.startComparison(photos)
-    library.setComparisonCount(2)
+    #expect(library.comparison?.photos.count == 3)
     let first = photos[0]
     let second = photos[1]
-    #expect(library.comparison?.photos.map(\.id) == [first.id, second.id])
+    #expect(library.comparison?.photos.map(\.id) == [first.id, second.id, photos[2].id])
 
     library.rate(4, for: first)
     #expect(library.pending[first.id] == 4)

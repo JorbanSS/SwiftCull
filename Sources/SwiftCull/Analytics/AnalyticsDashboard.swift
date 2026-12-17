@@ -105,7 +105,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(snapshot: snapshot)
+                    FootprintCard(library: library, snapshot: snapshot)
                         .frame(maxWidth: .infinity)
                     LensCard(snapshot: snapshot) { lens in
                         library.applyQuickFilter(PhotoFilter(lens: lens))
@@ -116,7 +116,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(snapshot: snapshot)
+                    FootprintCard(library: library, snapshot: snapshot)
                         .frame(maxWidth: .infinity)
                 }
                 LensCard(snapshot: snapshot) { lens in
@@ -124,7 +124,7 @@ struct AnalyticsDashboard: View {
                 }
             } else {
                 FocalViewfinderCard(snapshot: snapshot)
-                FootprintCard(snapshot: snapshot)
+                FootprintCard(library: library, snapshot: snapshot)
                 LensCard(snapshot: snapshot) { lens in
                     library.applyQuickFilter(PhotoFilter(lens: lens))
                 }
@@ -741,6 +741,7 @@ private struct FocalViewfinderCanvas: View {
 // MARK: - Footprint & map
 
 private struct FootprintCard: View {
+    let library: Library
     let snapshot: AnalyticsSnapshot
 
     var body: some View {
@@ -748,96 +749,47 @@ private struct FootprintCard: View {
                       subtitle: snapshot.locatedCount > 0 ? "已识别 \(snapshot.locatedCount) 张照片的地点" : "按国家、省份与城市统计",
                       minHeight: 320) {
             VStack(alignment: .leading, spacing: 12) {
-                FootprintMapView(points: snapshot.geoPoints)
-                    .frame(height: 142)
+                if snapshot.geoPoints.isEmpty {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.secondary.opacity(0.055))
+                        .overlay {
+                            Text("添加照片地址后显示足迹地图")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(height: 160)
+                } else {
+                    ZStack(alignment: .bottomTrailing) {
+                        PhotoMapPreview(library: library, points: Array(snapshot.geoPoints.prefix(8)))
+                            .frame(height: 160)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                Color.clear
+                                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .onTapGesture { library.showPhotoMap = true }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("拍摄足迹地图，共 \(snapshot.geoPoints.count) 个地点")
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityAction { library.showPhotoMap = true }
+                            }
+                        Button {
+                            library.showPhotoMap = true
+                        } label: {
+                            Label("打开地图", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.glass)
+                        .padding(10)
+                        .help("打开完整拍摄足迹地图")
+                    }
+                }
                 GeoStatsView(countries: snapshot.countries,
                              provinces: snapshot.provinces,
                              cities: snapshot.cities)
             }
         }
-    }
-}
-
-private struct FootprintMapView: View {
-    let points: [AnalyticsSnapshot.GeoPoint]
-
-    var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
-            let mapPath = Path(roundedRect: rect, cornerRadius: 8)
-            context.fill(mapPath, with: .color(Color.secondary.opacity(0.055)))
-            context.stroke(mapPath, with: .color(Color(nsColor: .separatorColor).opacity(0.45)), lineWidth: 0.8)
-
-            context.drawLayer { layer in
-                layer.clip(to: mapPath)
-                // Minimal contour lines.
-                for index in 0..<4 {
-                    var contour = Path()
-                    let baseY = rect.minY + rect.height * (0.18 + 0.21 * CGFloat(index))
-                    let amplitude = rect.height * 0.055
-                    let frequency = 1.4 + 0.45 * Double(index)
-                    var x = rect.minX
-                    var first = true
-                    while x <= rect.maxX {
-                        let t = Double((x - rect.minX) / rect.width)
-                        let y = baseY + sin(t * Double.pi * frequency + Double(index) * 1.3) * amplitude
-                        let point = CGPoint(x: x, y: y)
-                        if first {
-                            contour.move(to: point)
-                            first = false
-                        } else {
-                            contour.addLine(to: point)
-                        }
-                        x += 5
-                    }
-                    layer.stroke(contour,
-                                 with: .color(Color(nsColor: .separatorColor).opacity(0.55)),
-                                 lineWidth: 0.8)
-                }
-            }
-
-            guard !points.isEmpty else {
-                let text = context.resolve(Text("添加照片地址后显示足迹地图")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(nsColor: .secondaryLabelColor)))
-                context.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
-                return
-            }
-
-            let inset = rect.insetBy(dx: 26, dy: 20)
-            let lats = points.map(\.latitude)
-            let lons = points.map(\.longitude)
-            var minLat = lats.min() ?? 0, maxLat = lats.max() ?? 0
-            var minLon = lons.min() ?? 0, maxLon = lons.max() ?? 0
-            if maxLat - minLat < 0.05 { minLat -= 0.5; maxLat += 0.5 }
-            if maxLon - minLon < 0.05 { minLon -= 0.5; maxLon += 0.5 }
-            let latPadding = (maxLat - minLat) * 0.12
-            let lonPadding = (maxLon - minLon) * 0.12
-            minLat -= latPadding; maxLat += latPadding
-            minLon -= lonPadding; maxLon += lonPadding
-
-            for (index, point) in points.prefix(4).enumerated() {
-                let x = inset.minX + CGFloat((point.longitude - minLon) / max(0.0001, maxLon - minLon)) * inset.width
-                let y = inset.maxY - CGFloat((point.latitude - minLat) / max(0.0001, maxLat - minLat)) * inset.height
-                let location = CGPoint(x: x, y: y)
-
-                context.fill(Path(ellipseIn: CGRect(x: x - 7, y: y - 7, width: 14, height: 14)),
-                             with: .color(AnalyticsPalette.accent.opacity(0.18)))
-                context.fill(Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)),
-                             with: .color(AnalyticsPalette.accent))
-                context.stroke(Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)),
-                               with: .color(Color(nsColor: .windowBackgroundColor)), lineWidth: 1)
-
-                let label = context.resolve(Text("\(point.name) · \(point.count)")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color(nsColor: .labelColor)))
-                let labelX = min(max(x + 8, rect.minX + 46), rect.maxX - 46)
-                let labelY = y < rect.minY + 22 ? y + 13 : y - 11
-                context.draw(label, at: CGPoint(x: labelX, y: labelY))
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("拍摄足迹地图，共 \(points.count) 个地点")
     }
 }
 

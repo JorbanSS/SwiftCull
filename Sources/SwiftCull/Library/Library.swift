@@ -33,6 +33,7 @@ final class Library {
     private(set) var analyticsSnapshot: AnalyticsSnapshot?
     var analyticsProgress: JobProgress?
     var showReport = false
+    var showPhotoMap = false
     @ObservationIgnored private var analyticsTask: Task<Void, Never>?
     @ObservationIgnored private var analyticsGeneration = 0
     @ObservationIgnored private var analyticsDirty = true
@@ -95,6 +96,7 @@ final class Library {
         didSet {
             guard mode != oldValue else { return }
             if mode == .dashboard && analyticsDirty { scheduleAnalytics() }
+            if mode != .dashboard { showPhotoMap = false }
             quickFinished = false
             decision = nil
             if mode != .quick { quickHintPhoto = nil }
@@ -1840,16 +1842,6 @@ final class Library {
         if marked.count >= 2 { startMarkedComparison(); return }
         guard items.count >= 2 else { return }
         startComparison(items, cursor: index)
-    }
-
-    func setComparisonCount(_ count: Int) {
-        guard var state = comparison else { return }
-        let limit = min(4, state.pool.count)
-        let next = min(limit, max(2, count))
-        guard next != state.count else { return }
-        state.count = next
-        comparison = state
-        refreshComparisonPhotos()
     }
 
     func advanceComparison(by delta: Int = 1) {

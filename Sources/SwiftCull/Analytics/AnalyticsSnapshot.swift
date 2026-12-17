@@ -129,6 +129,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         let latitude: Double
         let longitude: Double
         let count: Int
+        let photo: URL?
         var id: String { "\(name)|\(latitude)|\(longitude)" }
     }
 
@@ -455,6 +456,11 @@ enum AnalyticsBuilder {
             let latitude: Double
             let longitude: Double
             var count: Int
+            var photo: URL?
+            var rank: Int
+            var stars: Int
+            var ai: Double
+            var bytes: Int64
         }
         var pointMap: [String: PointAccumulator] = [:]
         for photo in all {
@@ -473,18 +479,36 @@ enum AnalyticsBuilder {
             if let address, let latitude = address.latitude, let longitude = address.longitude {
                 let key = String(format: "%.3f,%.3f", latitude, longitude)
                 let name = address.name.isEmpty ? (place.city ?? place.country) : address.name
+                let rank = keptIDs.contains(photo.id) ? 1 : 0
+                let stars = starsOf(photo.id)
+                let ai = aiScore[photo.id] ?? 0
+                let bytes = sizes[photo.id] ?? 0
                 if var existing = pointMap[key] {
                     existing.count += 1
+                    let better = rank != existing.rank ? rank > existing.rank
+                        : stars != existing.stars ? stars > existing.stars
+                        : ai != existing.ai ? ai > existing.ai
+                        : bytes > existing.bytes
+                    if existing.photo == nil || better {
+                        existing.photo = photo.id
+                        existing.rank = rank
+                        existing.stars = stars
+                        existing.ai = ai
+                        existing.bytes = bytes
+                    }
                     pointMap[key] = existing
                 } else {
                     pointMap[key] = PointAccumulator(name: name, latitude: latitude,
-                                                     longitude: longitude, count: 1)
+                                                     longitude: longitude, count: 1,
+                                                     photo: photo.id, rank: rank, stars: stars,
+                                                     ai: ai, bytes: bytes)
                 }
             }
         }
         let geoPoints = pointMap.values.map {
             AnalyticsSnapshot.GeoPoint(name: $0.name, latitude: $0.latitude,
-                                       longitude: $0.longitude, count: $0.count)
+                                       longitude: $0.longitude, count: $0.count,
+                                       photo: $0.photo)
         }.sorted {
             $0.count != $1.count ? $0.count > $1.count
                 : $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -637,7 +661,7 @@ enum AnalyticsBuilder {
             provinces: Array(provinces.prefix(5)),
             cities: Array(cities.prefix(5)),
             locatedCount: locatedCount,
-            geoPoints: Array(geoPoints.prefix(8)),
+            geoPoints: geoPoints,
             colorDNA: colorDNA,
             colorDNAScope: colorScope,
             unseenGems: Array(unseenGems),

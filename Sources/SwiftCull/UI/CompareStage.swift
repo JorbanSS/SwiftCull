@@ -9,12 +9,12 @@ private struct CompareLayout {
     let cellHeight: CGFloat
 
     init(count: Int, size: CGSize) {
-        spacing = 2
+        spacing = 6
         let count = max(1, count)
         if count <= 2 {
             columns = count
         } else if count == 3 {
-            columns = size.width >= 750 && size.width / max(1, size.height) > 1.15 ? 3 : 2
+            columns = size.width >= 900 && size.width / max(1, size.height) > 1.15 ? 3 : 2
         } else {
             columns = 2
         }
@@ -28,7 +28,46 @@ private struct ComparePinch {
     let start: StageZoom
 }
 
-/// Temporary preview-page mode for comparing two to four photos with synchronized zoom/pan.
+/// Press feedback for controls floating over photos, matching native button highlighting.
+private struct ComparePressButtonStyle<S: Shape>: ButtonStyle {
+    let shape: S
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.primary.opacity(0.22) : Color.clear, in: shape)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+    }
+}
+
+private struct CompareBarIconButton: View {
+    let title: String
+    let systemImage: String
+    let help: String
+    var tint: Color = .primary
+    var isActive = false
+    let action: () -> Void
+    @ViewState private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(isActive ? Color.white : tint)
+                .frame(width: 32, height: 32)
+                .background(isActive ? Color.accentColor
+                                      : (hovering && isEnabled ? Color.primary.opacity(0.12) : Color.clear),
+                            in: Circle())
+                .contentShape(.circle)
+        }
+        .buttonStyle(ComparePressButtonStyle(shape: Circle()))
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Temporary preview-page mode for comparing up to four photos with synchronized zoom/pan.
 struct CompareStage: View {
     let library: Library
     let showOverlay: Bool
@@ -36,7 +75,6 @@ struct CompareStage: View {
     @ViewState private var dragStart: CGSize?
     @ViewState private var pinch: ComparePinch?
     @Environment(\.colorScheme) private var colorScheme
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canvas: Color {
@@ -127,53 +165,8 @@ struct CompareStage: View {
                     }
                 }
             }
-            .padding(.bottom, 44)
-            .overlay(alignment: .bottom) { compareBar(comparison).padding(.bottom, 5) }
             .onChange(of: comparison.source) { pinch = nil; dragStart = nil; zoom.reset() }
         }
-    }
-
-    private func compareBar(_ comparison: PhotoComparison) -> some View {
-        let limit = min(4, comparison.pool.count)
-        return HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                ForEach(2...max(2, limit), id: \.self) { count in
-                    if count <= limit {
-                        Button("\(count) 张") { library.setComparisonCount(count) }
-                            .font(.callout.weight(comparison.count == count ? .semibold : .regular))
-                            .foregroundStyle(comparison.count == count ? Color.white : Color.primary)
-                            .fixedSize().padding(.horizontal, 7).padding(.vertical, 4)
-                            .background(comparison.count == count ? Color.accentColor : Color.clear,
-                                        in: .capsule)
-                            .help("同时对比 \(count) 张照片")
-                    }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .help("同时对比 \(comparison.count) 张照片")
-            }
-            if library.comparisonCanAdvance {
-                Divider().frame(height: 16)
-                Button("上一张", systemImage: "chevron.left") { library.advanceComparison(by: -1) }
-                    .labelStyle(.iconOnly)
-                    .help("用上一张候选替换对比照片")
-                Text(library.comparisonPositionText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 42)
-                Button("下一张", systemImage: "chevron.right") { library.advanceComparison(by: 1) }
-                    .labelStyle(.iconOnly)
-                    .help("用下一张候选替换对比照片")
-            }
-            Divider().frame(height: 16)
-            Button("退出对比", systemImage: "xmark.circle.fill") { library.exitComparison() }
-                .labelStyle(.iconOnly)
-                .help("退出多图对比，返回原视图")
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(.regularMaterial, in: .capsule)
-        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
     }
 }
 
@@ -215,113 +208,107 @@ private struct CompareCell: View {
                         .offset(zoom.offset)
                         .accessibilityLabel(photo.name)
                 } else {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.regular)
                 }
             }
             .clipped()
             .overlay(alignment: .topLeading) {
                 if showOverlay {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
                             if pinned {
                                 Label("基准", systemImage: "pin.fill")
-                                    .font(.caption2.bold()).foregroundStyle(.white)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(0.9), in: .capsule)
+                                    .font(.callout.weight(.semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 9).padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.92), in: .capsule)
                             }
                             if kept {
                                 Label("已保留", systemImage: "checkmark.circle.fill")
-                                    .font(.caption2.bold()).foregroundStyle(.white)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.88), in: .capsule)
+                                    .font(.callout.weight(.semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 9).padding(.vertical, 4)
+                                    .background(Color.green.opacity(0.9), in: .capsule)
                             }
                             if let similarity {
                                 Text(String(format: "%.2f", similarity))
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .font(.callout.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .padding(.horizontal, 9).padding(.vertical, 4)
                                     .background(.black.opacity(0.68), in: .capsule)
                                     .help("余弦相似度 \(similarity)")
                             }
                         }
                         Text(photo.name)
-                            .font(.callout.weight(.semibold))
+                            .font(.title2.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1).truncationMode(.middle)
                             .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
                             .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                     }
-                    .padding(8)
+                    .padding(12)
                     .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .bottom) {
-                HStack(spacing: 7) {
-                    if bounds.size.width < 210 {
-                        Menu {
-                            ForEach(0...5, id: \.self) { n in
-                                Button(n == 0 ? "取消星级" : "\(n) 星") { library.rate(n, for: photo) }
-                            }
-                        } label: {
-                            Label("\(rating)", systemImage: "star.fill")
-                        }
-                        .menuStyle(.borderlessButton).fixedSize().environment(\.colorScheme, .dark)
-                        .disabled(!library.canRate(photo)).accessibilityLabel("评星")
-                    } else {
+                HStack(spacing: 4) {
+                    if bounds.size.width >= 305 {
                         HStack(spacing: 0) {
                             ForEach(1...5, id: \.self) { n in
                                 Button {
                                     library.rate(rating == n ? 0 : n, for: photo)
                                 } label: {
                                     Image(systemName: n <= rating ? "star.fill" : "star")
-                                        .font(.caption)
-                                        .foregroundStyle(n <= rating ? Color.orange : Color.white.opacity(0.85))
-                                        .frame(width: 18, height: 22)
+                                        .font(.title3)
+                                        .foregroundStyle(n <= rating ? Color.orange : Color.primary)
+                                        .frame(width: 26, height: 32)
                                         .contentShape(.rect)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(ComparePressButtonStyle(shape: Circle()))
                                 .disabled(!library.canRate(photo))
                                 .accessibilityLabel("\(n) 星")
                             }
                         }
+                    } else {
+                        Menu {
+                            ForEach(0...5, id: \.self) { n in
+                                Button(n == 0 ? "取消星级" : "\(n) 星") { library.rate(n, for: photo) }
+                            }
+                        } label: {
+                            Label("\(rating)", systemImage: rating > 0 ? "star.fill" : "star")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(rating > 0 ? Color.orange : Color.primary)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 46, minHeight: 32)
+                                .contentShape(.rect)
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .disabled(!library.canRate(photo))
+                        .accessibilityLabel("评星，当前 \(rating) 星")
                     }
-                    Divider().frame(height: 16).overlay(.white.opacity(0.25))
-                    Button {
+                    Divider().frame(height: 22).overlay(Color.primary.opacity(0.25))
+                    CompareBarIconButton(title: kept ? "取消保留" : "保留",
+                                         systemImage: kept ? "checkmark.circle.fill" : "checkmark.circle",
+                                         help: kept ? "取消保留标记" : "保留这张照片",
+                                         tint: kept ? Color.green : Color.primary) {
                         library.toggleComparisonKeep(photo)
-                    } label: {
-                        Image(systemName: kept ? "checkmark.circle.fill" : "checkmark.circle")
-                            .foregroundStyle(kept ? Color.green : Color.white)
-                            .font(.callout)
                     }
-                    .buttonStyle(.plain)
-                    .help(kept ? "取消保留标记" : "保留这张照片")
-                    .accessibilityLabel(kept ? "取消保留" : "保留")
-                    Button {
+                    CompareBarIconButton(title: "移入回收站", systemImage: "trash",
+                                         help: "移入回收站", tint: .red) {
                         library.discardFromComparison(photo)
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(Color.red)
-                            .font(.callout)
                     }
-                    .buttonStyle(.plain)
                     .disabled(!library.canDiscard(photo))
-                    .help("移入回收站")
-                    .accessibilityLabel("删除")
-                    Button {
+                    CompareBarIconButton(title: pinned ? "取消固定" : "固定",
+                                         systemImage: pinned ? "pin.fill" : "pin",
+                                         help: pinned ? "取消固定：其余照片恢复同时轮换"
+                                                      : "固定为基准照片：切换上一张/下一张时保留这张，只替换其他照片",
+                                         isActive: pinned) {
                         library.toggleComparisonPin(photo)
-                    } label: {
-                        Image(systemName: pinned ? "pin.fill" : "pin")
-                            .foregroundStyle(pinned ? Color.accentColor : Color.white)
-                            .font(.callout)
                     }
-                    .buttonStyle(.plain)
-                    .help(pinned ? "取消基准固定" : "固定为基准照片，其余照片依次替换对比")
-                    .accessibilityLabel(pinned ? "取消基准固定" : "固定为基准")
                 }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(.black.opacity(0.64), in: .capsule)
-                .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
-                .padding(8)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .glassEffect(.regular, in: Capsule())
+                .environment(\.colorScheme, .dark)
+                .padding(10)
             }
             .overlay {
                 if pinned {

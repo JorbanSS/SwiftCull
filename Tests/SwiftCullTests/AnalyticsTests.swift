@@ -109,6 +109,27 @@ import Testing
     #expect(snapshot.cities.first { $0.name == "Cupertino" }?.count == 1)
 }
 
+@Test func analyticsKeepsAllGeoLocationsAndRepresentativePhoto() async {
+    let photos = (0..<11).map { Photo(preview: URL(filePath: "/tmp/geo-\($0).jpg")) }
+    var addresses: [String: PhotoAddress] = [:]
+    for (index, photo) in photos.enumerated() {
+        let sharedLocation = index < 2
+        let latitude = sharedLocation ? 24.438 : 24.6 + Double(index - 2) * 0.1
+        let longitude = sharedLocation ? 118.1 : 118.3 + Double(index - 2) * 0.1
+        addresses[photo.id.path] = PhotoAddress(
+            name: "地点 \(index)", formatted: "中国福建省厦门市思明区",
+            latitude: latitude, longitude: longitude)
+    }
+    let snapshot = await AnalyticsBuilder.build(
+        kept: photos, discarded: [], captures: [:], ratings: [photos[1].id: 5], pending: [:],
+        sizes: [photos[1].id: 5000], annotations: [:], addresses: addresses,
+        ledger: StatsLedger().summary, binBytes: 0, binCount: 0, scopeTitle: "测试")
+    #expect(snapshot.geoPoints.count == 10)
+    let shared = snapshot.geoPoints.first { $0.count == 2 }
+    #expect(shared?.name == "地点 0")
+    #expect(shared?.photo == photos[1].id)
+}
+
 @Test func geoAddressParserExtractsCountryProvinceAndCity() throws {
     let lake = try #require(GeoAddressParser.parse("中国浙江省湖州市南浔区南浔镇东塘路"))
     #expect(lake.country == "中国")

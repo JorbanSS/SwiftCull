@@ -56,7 +56,7 @@ struct Browser: View {
         }
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < min(440, max(220, folderWidth)) + 590 } action: { compact = $0 }
-        .navigationTitle(library.mode == .creation ? (studio.editing ? studio.project.kind.rawValue : "创作") : library.title)
+        .navigationTitle(navigationTitle)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
         }
@@ -128,7 +128,22 @@ struct Browser: View {
     private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation && !library.quick }
     private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
 
+    private var showsPhotoMap: Bool {
+        library.mode == .dashboard && library.showPhotoMap && library.analyticsSnapshot != nil
+    }
+
+    private var navigationTitle: String {
+        if showsPhotoMap { return "拍摄足迹" }
+        if library.mode == .creation {
+            return studio.editing ? studio.project.kind.rawValue : "创作"
+        }
+        return library.title
+    }
+
     private var subtitle: String {
+        if showsPhotoMap, let snapshot = library.analyticsSnapshot {
+            return "\(snapshot.geoPoints.count) 个地点 · \(snapshot.locatedCount) 张照片"
+        }
         if library.mode == .creation {
             return studio.editing && !studio.project.photos.isEmpty ? "\(studio.project.photos.count) 张" : ""
         }
@@ -144,7 +159,11 @@ struct Browser: View {
         if library.mode == .creation {
             CreationPage(studio: studio, library: library, width: available)
         } else if library.mode == .dashboard {
-            AnalyticsDashboard(library: library)
+            if showsPhotoMap, let snapshot = library.analyticsSnapshot {
+                PhotoMapPage(library: library, snapshot: snapshot)
+            } else {
+                AnalyticsDashboard(library: library)
+            }
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
         } else if !showsWorkspace && library.mode != .quick && !library.inBin {
@@ -273,20 +292,53 @@ struct Browser: View {
         if showsPhotoEditing {
             PhotoEditingToolbar(library: library)
         }
+        if showsPhotoMap {
+            ToolbarItem(placement: .navigation) {
+                Button("返回看板", systemImage: "chevron.left") {
+                    library.showPhotoMap = false
+                }
+                .labelStyle(.iconOnly)
+                .help("返回看板")
+            }
+        }
+        if library.comparing {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if library.comparisonCanAdvance {
+                    Button("上一张", systemImage: "chevron.left") {
+                        library.advanceComparison(by: -1)
+                    }
+                    .help("用上一组候选替换对比照片")
+                    Text(library.comparisonPositionText)
+                        .font(.headline.monospacedDigit())
+                        .fixedSize()
+                        .accessibilityLabel("当前显示第 \(library.comparisonPositionText) 组候选")
+                    Button("下一张", systemImage: "chevron.right") {
+                        library.advanceComparison(by: 1)
+                    }
+                    .help("用下一组候选替换对比照片")
+                }
+                Button("退出对比", systemImage: "xmark") {
+                    library.exitComparison()
+                }
+                .help("退出多图对比，返回原视图")
+            }
+        }
         if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
-                Button {
-                    library.showReport = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.richtext")
-                        Text("导出报告长图")
+                if !showsPhotoMap {
+                    Button {
+                        library.showReport = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.richtext")
+                            Text("导出报告长图")
+                        }
+                        .fixedSize()
                     }
-                    .fixedSize()
+                    .disabled(library.analyticsSnapshot == nil)
+                    .help("导出摄影复盘长图（PNG / 隔空投送）")
                 }
-                .disabled(library.analyticsSnapshot == nil)
-                .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
         }
         if library.mode == .creation {

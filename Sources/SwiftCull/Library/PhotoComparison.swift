@@ -12,7 +12,7 @@ struct PhotoComparison: Equatable, Sendable {
     /// Ordered candidates available for the session. Kept as a snapshot so deleting
     /// or cycling photos does not scramble the comparison order.
     var pool: [Photo]
-    /// Two to four photos currently displayed side by side.
+    /// Up to four photos currently displayed side by side.
     var photos: [Photo]
     var pinned: URL?
     var kept: Set<URL> = []
