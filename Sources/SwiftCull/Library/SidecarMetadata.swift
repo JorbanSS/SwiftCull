@@ -67,6 +67,7 @@ struct SidecarMetadata: Equatable, Sendable {
     var latitude: Double?
     var longitude: Double?
     var pick: Int? = nil
+    var altitude: Double? = nil
 
     var colorLabel: PhotoColorLabel? { PhotoColorLabel(label: label) }
     var address: PhotoAddress? {
@@ -85,11 +86,12 @@ struct SidecarMetadata: Equatable, Sendable {
 }
 
 enum SidecarStore {
-    enum Field { case rating, label, address, flag }
+    enum Field { case rating, label, address, flag, gps }
 
     static let fields = [
         "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick",
         "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude",
+        "-XMP-exif:GPSAltitude", "-XMP-exif:GPSAltitudeRef",
         "-XMP-iptcCore:Location"
     ]
 
@@ -126,12 +128,25 @@ enum SidecarStore {
         let pick = (row["XMP-xmpDM:Pick"] as? Int) ?? (row["XMP-xmpDM:pick"] as? Int)
             ?? (row["XMP-xmpDM:Pick"] as? NSNumber)?.intValue
             ?? (row["XMP-xmpDM:pick"] as? NSNumber)?.intValue
+        var altitude = number("XMP-exif:GPSAltitude")
+        if let value = altitude {
+            let reference = row["XMP-exif:GPSAltitudeRef"]
+            let below: Bool = {
+                if let number = reference as? NSNumber { return number.intValue == 1 }
+                if let text = reference as? String {
+                    return text == "1" || text.localizedCaseInsensitiveContains("below")
+                }
+                return false
+            }()
+            altitude = below ? -abs(value) : abs(value)
+        }
         return SidecarMetadata(rating: row["XMP-xmp:Rating"] as? Int,
                                label: (row["XMP-xmp:Label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                                location: location.isEmpty ? nil : location,
                                latitude: number("XMP-exif:GPSLatitude"),
                                longitude: number("XMP-exif:GPSLongitude"),
-                               pick: pick)
+                               pick: pick,
+                               altitude: altitude)
     }
 
     static func read(at url: URL, allowPartial: Bool = true) throws -> SidecarMetadata {
@@ -183,8 +198,14 @@ enum SidecarStore {
             if let location = metadata.location, !location.isEmpty {
                 arguments.append("-XMP-iptcCore:Location=\(location)")
             }
-            if let latitude = metadata.latitude, let longitude = metadata.longitude {
-                arguments += ["-XMP-exif:GPSLatitude=\(latitude)", "-XMP-exif:GPSLongitude=\(longitude)"]
+            if field != .gps {
+                if let latitude = metadata.latitude, let longitude = metadata.longitude {
+                    arguments += ["-XMP-exif:GPSLatitude=\(latitude)", "-XMP-exif:GPSLongitude=\(longitude)"]
+                }
+                if let altitude = metadata.altitude {
+                    arguments += ["-XMP-exif:GPSAltitude=\(abs(altitude))",
+                                  "-XMP-exif:GPSAltitudeRef=\(altitude < 0 ? 1 : 0)"]
+                }
             }
         }
         if field != .flag, let pick = metadata.pick {
@@ -224,6 +245,10 @@ enum SidecarStore {
         }
         if let longitude = metadata.longitude {
             arguments.append("-XMP-exif:GPSLongitude=\(longitude)")
+        }
+        if let altitude = metadata.altitude {
+            arguments += ["-XMP-exif:GPSAltitude=\(abs(altitude))",
+                          "-XMP-exif:GPSAltitudeRef=\(altitude < 0 ? 1 : 0)"]
         }
         if let pick = metadata.pick {
             arguments.append("-XMP-xmpDM:pick=\(pick)")

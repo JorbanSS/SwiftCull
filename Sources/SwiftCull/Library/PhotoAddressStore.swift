@@ -50,7 +50,8 @@ enum PhotoAddressStore {
     static func write(_ address: PhotoAddress?, to photo: Photo) throws {
         if let address, address.formatted.isEmpty { throw FileIssue("地址不能为空。") }
         var arguments = [
-            "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=", "-XMP-iptcCore:Location="
+            "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=",
+            "-XMP-exif:GPSAltitude=", "-XMP-exif:GPSAltitudeRef=", "-XMP-iptcCore:Location="
         ]
         if let address {
             arguments.append("-XMP-iptcCore:Location=\(address.formatted)")

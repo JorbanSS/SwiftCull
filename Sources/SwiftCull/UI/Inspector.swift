@@ -16,11 +16,13 @@ struct Inspector: View {
     }
 
     private var locationCard: some View {
-        LocationCard(latitude: hasSidecar ? nil : preview?.info?.latitude,
-                     longitude: hasSidecar ? nil : preview?.info?.longitude,
-                     address: address, editable: !library.inBin, image: preview?.image,
-                     onAdd: { library.requestAddress(for: [photo]) },
-                     onRemove: { library.removeAddress(for: photo) })
+        let coordinate = library.coordinate(for: photo)
+        let latitude = coordinate?.latitude ?? (hasSidecar ? nil : preview?.info?.latitude)
+        let longitude = coordinate?.longitude ?? (hasSidecar ? nil : preview?.info?.longitude)
+        return LocationCard(latitude: latitude, longitude: longitude,
+                            address: address, editable: !library.inBin, image: preview?.image,
+                            onAdd: { library.requestAddress(for: [photo]) },
+                            onRemove: { library.removeAddress(for: photo) })
             .id(photo.id)
     }
 

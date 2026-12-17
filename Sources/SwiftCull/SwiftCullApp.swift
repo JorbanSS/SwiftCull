@@ -44,6 +44,9 @@ struct SwiftCullApp: App {
                     Button("添加照片地址…") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(!library.hasEditTargets)
+                    Button("匹配 GPX 轨迹…") {
+                        library.chooseGPXFiles()
+                    }.disabled(library.gpxMatchTargets.isEmpty || library.busy || library.inBin || library.importing)
                 }
             }
             CommandGroup(after: .toolbar) {
@@ -74,6 +77,10 @@ struct SwiftCullApp: App {
                     }
                     .keyboardShortcut("z")
                     .disabled(library.discarded.isEmpty || library.busy || library.importing)
+                    Button("撤销上次 GPX 匹配写入") {
+                        library.undoGPXMatch()
+                    }
+                    .disabled(!library.canUndoGPX)
                 }
                 CommandMenu("照片") {
                     Button("选择全部照片") { library.beginSelection(all: true) }
