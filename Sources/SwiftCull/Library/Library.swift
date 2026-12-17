@@ -115,7 +115,9 @@ final class Library {
     @ObservationIgnored private var flagVersion: [URL: Int] = [:]
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
+    /// `.quick` is retained as a compatibility alias for the merged preview workspace.
     enum Mode { case export, preview, quick, dashboard, creation }
+    var browsing: Bool { mode == .preview || mode == .quick }
     private var previewGrid = false
     private var exportGrid = true
     private var binGrid = true
@@ -126,8 +128,8 @@ final class Library {
             if mode == .dashboard && analyticsDirty { scheduleAnalytics() }
             quickFinished = false
             decision = nil
-            if mode != .quick { quickHintPhoto = nil }
-            if mode != .preview && mode != .export { comparison = nil }
+            if !browsing { quickHintPhoto = nil }
+            if !browsing && mode != .export { comparison = nil }
             let keep = selected?.id
             let changed = updateBurstVisibility()
             if changed {
@@ -135,7 +137,7 @@ final class Library {
             } else if !grid {
                 select(index, remember: false)
             }
-            if mode == .quick { activateQuickHintIfNeeded() }
+            if browsing { activateQuickHintIfNeeded() }
         }
     }
     // Page and presentation are independent. Comparison overlays the previous layout.
@@ -143,7 +145,7 @@ final class Library {
         get {
             guard !comparing else { return false }
             if inBin { return binGrid }
-            return mode == .export ? exportGrid : mode == .preview && previewGrid
+            return mode == .export ? exportGrid : browsing && previewGrid
         }
         set {
             comparison = nil
@@ -154,13 +156,13 @@ final class Library {
         }
     }
 
-    /// Leaves the analytics board and opens the in-app recycle bin in quick view.
+    /// Leaves the analytics board and opens the in-app recycle bin in the merged preview view.
     func showRecycleBin() {
         guard !busy, !exporting else { return }
-        mode = .quick
+        mode = .preview
         if !inBin { toggleBin() }
     }
-    var quick: Bool { mode == .quick && !inBin }
+    var quick: Bool { browsing && !inBin }
     enum Decision { case discard, keep }
     var quickFinished = false
     var decision: Decision?
@@ -168,13 +170,13 @@ final class Library {
     @ObservationIgnored private var quickHintShown = false
 
     private func activateQuickHintIfNeeded() {
-        guard mode == .quick, !inBin, !quickHintShown, let selected else { return }
+        guard browsing, !inBin, !quickHintShown, let selected else { return }
         quickHintShown = true
         quickHintPhoto = selected.id
     }
     func requestDecision(_ action: Decision, animate: Bool) {
         guard canMove, !inBin else { return }
-        if quick {
+        if quick && !comparing && !grid {
             // A second key press commits the outgoing card instead of restarting its animation.
             if decision == .discard, action == .discard {
                 discard(animate: false)
@@ -183,6 +185,8 @@ final class Library {
             decision = action
         } else if action == .discard {
             discard(animate: false)
+        } else if action == .keep, let next = items.indices.contains(index + 1) ? items[index + 1] : nil {
+            select(items.firstIndex(of: next) ?? index + 1)
         }
     }
 
@@ -317,7 +321,7 @@ final class Library {
     var semanticSearchEngaged: Bool { semanticQuery != nil }
     var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
     var burstCollapseApplies: Bool {
-        collapseBursts && !inBin && !filter.active && !searchActive && mode != .quick
+        collapseBursts && !inBin && !filter.active && !searchActive
     }
     @ObservationIgnored private var lastPosition = 0
     @ObservationIgnored private var readTask: Task<Void, Never>?
@@ -1405,11 +1409,11 @@ final class Library {
         scheduleAnalytics()
     }
 
-    /// Switches to quick culling with a filter, used by heat-map day and lens drill-downs.
+    /// Switches to the merged preview view with a filter, used by heat-map day and lens drill-downs.
     func applyQuickFilter(_ filter: PhotoFilter) {
         guard !busy, !exporting else { return }
         if inBin { toggleBin() }
-        mode = .quick
+        mode = .preview
         searchQuery = ""
         self.filter = filter
     }
@@ -1771,7 +1775,7 @@ final class Library {
         }
         if !grid && !comparing && mode != .dashboard { cache.focus(nearby) }
         if remember && !importing { rememberSelection() }
-        if mode == .quick && !inBin { activateQuickHintIfNeeded() }
+        if browsing { activateQuickHintIfNeeded() }
     }
 
     func toggleBin() {
@@ -1786,7 +1790,7 @@ final class Library {
         refreshOptions()
         _ = updateBurstVisibility()
         select(inBin ? 0 : lastPosition)
-        if mode == .quick && !inBin { activateQuickHintIfNeeded() }
+        if browsing { activateQuickHintIfNeeded() }
     }
 
     func rate(_ stars: Int) {
@@ -1942,7 +1946,7 @@ final class Library {
             ?? allPhotos.firstIndex(of: photo)
         guard slot != nil || allSlot != nil else { return }
         let wasSelected = selected?.id == photo.id
-        let lastQuickPhoto = quick && wasSelected && index + 1 == items.count
+        let lastQuickPhoto = quick && !comparing && !grid && wasSelected && index + 1 == items.count
         let nextID = wasSelected ? nil : selected?.id
         removals.append(Removal(photo: photo, slot: slot, allSlot: allSlot,
                                 marked: marked.remove(photo.id) != nil, group: burstGroup(for: photo)))
@@ -2294,7 +2298,7 @@ final class Library {
     }
 
     func startComparison(_ photos: [Photo], source: PhotoComparison.Source = .manual,
-                         pinned: Photo? = nil, cursor: Int = 0) {
+                         pinned: Photo? = nil, cursor: Int = 0, count requestedCount: Int = 4) {
         guard !inBin else { return }
         let pool = Self.uniquePhotos(photos)
         guard pool.count >= 2 else {
@@ -2302,7 +2306,8 @@ final class Library {
             return
         }
         if mode == .quick { mode = .preview }
-        let count = min(4, pool.count)
+        let desired = requestedCount >= 4 ? 4 : 2
+        let count = min(desired, pool.count)
         let pinnedID = pinned.flatMap { candidate in
             pool.contains(where: { $0.id == candidate.id }) ? candidate.id : nil
         }
@@ -2311,12 +2316,12 @@ final class Library {
                                      pinned: pinnedID, kept: [], cursor: cursor, count: count)
     }
 
-    func startBurstComparison(for photo: Photo) {
+    func startBurstComparison(for photo: Photo, count: Int = 4) {
         guard !inBin, let group = burstGroup(for: photo), group.members.count >= 2 else { return }
-        startComparison(group.members, source: .burst(group.id))
+        startComparison(group.members, source: .burst(group.id), count: count)
     }
 
-    func startVisualComparison(pinned: Photo? = nil) {
+    func startVisualComparison(pinned: Photo? = nil, count: Int = 4) {
         guard !inBin else { return }
         var pool: [Photo] = []
         if let reference = visualReference { pool.append(reference) }
@@ -2329,19 +2334,54 @@ final class Library {
         }
         visualAutoCompare = true
         let base = pinned ?? visualReference ?? unique.first
-        startComparison(unique, source: .visualSimilarity, pinned: base)
+        startComparison(unique, source: .visualSimilarity, pinned: base, count: count)
     }
 
-    func startMarkedComparison() {
+    func startMarkedComparison(count: Int = 4) {
         let selectedPhotos = currentResults.filter { marked.contains($0.id) }
         guard !selectedPhotos.isEmpty else { return }
-        startComparison(selectedPhotos, source: .manual)
+        startComparison(selectedPhotos, source: .manual, count: count)
     }
 
-    func compareSelection() {
-        if marked.count >= 2 { startMarkedComparison(); return }
+    func compareSelection(count: Int = 4) {
+        if marked.count >= 2 { startMarkedComparison(count: count); return }
         guard items.count >= 2 else { return }
-        startComparison(items, cursor: index)
+        startComparison(items, cursor: index, count: count)
+    }
+
+    /// Switches the visible comparison pane count between two and four in place.
+    func setComparisonCount(_ requestedCount: Int) {
+        guard var state = comparison else { return }
+        let desired = requestedCount >= 4 ? 4 : 2
+        let count = min(desired, state.pool.count)
+        guard count != state.count else { return }
+        state.count = count
+        comparison = state
+        refreshComparisonPhotos()
+    }
+
+    /// Shows all photos participating in the comparison whenever more exist than fit above.
+    var comparisonShowsStrip: Bool {
+        guard let state = comparison else { return false }
+        return state.pool.count > state.photos.count
+    }
+
+    /// Four-pane candidates around the current cursor, prefetched before switching pane counts.
+    var comparisonPrefetchIDs: [URL] {
+        guard let state = comparison else { return [] }
+        return Self.comparisonWindow(pool: state.pool, pinned: state.pinned,
+                                     count: 4, cursor: state.cursor).map(\.id)
+    }
+
+    /// Brings a thumbnail chosen from the comparison strip into the visible window.
+    func focusComparison(on photo: Photo) {
+        guard var state = comparison, !state.photos.contains(photo) else { return }
+        if state.pinned == photo.id { return }
+        let candidates = state.pool.filter { $0.id != state.pinned }
+        guard let position = candidates.firstIndex(where: { $0.id == photo.id }) else { return }
+        state.cursor = position
+        comparison = state
+        refreshComparisonPhotos()
     }
 
     func advanceComparison(by delta: Int = 1) {
@@ -2976,7 +3016,7 @@ final class Library {
 
     /// Count shown on the cover tile of a burst, or nil when no badge belongs there.
     func burstBadge(for photo: Photo) -> Int? {
-        guard collapseBursts, !inBin, mode == .quick || burstCollapseApplies,
+        guard burstCollapseApplies,
               let group = burstGroup(for: photo), group.members.first?.id == photo.id else { return nil }
         return group.members.count
     }

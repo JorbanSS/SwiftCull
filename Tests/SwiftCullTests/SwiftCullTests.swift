@@ -422,6 +422,7 @@ private final class ExportJobHolder {
     while model.busy { try await Task.sleep(for: .milliseconds(10)) }
     #expect(model.index == 4)
     #expect(model.deletion == 0)
+    model.select(2)
     model.discard(animate: true)
     while model.busy { try await Task.sleep(for: .milliseconds(10)) }
     #expect(model.deletion == 1)
@@ -1388,17 +1389,19 @@ private func settle(_ library: Library) async throws {
     defer { model.finish() }
     model.open(f.root, recursive: false)
     try await settle(model)
+    // The merged preview page uses the card decision routing in single-photo mode.
     model.requestDecision(.discard, animate: true)
-    try await settle(model)
-    #expect(model.deletion == 0)
-    #expect(model.discarded.count == 1)
+    #expect(model.decision == .discard)
+    #expect(model.discarded.isEmpty)
     model.mode = .quick
     model.requestDecision(.discard, animate: true)
     #expect(model.decision == .discard)
-    #expect(model.discarded.count == 1)
+    #expect(model.discarded.isEmpty)
     model.mode = .preview
     #expect(model.decision == nil)
-    model.mode = .quick
+    model.discard(animate: false)
+    try await settle(model)
+    #expect(model.discarded.count == 1)
     model.select(1)
     model.discard(animate: false)
     try await settle(model)

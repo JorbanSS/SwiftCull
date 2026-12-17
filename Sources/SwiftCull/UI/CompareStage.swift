@@ -103,6 +103,7 @@ struct CompareStage: View {
                                                     kept: comparison.kept.contains(photo.id),
                                                     similarity: library.visualScores[photo.id],
                                                     showOverlay: showOverlay)
+                                            .id(photo.id)
                                             .frame(width: layout.cellWidth, height: layout.cellHeight)
                                     } else {
                                         Color.clear
@@ -166,6 +167,9 @@ struct CompareStage: View {
                 }
             }
             .onChange(of: comparison.source) { pinch = nil; dragStart = nil; zoom.reset() }
+            .task(id: library.comparisonPrefetchIDs) {
+                library.cache.prefetch(library.comparisonPrefetchIDs)
+            }
         }
     }
 }

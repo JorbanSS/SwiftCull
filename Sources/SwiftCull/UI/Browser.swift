@@ -137,7 +137,7 @@ struct Browser: View {
     }
 
     private var exportPage: Bool { library.mode == .export && !library.inBin && !library.folders.isEmpty }
-    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation && !library.quick }
+    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation }
     private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
 
     private var subtitle: String {
@@ -166,7 +166,7 @@ struct Browser: View {
             }
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
-        } else if !showsWorkspace && !library.inBin && (library.mode != .quick || library.folders.isEmpty) {
+        } else if !showsWorkspace && !library.inBin && (!library.browsing || library.folders.isEmpty) {
             Welcome(library: library)
         } else {
             workspace(available: available)
@@ -174,7 +174,7 @@ struct Browser: View {
     }
 
     private func workspace(available: CGFloat) -> some View {
-        let foldersVisible = library.mode == .quick && showFolders
+        let foldersVisible = library.browsing && showFolders
         let leftMax = max(220, min(440, available - 360))
         let leftWidth = max(220, min(leftMax, folderWidth))
         let remaining = available - (foldersVisible ? leftWidth + 1 : 0)
@@ -183,7 +183,7 @@ struct Browser: View {
         let width = min(maxWidth, max(310, inspectorWidth))
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if library.mode == .quick {
+                if library.browsing {
                     HStack(spacing: 0) {
                         FolderList(library: library).frame(width: leftWidth)
                         Divider().overlay {
@@ -234,7 +234,12 @@ struct Browser: View {
             .clipped()
             .animation(sidebarAnimation, value: showFolders)
             .animation(sidebarAnimation, value: inspector)
-            if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
+            if showsWorkspace && library.comparing {
+                if library.comparisonShowsStrip && library.showFilmstrip {
+                    Divider()
+                    CompareFilmstrip(library: library)
+                }
+            } else if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
                 Divider()
                 Controls(library: library, grid: library.grid, gridWidth: remaining)
                     .frame(maxWidth: .infinity)
@@ -272,8 +277,10 @@ struct Browser: View {
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Picker("视图", selection: $library.mode) {
-                Text("快筛").tag(Library.Mode.quick)
+            Picker("视图", selection: Binding(
+                get: { library.browsing ? .preview : library.mode },
+                set: { library.mode = $0 }
+            )) {
                 Text("预览").tag(Library.Mode.preview)
                 Text("导出").tag(Library.Mode.export)
                 Text("创作").tag(Library.Mode.creation)
@@ -289,7 +296,7 @@ struct Browser: View {
             if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
             }
-            if library.mode == .quick {
+            if library.browsing {
                 Button("文件夹", systemImage: "sidebar.left") {
                     withAnimation(sidebarAnimation) { showFolders.toggle() }
                 }
@@ -365,7 +372,7 @@ struct Browser: View {
                 }
             }
             .sharedBackgroundVisibility(.visible)
-            if library.quick {
+            if library.quick && !library.grid && !library.comparing {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("保留", systemImage: "checkmark") {

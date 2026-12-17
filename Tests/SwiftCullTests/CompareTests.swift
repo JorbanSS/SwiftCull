@@ -157,3 +157,36 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
         try await Task.sleep(for: .milliseconds(20))
     }
 }
+
+@Test @MainActor func comparisonSwitchesPaneCountAndShowsPoolStrip() async throws {
+    let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        .appending(path: "SwiftCullCompareCount-\(UUID())", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try await makeCompareLibrary(root, count: 6)
+    defer { library.finish() }
+    let photos = library.photos
+
+    library.startComparison(photos, count: 2)
+    #expect(library.comparison?.count == 2)
+    #expect(library.comparison?.photos.count == 2)
+    #expect(library.comparisonShowsStrip)
+    #expect(library.comparisonCanAdvance)
+    let firstWindow = library.comparison?.photos.map(\.id) ?? []
+    library.advanceComparison(by: 1)
+    #expect(library.comparison?.photos.map(\.id) != firstWindow)
+
+    library.setComparisonCount(4)
+    #expect(library.comparison?.count == 4)
+    #expect(library.comparison?.photos.count == 4)
+    #expect(library.comparisonShowsStrip)
+
+    library.startComparison(Array(photos.prefix(4)), count: 4)
+    #expect(library.comparison?.photos.count == 4)
+    #expect(!library.comparisonShowsStrip)
+
+    library.startComparison(photos, count: 2)
+    let target = photos[5]
+    library.focusComparison(on: target)
+    #expect(library.comparison?.photos.contains { $0.id == target.id } == true)
+    #expect(library.comparisonShowsStrip)
+}

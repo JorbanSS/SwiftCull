@@ -14,7 +14,7 @@ struct PhotoCanvas: View {
         } else if library.grid {
             Filmstrip(library: library, grid: true)
         } else if let photo = library.selected {
-            if library.quick {
+            if library.browsing {
                 QuickStage(library: library, photo: photo, preview: frame, showOverlay: showOverlay)
                     .id(photo.id)
             } else {

@@ -69,14 +69,12 @@ struct DisplayOptionsMenu: View {
 
 struct ActivityMoreMenu: View {
     let library: Library
-    @AppStorage("showQuickFolders") private var showFolders = true
 
     var body: some View {
         Menu("更多", systemImage: "ellipsis.circle") {
-            if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
             Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                              set: { library.collapseBursts = $0 }))
-                .disabled(library.inBin || library.quick)
+                .disabled(library.inBin)
             Divider()
             Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
                 library.recomputeBursts()
