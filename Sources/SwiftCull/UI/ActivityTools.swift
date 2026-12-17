@@ -38,28 +38,36 @@ struct ActivityStatus: View {
 
 struct ActivityTools: ToolbarContent {
     let library: Library
-    @AppStorage("showOverlay") private var showOverlay = true
-    @AppStorage("showQuickFolders") private var showFolders = true
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Menu("更多", systemImage: "ellipsis.circle") {
-                if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
-                Toggle("显示叠加信息", isOn: $showOverlay)
-                Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
-                                                 set: { library.collapseBursts = $0 }))
-                    .disabled(library.inBin || library.quick)
-                Divider()
-                Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
-                    library.recomputeBursts()
-                }
-                .disabled(!library.canRecomputeBursts)
-                Divider()
-                rawCleanupSection
-                Divider()
-                SettingsLink { Text("设置…") }
-            }.help("更多选项")
+            ActivityMoreMenu(library: library)
         }
+    }
+}
+
+struct ActivityMoreMenu: View {
+    let library: Library
+    @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage("showQuickFolders") private var showFolders = true
+
+    var body: some View {
+        Menu("更多", systemImage: "ellipsis.circle") {
+            if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
+            Toggle("显示叠加信息", isOn: $showOverlay)
+            Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
+                                             set: { library.collapseBursts = $0 }))
+                .disabled(library.inBin || library.quick)
+            Divider()
+            Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
+                library.recomputeBursts()
+            }
+            .disabled(!library.canRecomputeBursts)
+            Divider()
+            rawCleanupSection
+            Divider()
+            SettingsLink { Text("设置…") }
+        }.help("更多选项")
     }
 
     @ViewBuilder

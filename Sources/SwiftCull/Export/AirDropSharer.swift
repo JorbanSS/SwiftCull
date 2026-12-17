@@ -25,6 +25,21 @@ final class AirDropSharer: NSObject, NSSharingServiceDelegate {
         return true
     }
 
+    /// Shares existing files directly without a temporary export folder.
+    func share(_ files: [URL]) -> Bool {
+        guard service == nil else { return false }
+        cleanupStale()
+        guard !files.isEmpty,
+              let service = NSSharingService(named: .sendViaAirDrop),
+              service.canPerform(withItems: files) else { return false }
+        self.service = service
+        folder = nil
+        onSuccess = nil
+        service.delegate = self
+        service.perform(withItems: files)
+        return true
+    }
+
     func track(_ service: NSSharingService, cleanup folder: URL, onSuccess: @escaping () -> Void) {
         self.service = service
         self.folder = folder

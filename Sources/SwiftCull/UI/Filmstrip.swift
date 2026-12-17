@@ -48,90 +48,113 @@ struct Filmstrip: View {
         } else {
             tile.frame(width: side, height: side)
             .contextMenu {
-                if !library.inBin {
-                    Button("查找视觉相似照片", systemImage: "photo.on.rectangle.angled") {
-                        library.findVisuallySimilar(to: item)
-                    }
-                    if library.visualSearchActive {
-                        Button("对比相似照片（固定基准）", systemImage: "rectangle.split.2x1") {
-                            library.startVisualComparison(pinned: item)
-                        }
-                    }
-                    if library.selecting, library.marked.count >= 2 {
-                        Button("对比所选照片（\(library.marked.count) 张）", systemImage: "rectangle.split.2x1") {
-                            library.startMarkedComparison()
-                        }
-                    }
-                    Divider()
-                }
-                if let group = library.burstGroup(for: item), group.count >= 2 {
-                    Button("对比这组连拍（\(group.count) 张）", systemImage: "rectangle.split.2x1") {
-                        library.startBurstComparison(for: item)
-                    }
-                    if library.burstCollapseApplies {
-                        Button(library.isBurstExpanded(group.id) ? "折叠连拍组（\(group.count) 张）"
-                                                                 : "展开连拍组（\(group.count) 张）",
-                               systemImage: "photo.stack") {
-                            library.toggleBurst(group.id)
-                        }
-                    }
-                    Divider()
-                }
-                EditorMenu(photo: item, library: library)
-                if !library.inBin {
-                    Menu("旗标", systemImage: library.flags[item.id] == .picked ? "flag.fill"
-                         : (library.flags[item.id] == .rejected ? "flag.slash.fill" : "flag")) {
-                        Button("标为选取") { library.setFlag(.picked, for: [item]) }
-                            .keyboardShortcut("p", modifiers: [])
-                        Button("标为排除") { library.setFlag(.rejected, for: [item]) }
-                            .keyboardShortcut("x", modifiers: [])
-                        Divider()
-                        Button("取消旗标") { library.setFlag(.unflagged, for: [item]) }
-                            .keyboardShortcut("u", modifiers: [])
-                    }
-                    .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
-                    Menu("颜色标签", systemImage: "circle.fill") {
-                        ForEach(PhotoColorLabel.allCases, id: \.self) { label in
-                            if let key = label.shortcutKey {
-                                Button(label.title) { library.setLabel(label, for: [item]) }
-                                    .keyboardShortcut(KeyEquivalent(key), modifiers: [])
-                            } else {
-                                Button(label.title) { library.setLabel(label, for: [item]) }
-                            }
-                        }
-                        Divider()
-                        Button("无标签") { library.setLabel(nil, for: [item]) }
-                    }
-                    .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
-                }
-                Divider()
-                Button("在访达中显示", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(item.files)
-                }
-                Button("复制", systemImage: "doc.on.doc") {
-                    let board = NSPasteboard.general
-                    board.clearContents()
-                    board.writeObjects(item.files.map { $0 as NSURL })
-                }
-                if !library.inBin && item.raw != nil {
-                    Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash") {
-                        library.cleanupRAW([item])
-                    }
-                    .disabled(!library.canCleanupRAW || !library.canDiscard(item))
-                }
-                Divider()
-                if library.inBin {
-                    Button("恢复到原文件夹", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
-                        .disabled(library.busy || library.importing)
-                }
-                Button(library.inBin ? "彻底删除…" : "删除", systemImage: "trash", role: .destructive) {
-                    guard let index = library.items.firstIndex(of: item) else { return }
-                    library.select(index)
-                    if library.inBin { library.requestDeletePermanently(item) }
-                    else { library.requestDecision(.discard, animate: false) }
-                }
-                .disabled(library.inBin ? library.busy || library.importing : !library.canDiscard(item))
+                photoMenu(item)
             }
         }
+    }
+
+    private func copyFiles(_ item: Photo) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.writeObjects(item.files.map { $0 as NSURL })
+    }
+
+    private func airDrop(_ item: Photo) {
+        let files = item.files
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            if !AirDropSharer.shared.share(files) {
+                library.issue = "无法打开隔空投送，请确认已开启 Wi-Fi 和蓝牙。"
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func photoMenu(_ item: Photo) -> some View {
+        let group = library.burstGroup(for: item)
+        let hasCompare = !library.inBin || (group?.count ?? 0) >= 2
+        Button("复制", systemImage: "doc.on.doc") { copyFiles(item) }
+        Button("隔空投送", systemImage: "dot.radiowaves.left.and.right") { airDrop(item) }
+        Divider()
+        Button("在访达中显示", systemImage: "folder") {
+            NSWorkspace.shared.activateFileViewerSelecting(item.files)
+        }
+        EditorMenu(photo: item, library: library)
+        if hasCompare {
+            Divider()
+            if !library.inBin {
+                Button("查找视觉相似照片", systemImage: "photo.on.rectangle.angled") {
+                    library.findVisuallySimilar(to: item)
+                }
+                if library.visualSearchActive {
+                    Button("对比相似照片（固定基准）", systemImage: "rectangle.split.2x1") {
+                        library.startVisualComparison(pinned: item)
+                    }
+                }
+                if library.selecting, library.marked.count >= 2 {
+                    Button("对比所选照片（\(library.marked.count) 张）", systemImage: "rectangle.split.2x1") {
+                        library.startMarkedComparison()
+                    }
+                }
+            }
+            if let group, group.count >= 2 {
+                Button("对比这组连拍（\(group.count) 张）", systemImage: "rectangle.split.2x1") {
+                    library.startBurstComparison(for: item)
+                }
+                if library.burstCollapseApplies {
+                    Button(library.isBurstExpanded(group.id) ? "折叠连拍组（\(group.count) 张）"
+                                                             : "展开连拍组（\(group.count) 张）",
+                           systemImage: "photo.stack") {
+                        library.toggleBurst(group.id)
+                    }
+                }
+            }
+        }
+        if !library.inBin {
+            Divider()
+            Menu("旗标", systemImage: library.flags[item.id] == .picked ? "flag.fill"
+                 : (library.flags[item.id] == .rejected ? "flag.slash.fill" : "flag")) {
+                Button("标为选取") { library.setFlag(.picked, for: [item]) }
+                    .keyboardShortcut("p", modifiers: [])
+                Button("标为排除") { library.setFlag(.rejected, for: [item]) }
+                    .keyboardShortcut("x", modifiers: [])
+                Divider()
+                Button("取消旗标") { library.setFlag(.unflagged, for: [item]) }
+                    .keyboardShortcut("u", modifiers: [])
+            }
+            .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+            Menu("颜色标签", systemImage: "circle.fill") {
+                ForEach(PhotoColorLabel.allCases, id: \.self) { label in
+                    if let key = label.shortcutKey {
+                        Button(label.title) { library.setLabel(label, for: [item]) }
+                            .keyboardShortcut(KeyEquivalent(key), modifiers: [])
+                    } else {
+                        Button(label.title) { library.setLabel(label, for: [item]) }
+                    }
+                }
+                Divider()
+                Button("无标签") { library.setLabel(nil, for: [item]) }
+            }
+            .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+        }
+        if !library.inBin && item.raw != nil {
+            Divider()
+            Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash") {
+                library.cleanupRAW([item])
+            }
+            .disabled(!library.canCleanupRAW || !library.canDiscard(item))
+        }
+        Divider()
+        if library.inBin {
+            Button("恢复到原文件夹", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
+                .disabled(library.busy || library.importing)
+        }
+        Button(library.inBin ? "彻底删除…" : "删除", systemImage: "trash", role: .destructive) {
+            guard let index = library.items.firstIndex(of: item) else { return }
+            library.select(index)
+            if library.inBin { library.requestDeletePermanently(item) }
+            else { library.requestDecision(.discard, animate: false) }
+        }
+        .disabled(library.inBin ? library.busy || library.importing : !library.canDiscard(item))
     }
 }

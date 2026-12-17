@@ -599,12 +599,14 @@ final class Library {
         dialog.allowsMultipleSelection = true
         dialog.prompt = "导入"
         dialog.message = "选择一个或多个照片文件夹"
+        FolderPanelMemory.configure(dialog)
         let toggle = NSButton(checkboxWithTitle: "同时导入子文件夹", target: nil, action: nil)
         toggle.state = UserDefaults.standard.bool(forKey: "recursive") ? .on : .off
         toggle.sizeToFit()
         dialog.accessoryView = toggle
         dialog.isAccessoryViewDisclosed = true
         if dialog.runModal() == .OK, !dialog.urls.isEmpty {
+            FolderPanelMemory.remember(dialog.urls.last ?? dialog.urls[0])
             let recursive = toggle.state == .on
             UserDefaults.standard.set(recursive, forKey: "recursive")
             open(dialog.urls, recursive: recursive)

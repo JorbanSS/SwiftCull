@@ -252,7 +252,7 @@ struct Browser: View {
 
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
+        ToolbarItemGroup(placement: .navigation) {
             Picker("视图", selection: $library.mode) {
                 Text("快筛").tag(Library.Mode.quick)
                 Text("预览").tag(Library.Mode.preview)
@@ -260,22 +260,18 @@ struct Browser: View {
                 Text("创作").tag(Library.Mode.creation)
                 Text("看板").tag(Library.Mode.dashboard)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
-        }.sharedBackgroundVisibility(.visible)
-        if showsLayoutPicker {
-            ToolbarItem(placement: .navigation) {
+            if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
-            }.sharedBackgroundVisibility(.visible)
-        }
-        if showsPhotoEditing {
-            PhotoEditingToolbar(library: library)
-        }
-        if library.mode == .quick {
-            ToolbarItem(placement: .navigation) {
+            }
+            if library.mode == .quick {
                 Button("文件夹", systemImage: "sidebar.left") {
                     withAnimation(sidebarAnimation) { showFolders.toggle() }
                 }
                 .help("显示或隐藏文件夹侧栏")
             }
+        }
+        if showsPhotoEditing {
+            PhotoEditingToolbar(library: library)
         }
         if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -317,7 +313,6 @@ struct Browser: View {
             }
         }
         if !exportPage && showsWorkspace {
-            if library.quick || library.inBin { ToolbarSpacer(.fixed, placement: .primaryAction) }
             ToolbarItemGroup(placement: .primaryAction) {
                 if !library.quick && !library.inBin { ActivityStatus(library: library) }
                 if !library.grid {
@@ -339,8 +334,9 @@ struct Browser: View {
             ToolbarItemGroup(placement: .primaryAction) { ActivityStatus(library: library) }
         }
         if !exportPage && library.mode != .creation {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ActivityTools(library: library)
+            ToolbarItemGroup(placement: .primaryAction) {
+                ActivityMoreMenu(library: library)
+            }
         }
     }
 }

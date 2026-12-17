@@ -37,9 +37,12 @@ struct EditorMenu: View {
             Divider()
             Button("选择其他应用…") {
                 let panel = NSOpenPanel()
-                panel.directoryURL = URL(filePath: "/Applications")
                 panel.allowedContentTypes = [.applicationBundle]
-                if panel.runModal() == .OK, let app = panel.url { open(app) }
+                FolderPanelMemory.configure(panel, fallback: URL(filePath: "/Applications"))
+                if panel.runModal() == .OK, let app = panel.url {
+                    FolderPanelMemory.remember(app)
+                    open(app)
+                }
             }
         }.disabled(library.inBin || library.moving || library.pending[photo.id] != nil || library.addressWriting)
     }
