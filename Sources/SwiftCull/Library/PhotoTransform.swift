@@ -19,6 +19,6 @@ struct PhotoTransform: Codable, Sendable, Equatable {
         let values: [CGImagePropertyOrientation] = mirrored
             ? [.upMirrored, .rightMirrored, .downMirrored, .leftMirrored]
             : [.up, .right, .down, .left]
-        return values[turns]
+        return values[turns & 3]
     }
 }

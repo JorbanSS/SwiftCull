@@ -20,7 +20,7 @@ struct SwiftCullApp: App {
         .defaultSize(width: 1220, height: 820)
         .windowResizability(.contentMinSize)
         .commands {
-            if !library.exporting {
+            if library.mode != .creation && !library.exporting {
                 CommandGroup(replacing: .newItem) {
                     Button("导入文件夹…", action: library.chooseFolder)
                         .keyboardShortcut("o").disabled(!library.canImport)
@@ -31,7 +31,7 @@ struct SwiftCullApp: App {
                     }.disabled(library.addressTargets.isEmpty)
                 }
             }
-            if !library.exporting && !library.editingExport {
+            if library.mode != .creation && !library.exporting && !library.editingExport {
                 CommandGroup(replacing: .undoRedo) {
                     Button("撤销移入回收站") {
                         if let last = library.discarded.first { library.restore(last) }

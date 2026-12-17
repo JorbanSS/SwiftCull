@@ -11,6 +11,10 @@
    - 打包完成后向用户报告产物路径：`dist/SwiftCull.app`。
 3. **不要在普通功能分支上修改版本号或 `CHANGELOG.md`**；只有当改动合并到 `main` 时，才需要递增 `Resources/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，并向 `CHANGELOG.md` 写入本次更新内容。
 
+## 主窗口顶栏
+
+所有页面共用一条窗口顶栏，常驻全部页面 Tab，并在同一栏显示当前页面或正在编辑的作品名称、返回按钮（有上一级时）和当前页面的关键操作。窄窗口优先保留 Tab、名称、返回和主操作，把次要操作收进更多菜单。页面内容区不再重复放置标题栏或导航栏。
+
 ## 环境注意
 
 - 本机是 CommandLineTools SDK，独立 SwiftUI 宏插件缺失：SwiftUI 视图中**不要用 `@State`**，统一用项目自定义的 `@ViewState`（`Sources/SwiftCull/UI/ViewState.swift`）。

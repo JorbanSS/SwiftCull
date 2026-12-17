@@ -12,6 +12,7 @@
     <key>CFBundleVersion</key><string>13</string>
     <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>将你选择导出的实况照片添加到系统照片图库。</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

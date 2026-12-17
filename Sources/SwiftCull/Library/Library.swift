@@ -81,7 +81,7 @@ final class Library {
     private(set) var cache: PreviewCache
     private(set) var deletion = 0
     private(set) var departing: URL?
-    enum Mode { case grid, preview, quick, dashboard }
+    enum Mode { case grid, preview, quick, dashboard, creation }
     var mode = Mode.preview {
         didSet {
             guard mode != oldValue else { return }
