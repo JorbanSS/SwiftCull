@@ -11,7 +11,7 @@ struct PhotoLayoutPicker: View {
                 if value == 2 { library.compareSelection() } else { library.grid = value == 1 }
             }
         )) {
-            Label("单图", systemImage: "rectangle").tag(0)
+            Label("单图", systemImage: "squares.below.rectangle").tag(0)
             Label("网格", systemImage: "square.grid.3x3").tag(1)
             if !library.inBin {
                 Label("对比", systemImage: "rectangle.split.2x1").tag(2)
