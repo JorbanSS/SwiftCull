@@ -40,6 +40,7 @@ struct ExportPage: View {
     private var selection: [Photo] { library.exportPhotos }
     @ViewState private var bytes: Int64 = 0
     @ViewState private var rawCount = 0
+    @ViewState private var namingDate: (url: URL, date: Date?)?
 
     private var settings: ImageEncoder.Options {
         ImageEncoder.Options(quality: Int(config.quality), limitKB: config.bySize && format.lossy ? config.limit : nil,
@@ -99,7 +100,7 @@ struct ExportPage: View {
         let request = sample.map { Request(id: $0.id, format: format, options: settings, transform: library.transform(for: $0)) }
         let namingExample: String? = {
             guard config.naming.enabled, let sample else { return nil }
-            let date = try? sample.preview.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            let date = namingDate?.url == sample.preview ? namingDate?.date : nil
             let metadata = FileNaming.Metadata(capture: library.captures[sample.id], fallbackDate: date)
             return config.naming.filename(for: sample.preview, metadata: metadata, sequence: 1)
         }()
@@ -167,6 +168,14 @@ struct ExportPage: View {
                                    sourceSize: sourceSize, error: error)
             }.frame(width: width).frame(maxHeight: .infinity)
                 .clipped()
+        }
+        .task(id: config.naming.enabled ? sample?.preview : nil) {
+            guard config.naming.enabled, let url = sample?.preview else { return }
+            let date = await Task.detached(priority: .utility) {
+                try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }.value
+            guard !Task.isCancelled else { return }
+            namingDate = (url, date)
         }
         .task(id: request) {
             guard let sample, let request else { pair = nil; original = nil; rendered = nil; expanded = false; return }

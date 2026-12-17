@@ -112,7 +112,7 @@ struct Controls: View {
 
     private var searchSummary: some View {
         HStack(spacing: 6) {
-            if library.searchIndexing || library.semanticQueryEncoding {
+            if library.matching || library.searchIndexing || library.semanticQueryEncoding {
                 ProgressView().controlSize(.small)
             } else {
                 Image(systemName: "magnifyingglass")

@@ -11,15 +11,16 @@ private struct FootprintPreviewGroup: Identifiable {
 
 struct FootprintMapPreview: View {
     let library: Library
-    @ViewState private var entries: [FootprintPhoto] = []
+    @ViewState private var shown: [FootprintPreviewGroup] = []
     @ViewState private var images: [URL: CGImage] = [:]
     @ViewState private var camera = MapCameraPosition.region(
         MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 35, longitude: 105),
                            span: MKCoordinateSpan(latitudeDelta: 32, longitudeDelta: 44)))
 
-    private var groups: [FootprintPreviewGroup] {
+    @concurrent private static func groups(for entries: [FootprintPhoto]) async -> [FootprintPreviewGroup] {
         var map: [String: FootprintPreviewGroup] = [:]
         for entry in entries {
+            if Task.isCancelled { return [] }
             let key = entry.coordinate.geocodeKey
             if let existing = map[key] {
                 let replace = entry.stars > existing.stars
@@ -39,7 +40,7 @@ struct FootprintMapPreview: View {
         }
     }
 
-    private var region: MKCoordinateRegion {
+    private static func region(for groups: [FootprintPreviewGroup]) -> MKCoordinateRegion {
         let points = groups.map(\.coordinate)
         guard !points.isEmpty else {
             return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 35, longitude: 105),
@@ -73,7 +74,6 @@ struct FootprintMapPreview: View {
     }
 
     var body: some View {
-        let shown = Array(groups.prefix(10))
         Map(position: $camera, interactionModes: []) {
             ForEach(shown) { group in
                 Annotation(coordinate: group.coordinate, anchor: .bottom) {
@@ -93,8 +93,10 @@ struct FootprintMapPreview: View {
     private func loadEntries() async {
         let dataset = await library.footprintDataset(for: FootprintQuery())
         guard !Task.isCancelled else { return }
-        entries = dataset.entries
-        camera = .region(region)
+        let groups = await Self.groups(for: dataset.entries)
+        guard !Task.isCancelled else { return }
+        shown = Array(groups.prefix(10))
+        camera = .region(Self.region(for: groups))
     }
 
     @MainActor

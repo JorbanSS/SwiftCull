@@ -30,7 +30,11 @@ enum PhotoLabelStore {
     }
 
     static func write(_ label: PhotoColorLabel?, to photo: Photo) throws {
-        try SidecarStore.write(to: photo, field: .label,
+        try edit(label, to: photo).write()
+    }
+
+    static func edit(_ label: PhotoColorLabel?, to photo: Photo) -> SidecarStore.BatchEdit {
+        SidecarStore.BatchEdit(photo: photo, field: .label,
                                arguments: ["-XMP-xmp:Label=\(label?.rawValue ?? "")"]) { metadata in
             guard metadata.colorLabel == label else {
                 throw FileIssue("\(photo.preview.lastPathComponent) 未通过颜色标签校验。")

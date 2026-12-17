@@ -4,7 +4,7 @@ struct EmptyResults: View {
     let library: Library
 
     private var loading: Bool {
-        library.searchActive && (library.searchIndexing || library.visualSearching || library.semanticQueryEncoding)
+        library.matching || (library.searchActive && (library.searchIndexing || library.visualSearching || library.semanticQueryEncoding))
     }
 
     var body: some View {

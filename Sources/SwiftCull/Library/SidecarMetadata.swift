@@ -320,15 +320,18 @@ enum SidecarStore {
         let photo: Photo
         let field: Field
         let arguments: [String]
+        var clearsRejectedRating = false
         let verify: @Sendable (SidecarMetadata) throws -> Void
+
+        func write() throws {
+            if let failure = SidecarStore.writeBatch([self]).first { throw FileIssue(failure.message) }
+        }
     }
 
     /// Atomically update only the sidecar file; the original photo is never opened for writing.
     static func write(to photo: Photo, field: Field, arguments: [String],
                       verify: @escaping @Sendable (SidecarMetadata) throws -> Void) throws {
-        let failures = writeBatch([BatchEdit(photo: photo, field: field,
-                                             arguments: arguments, verify: verify)])
-        if let failure = failures.first { throw FileIssue(failure.message) }
+        try BatchEdit(photo: photo, field: field, arguments: arguments, verify: verify).write()
     }
 
     /// Writes many sidecars without paying one ExifTool process per file. Each sidecar is still
@@ -380,6 +383,10 @@ enum SidecarStore {
             do {
                 if item.existed { try fm.copyItem(at: item.target, to: staging) }
                 var values = item.edit.arguments
+                // Reuse the locked batch read for the legacy Adobe reject marker.
+                if item.edit.clearsRejectedRating, existing.metadata[item.target]?.rating == -1 {
+                    values.append("-XMP-xmp:Rating=0")
+                }
                 if !item.existed {
                     let seed = rowArguments(for: embedded[item.edit.photo.preview] ?? SidecarMetadata(),
                                             excluding: item.edit.field)

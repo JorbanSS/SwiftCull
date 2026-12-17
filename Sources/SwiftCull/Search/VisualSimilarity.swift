@@ -35,6 +35,26 @@ enum VisualSimilarity {
         return max(floor, top * relativeCutoff)
     }
 
+    @concurrent
+    static func search(photos: [Photo], vectors: [URL: [Float]], reference: URL,
+                       vector: [Float], threshold: Float) async -> [VisualSimilarityHit] {
+        searchSync(photos: photos, vectors: vectors, reference: reference, vector: vector, threshold: threshold)
+    }
+
+    static func searchSync(photos: [Photo], vectors: [URL: [Float]], reference: URL,
+                           vector: [Float], threshold: Float) -> [VisualSimilarityHit] {
+        var candidates: [(URL, [Float])] = []
+        candidates.reserveCapacity(photos.count)
+        for photo in photos {
+            guard !Task.isCancelled else { return [] }
+            if photo.id != reference, let candidate = vectors[photo.id], candidate.count == vector.count {
+                candidates.append((photo.id, candidate))
+            }
+        }
+        return rank(reference: vector, vectors: candidates, excluding: reference,
+                    floor: threshold, relativeCutoff: 0)
+    }
+
     /// Returns matches in descending score order. The reference and vector dimensions
     /// that do not match are ignored. Ties retain the supplied candidate order.
     static func rank(reference: [Float],
@@ -47,6 +67,7 @@ enum VisualSimilarity {
         scored.reserveCapacity(vectors.count)
         var top: Float = -.greatestFiniteMagnitude
         for (order, entry) in vectors.enumerated() {
+            if order.isMultiple(of: 128), Task.isCancelled { return [] }
             if let excluding, entry.url == excluding { continue }
             guard entry.vector.count == reference.count,
                   entry.vector.allSatisfy(\.isFinite) else { continue }

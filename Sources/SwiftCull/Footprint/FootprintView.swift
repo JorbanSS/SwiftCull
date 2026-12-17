@@ -21,8 +21,9 @@ struct FootprintView: View {
         let photoCount: Int
     }
 
-    private var loadKey: LoadKey {
-        LoadKey(revision: library.footprintRevision, photoCount: library.allPhotos.count)
+    private var loadKey: LoadKey? {
+        guard library.showsFootprintMap else { return nil }
+        return LoadKey(revision: library.footprintRevision, photoCount: library.allPhotos.count)
     }
 
     var body: some View {
@@ -84,9 +85,11 @@ struct FootprintView: View {
         }
         .toolbar { mapToolbar }
         .task(id: loadKey) {
+            guard loadKey != nil else { return }
             let result = await library.footprintDataset(for: FootprintQuery())
             guard !Task.isCancelled else { return }
             if result != dataset { dataset = result }
+            guard !clusterPhotos.isEmpty else { return }
             let byID = Dictionary(result.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             clusterPhotos = clusterPhotos.compactMap { byID[$0.id] }
         }

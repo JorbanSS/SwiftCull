@@ -67,10 +67,11 @@ final class Library {
     @ObservationIgnored private var analyticsGeneration = 0
     @ObservationIgnored private var analyticsDirty = true
     @ObservationIgnored private let metadataStore: MetadataCacheStore
-    @ObservationIgnored private var metadataRecords: [String: MetadataRecord] = [:]
+    @ObservationIgnored private var metadataRecords = MetadataRecords()
     @ObservationIgnored private var metadataLoaded = false
     @ObservationIgnored private var metadataSaveTask: Task<Void, Never>?
-    private(set) var marked = Set<URL>()
+    private(set) var marked = Set<URL>() { didSet { markedResults = nil } }
+    @ObservationIgnored private var markedResults: [Photo]?
     private(set) var selecting = false
     private(set) var readingRatings = false
     @ObservationIgnored private var anchor: Int?
@@ -105,15 +106,23 @@ final class Library {
     private(set) var unavailable: Set<URL> = []
     private let sessionFile: URL
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private let workspaceQueue = DispatchQueue(label: "SwiftCull.workspace", qos: .utility)
     @ObservationIgnored private var started = false
     @ObservationIgnored private var restoringSession = false
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var scanGeneration = 0
     private(set) var photos: [Photo] = [] {
-        didSet { collapsedPhotos = nil }
+        didSet {
+            collapsedPhotos = nil
+            markedResults = nil
+            photoPositions = nil
+            pairedPhotos = nil
+            lowStarCounts = nil
+        }
     }
+    @ObservationIgnored private var photoPositions: [URL: Int]?
     @ObservationIgnored private var collapsedPhotos: [Photo]?
-    private(set) var discarded: [Photo] = []
+    private(set) var discarded: [Photo] = [] { didSet { markedResults = nil } }
     private(set) var index = 0
     private(set) var inBin = false
     private(set) var importing = false
@@ -123,8 +132,8 @@ final class Library {
     private(set) var moving = false
     private(set) var addressWriting = false
     private(set) var previewRevision = 0
-    private(set) var pending: [URL: Int] = [:]
-    private(set) var ratings: [URL: Int] = [:]
+    private(set) var pending: [URL: Int] = [:] { didSet { lowStarCounts = nil } }
+    private(set) var ratings: [URL: Int] = [:] { didSet { lowStarCounts = nil } }
     private(set) var labels: [URL: PhotoColorLabel] = [:]
     private var pendingLabels: [URL: LabelChange] = [:]
     @ObservationIgnored private var labelWriter: Task<Void, Never>?
@@ -145,16 +154,14 @@ final class Library {
         didSet {
             guard mode != oldValue else { return }
             if mode != .dashboard { showsFootprintMap = false }
-            if mode == .dashboard { scheduleAnalytics() }
+            if mode == .dashboard && (analyticsDirty || analyticsSnapshot == nil) && analyticsTask == nil {
+                scheduleAnalytics()
+            }
             quickFinished = false
             decision = nil
             if !browsing { quickHintPhoto = nil }
             if !browsing && mode != .export { comparison = nil }
-            let keep = selected?.id
-            let changed = updateBurstVisibility()
-            if changed {
-                rebuild(keeping: keep, fallback: index)
-            } else if !grid {
+            if !grid {
                 select(index, remember: false)
             }
             if browsing { activateQuickHintIfNeeded() }
@@ -205,8 +212,8 @@ final class Library {
             decision = action
         } else if action == .discard {
             discard(animate: false)
-        } else if action == .keep, let next = items.indices.contains(index + 1) ? items[index + 1] : nil {
-            select(items.firstIndex(of: next) ?? index + 1)
+        } else if action == .keep, items.indices.contains(index + 1) {
+            select(index + 1)
         }
     }
 
@@ -217,7 +224,12 @@ final class Library {
     var exportPhotos: [Photo] {
         guard selecting else { return currentResults }
         let ids = marked
-        return currentResults.filter { ids.contains($0.id) }
+        let results = currentResults
+        guard !ids.isEmpty else { return [] }
+        if let markedResults { return markedResults }
+        let matches = results.filter { ids.contains($0.id) }
+        markedResults = matches
+        return matches
     }
 
     func transform(for photo: Photo) -> PhotoTransform {
@@ -231,21 +243,25 @@ final class Library {
     }
 
     var editRating: Int {
-        let values = editTargets.map { pending[$0.id] ?? ratings[$0.id] ?? 0 }
-        guard let first = values.first, values.dropFirst().allSatisfy({ $0 == first }) else { return 0 }
-        return first
+        let edits = pending
+        let stars = ratings
+        return commonEditValue { edits[$0.id] ?? stars[$0.id] ?? 0 } ?? 0
     }
 
     var editLabel: PhotoColorLabel? {
-        let values = editTargets.map { labels[$0.id] }
-        guard let first = values.first, values.dropFirst().allSatisfy({ $0 == first }) else { return nil }
-        return first
+        let values = labels
+        return commonEditValue { values[$0.id] }
     }
 
     var editFlag: PhotoFlag? {
-        let values = editTargets.map { flags[$0.id] == .unflagged ? nil : flags[$0.id] }
-        guard let first = values.first, values.dropFirst().allSatisfy({ $0 == first }) else { return nil }
-        return first
+        let values = flags
+        return commonEditValue { values[$0.id] == .unflagged ? nil : values[$0.id] }
+    }
+
+    private func commonEditValue<Value: Equatable>(_ value: (Photo) -> Value?) -> Value? {
+        let targets = editTargets
+        guard let first = targets.first, let expected = value(first) else { return nil }
+        return targets.dropFirst().allSatisfy { value($0) == expected } ? expected : nil
     }
 
     var hasEditLabel: Bool { editTargets.contains { labels[$0.id] != nil } }
@@ -264,14 +280,14 @@ final class Library {
     }
 
     private(set) var captures: [URL: PhotoFilter.Capture] = [:]
-    private var filtered: [Photo] = []
+    private var filtered: [Photo] = [] { didSet { markedResults = nil } }
     var filter = PhotoFilter() {
         didSet {
             guard oldValue != filter, oldValue.active || filter.active || searchActive else { return }
             let previous = (oldValue.active || searchActive) ? filtered : source
             let id = previous.indices.contains(index) ? previous[index].id : nil
             endSelection()
-            rebuild(keeping: id, fallback: 0)
+            rebuild(keeping: id, fallback: 0, replacingQuery: true)
         }
     }
     var deleteCandidates: [Photo] = []
@@ -306,6 +322,7 @@ final class Library {
     private(set) var visualScores: [URL: Float] = [:]
     @ObservationIgnored private var visualReferenceVector: [Float]?
     @ObservationIgnored private var visualTask: Task<Void, Never>?
+    @ObservationIgnored private var rankingTask: Task<Void, Never>?
     @ObservationIgnored private var visualAutoCompare = false
     private(set) var comparison: PhotoComparison?
     var comparing: Bool { comparison != nil }
@@ -332,7 +349,7 @@ final class Library {
             parsedSearch = SearchQuery.parse(searchQuery)
             scheduleSemanticQuery()
             let keep = selected?.id
-            rebuild(keeping: keep, fallback: 0)
+            rebuild(keeping: keep, fallback: 0, replacingQuery: true)
         }
     }
     var searchActive: Bool { parsedSearch != nil || visualSearchActive }
@@ -451,16 +468,54 @@ final class Library {
         return visible
     }
 
-    private func rebuild(keeping id: URL?, fallback: Int) {
-        if filter.active || searchActive {
-            filtered = matchingPhotos()
-            marked.formIntersection(filtered.map(\.id))
-        } else {
-            filtered = []
-        }
-        if !searchActive { searchFallback = false }
+    private(set) var matching = false
+    @ObservationIgnored private var matchTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshMatchesAfterPass = false
+
+    private func rebuild(keeping id: URL?, fallback: Int, replacingQuery: Bool = false) {
+        matchTask?.cancel()
+        matchTask = nil
+        refreshMatchesAfterPass = false
         _ = updateBurstVisibility()
         anchor = nil
+        guard filter.active || searchActive else {
+            matching = false
+            filtered = []
+            searchFallback = false
+            select(restoredIndex(id, fallback: fallback, in: items), remember: false)
+            return
+        }
+        let search = PhotoSearch(scoped: visualSearchActive ? visualResults : source,
+                                 filter: filter, query: visualSearchActive ? nil : parsedSearch,
+                                 queryVector: semanticQuery?.vector, captures: captures,
+                                 pending: pending, ratings: ratings, annotations: annotations,
+                                 addresses: workspace.addresses, semanticVectors: semanticVectors)
+        guard search.scoped.count >= 1_000, !visualSearchActive else {
+            publishMatches(search.evaluate(), keeping: id, fallback: fallback)
+            return
+        }
+        matching = true
+        if replacingQuery {
+            // Targets from an earlier query must not be actionable while the new one runs.
+            filtered = []
+            searchFallback = false
+        }
+        let initial = selected?.id
+        matchTask = Task { [weak self] in
+            let result = await search.run()
+            guard let self, !Task.isCancelled else { return }
+            let navigated = selected?.id != initial
+            publishMatches(result, keeping: navigated ? selected?.id : id, fallback: navigated ? index : fallback)
+            if refreshMatchesAfterPass { updateMatches() }
+        }
+    }
+
+    private func publishMatches(_ result: (photos: [Photo], partial: Bool), keeping id: URL?, fallback: Int) {
+        matchTask = nil
+        matching = false
+        filtered = result.photos
+        searchFallback = result.partial
+        if !marked.isEmpty { marked.formIntersection(filtered.lazy.map(\.id)) }
         select(restoredIndex(id, fallback: fallback, in: items), remember: false)
     }
 
@@ -468,93 +523,11 @@ final class Library {
         if filter.active || searchActive { rebuild(keeping: selected?.id, fallback: index) }
     }
 
-    private func matchingPhotos() -> [Photo] {
-        let scoped = source
-        if visualSearchActive {
-            searchFallback = false
-            guard filter.active else { return visualResults }
-            return visualResults.filter {
-                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
-            }
-        }
-        guard searchActive, let query = parsedSearch else {
-            searchFallback = false
-            return scoped.filter {
-                filter.matches(captures[$0.id], stars: pending[$0.id] ?? ratings[$0.id])
-            }
-        }
-        struct Candidate {
-            let slot: Int
-            let photo: Photo
-            let match: SearchMatch
-            let semantic: Float?
-        }
-        let queryVector = semanticQuery?.vector
-        var candidates: [Candidate] = []
-        var topSemantic: Float = -.greatestFiniteMagnitude
-        for (slot, photo) in scoped.enumerated() {
-            let capture = captures[photo.id]
-            let stars = pending[photo.id] ?? ratings[photo.id] ?? 0
-            guard filter.matches(capture, stars: stars) else { continue }
-            let match = SearchMatcher.evaluate(query, document: document(for: photo, capture: capture, stars: stars))
-            guard match.constraintsOK else { continue }
-            var semanticScore: Float?
-            if let queryVector, let vector = semanticVectors[photo.id], vector.count == queryVector.count {
-                let score = SemanticVectors.dot(queryVector, vector)
-                semanticScore = score
-                topSemantic = max(topSemantic, score)
-            }
-            candidates.append(Candidate(slot: slot, photo: photo, match: match, semantic: semanticScore))
-        }
-        let semanticEngaged = queryVector != nil && !query.semanticText.isEmpty
-        let cutoff = queryVector == nil || topSemantic == -.greatestFiniteMagnitude
-            ? nil : SemanticVectors.cutoff(top: topSemantic)
-        var strict: [(slot: Int, score: Float, photo: Photo)] = []
-        var partial: [(slot: Int, score: Float, photo: Photo)] = []
-        for candidate in candidates {
-            let semanticScore = candidate.semantic ?? 0
-            let semanticHit = cutoff.map { semanticScore >= $0 } ?? false
-            // With no lexical keywords, a semantic query should only return semantic hits;
-            // date/rating-only queries keep returning every photo in the filtered range.
-            let lexicalComplete = query.requirements.isEmpty ? !semanticEngaged : candidate.match.isComplete
-            if lexicalComplete || semanticHit {
-                let bonus: Float = semanticHit ? max(0, semanticScore) * 7 + 0.4 : 0
-                strict.append((candidate.slot, candidate.match.score + bonus, candidate.photo))
-            } else if candidate.match.isPartial {
-                partial.append((candidate.slot, candidate.match.score, candidate.photo))
-            }
-        }
-        let usePartial = strict.isEmpty && !partial.isEmpty && query.requirements.count > 1
-        searchFallback = usePartial
-        let chosen = usePartial ? partial : strict
-        if query.requirements.isEmpty && !semanticEngaged { return chosen.map(\.photo) }
-        return chosen.sorted {
-            $0.score != $1.score ? $0.score > $1.score : $0.slot < $1.slot
-        }.map(\.photo)
-    }
-
-    private func document(for photo: Photo, capture: PhotoFilter.Capture?, stars: Int) -> SearchDocument {
-        let annotation = annotations[photo.id]
-        let address = workspace.addresses?[photo.id.path]
-        var metadata: [String] = []
-        if let capture {
-            metadata.append(capture.camera)
-            metadata.append(capture.lens)
-            metadata.append(capture.taken)
-        }
-        if let address {
-            metadata.append(address.name)
-            metadata.append(address.formatted)
-        }
-        let folder = photo.preview.deletingLastPathComponent().lastPathComponent
-        var names = [photo.preview.lastPathComponent, folder]
-        if let raw = photo.raw { names.append(raw.lastPathComponent) }
-        return SearchDocument(name: names.joined(separator: " "),
-                              metadata: metadata.joined(separator: " "),
-                              ocr: annotation?.text ?? "",
-                              day: capture?.day ?? "",
-                              stars: stars,
-                              labels: annotation?.labels ?? [:])
+    // Let an in-flight pass finish even when the indexer produces batches faster
+    // than a full search. At most one more pass is needed for the latest snapshot.
+    private func indexContentsChanged() {
+        if matching { refreshMatchesAfterPass = true }
+        else { updateMatches() }
     }
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
@@ -585,8 +558,7 @@ final class Library {
         !quickFinished && !inBin && !moving && !addressWriting && !exporting
     }
     var canEditSelection: Bool {
-        let targets = editTargets
-        return !targets.isEmpty && targets.allSatisfy { canRate($0) }
+        canApplyPhotoEdits && !editTargets.isEmpty
     }
     var hasEditTargets: Bool { !editTargets.isEmpty }
     var addressTargets: [Photo] { editTargets }
@@ -600,10 +572,17 @@ final class Library {
         workspace.coordinates?[photo.id.path]
     }
 
+    @ObservationIgnored private var locatedCountCache: (revision: Int, total: Int, value: Int)?
     var footprintLocatedCount: Int {
-        _ = footprintRevision
+        let revision = footprintRevision
+        let photos = allPhotos
+        if let located = locatedCountCache, located.revision == revision, located.total == photos.count {
+            return located.value
+        }
         let coordinates = workspace.coordinates ?? [:]
-        return allPhotos.count { coordinates[$0.id.path] != nil }
+        let value = coordinates.isEmpty ? 0 : photos.count { coordinates[$0.id.path] != nil }
+        locatedCountCache = (revision, photos.count, value)
+        return value
     }
 
     var footprintCameras: [String] {
@@ -638,67 +617,20 @@ final class Library {
         footprintSnapshotCache
     }
 
-    /// Lazy cache: unchanged photos are never rebuilt; metadata/coordinate/rating changes rebuild only their entries.
     private func footprintDatasetIncremental(photos: [Photo]) async -> FootprintDataset {
-        let coordinates = workspace.coordinates ?? [:]
-        let captures = self.captures
-        var ratings = self.ratings
-        for (url, value) in pending { ratings[url] = value }
-        let visible = Set(photos.map(\.id))
-        if footprintPhotoCache.keys.contains(where: { !visible.contains($0) }) {
-            footprintPhotoCache = footprintPhotoCache.filter { visible.contains($0.key) }
-        }
-        var pendingInputs: [FootprintPhotoInput] = []
-        for photo in photos {
-            guard let coordinate = coordinates[photo.id.path] else {
-                footprintPhotoCache.removeValue(forKey: photo.id)
-                continue
-            }
-            let capture = captures[photo.id]
-            let stars = ratings[photo.id] ?? 0
-            let taken = capture?.taken ?? ""
-            let camera = capture?.camera ?? ""
-            let lens = capture?.lens ?? ""
-            let focal = capture?.focalLength ?? 0
-            let aperture = capture?.aperture ?? 0
-            if let cached = footprintPhotoCache[photo.id],
-               cached.coordinate == coordinate,
-               cached.taken == taken,
-               cached.camera == camera,
-               cached.lens == lens,
-               cached.focalLength == focal,
-               cached.aperture == aperture,
-               cached.stars == stars {
-                continue
-            }
-            pendingInputs.append(FootprintPhotoInput(
-                photo: photo, coordinate: coordinate, taken: taken, camera: camera,
-                lens: lens, focalLength: focal, aperture: aperture, stars: stars))
-        }
-        guard !pendingInputs.isEmpty else {
-            let entries = photos.compactMap { footprintPhotoCache[$0.id] }
-            let dataset = FootprintDataset(entries: entries, totalCount: photos.count)
-            footprintSnapshotCache = dataset
-            return dataset
-        }
+        let revision = footprintRevision
         footprintBuildGeneration &+= 1
         let generation = footprintBuildGeneration
-        footprintIncrementalRebuildCount += pendingInputs.count
-        let built = await Task.detached(priority: .userInitiated) {
-            pendingInputs.map { $0.makePhoto() }
-        }.value
-        guard !Task.isCancelled, generation == footprintBuildGeneration else {
-            if let footprintSnapshotCache { return footprintSnapshotCache }
-            let entries = photos.compactMap { footprintPhotoCache[$0.id] }
-            return FootprintDataset(entries: entries, totalCount: photos.count)
+        let result = await FootprintDataBuilder.incremental(
+            photos: photos, captures: captures, ratings: ratings, pending: pending,
+            coordinates: workspace.coordinates ?? [:], previous: footprintPhotoCache)
+        guard !Task.isCancelled, revision == footprintRevision, generation == footprintBuildGeneration else {
+            return footprintSnapshotCache ?? result.dataset
         }
-        for entry in built {
-            footprintPhotoCache[entry.id] = entry
-        }
-        let entries = photos.compactMap { footprintPhotoCache[$0.id] }
-        let dataset = FootprintDataset(entries: entries, totalCount: photos.count)
-        footprintSnapshotCache = dataset
-        return dataset
+        footprintIncrementalRebuildCount += result.rebuilt
+        footprintPhotoCache = result.cache
+        footprintSnapshotCache = result.dataset
+        return result.dataset
     }
 
     /// Jumps to the grid/preview page with the supplied photos marked for follow-up actions.
@@ -914,6 +846,8 @@ final class Library {
             }
             save()
             if filter.active || searchActive { updateMatches() }
+            analyticsDirty = true
+            footprintRevision += 1
             previewRevision += 1
         }
         if !failures.isEmpty {
@@ -1449,7 +1383,11 @@ final class Library {
         guard !importing else { return }
         var current = index
         if !inBin && (filter.active || searchActive || !hiddenBursts.isEmpty) {
-            guard let id = selected?.id, let original = photos.firstIndex(where: { $0.id == id }) else { return }
+            guard let id = selected?.id else { return }
+            if photoPositions == nil {
+                photoPositions = Dictionary(uniqueKeysWithValues: photos.enumerated().map { ($0.element.id, $0.offset) })
+            }
+            guard let original = photoPositions?[id] else { return }
             current = original
         }
         let normal = inBin ? lastPosition : current
@@ -1465,14 +1403,24 @@ final class Library {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            self?.save()
+            guard let self else { return }
+            saveTask = nil
+            let snapshot = workspace
+            let file = sessionFile
+            workspaceQueue.async { [weak self] in
+                do { try snapshot.save(to: file) }
+                catch {
+                    let message = error.localizedDescription
+                    Task { @MainActor in self?.issue = "无法保存图库记录。\n\(message)" }
+                }
+            }
         }
     }
 
     func save() {
         saveTask?.cancel()
         saveTask = nil
-        do { try workspace.save(to: sessionFile) }
+        do { try workspaceQueue.sync { try workspace.save(to: sessionFile) } }
         catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
     }
 
@@ -1501,7 +1449,7 @@ final class Library {
             searchQuery = ""
             filter = PhotoFilter()
         }
-        guard allPhotos.contains(where: { $0.id == id }) else { return }
+        guard storage.kept[id] != nil else { return }
         if !photos.contains(where: { $0.id == id }) { browse(nil) }
         mode = .preview
         grid = false
@@ -1529,7 +1477,7 @@ final class Library {
         }
     }
 
-    /// Imports, exports, explicit dashboard refresh and each dashboard visit start a full pass.
+    /// Reuse a completed snapshot across dashboard visits until its inputs change.
     func scheduleAnalytics() {
         analyticsGeneration &+= 1
         let generation = analyticsGeneration
@@ -1605,7 +1553,10 @@ final class Library {
         guard !batch.isEmpty else { return }
         let disk = cache.disk
         warmTask = Task(priority: .utility) {
-            let targets = await disk.missing(batch)
+            // Avoid generating and immediately evicting thousands of 2880px frames.
+            // Budget 2 MiB per frame for speculative work. Navigation still prefetches neighbors.
+            let fits = batch.count <= DiskCache.Kind.previews.limit / (2 << 20)
+            let targets = await disk.missing(batch, includePreviews: fits)
             guard !Task.isCancelled else { return }
             guard !targets.isEmpty else {
                 cacheProgress = nil
@@ -1639,6 +1590,7 @@ final class Library {
         gpsWriting = false
         gpsProgress = nil
         scanTask?.cancel()
+        matchTask?.cancel()
         optionsTask?.cancel()
         warmTask?.cancel()
         readTask?.cancel()
@@ -1648,6 +1600,7 @@ final class Library {
         semanticQueryTask?.cancel()
         visualTask?.cancel()
         visualTask = nil
+        rankingTask?.cancel()
         indexGeneration &+= 1
         analyticsGeneration &+= 1
         analyticsTask?.cancel()
@@ -1655,9 +1608,11 @@ final class Library {
         analyticsProgress = nil
         metadataSaveTask?.cancel()
         metadataSaveTask = nil
-        if metadataLoaded { metadataStore.save(metadataRecords) }
+        metadataStore.enqueue(metadataRecords.takeChanges())
+        metadataStore.flush()
         card.finish()
         if saveTask != nil { save() }
+        workspaceQueue.sync {}
         cache.disk.flush()
     }
 
@@ -1703,28 +1658,27 @@ final class Library {
                 }
             }
             if !metadataLoaded {
-                metadataRecords = await Task.detached(priority: .utility) { store.load() }.value
-                metadataLoaded = true
-            }
-            let fingerprints = await Task.detached(priority: .utility) {
-                var result: [URL: (file: FileFingerprint, sidecar: FileFingerprint?)] = [:]
-                result.reserveCapacity(all.count)
-                for photo in all {
-                    if let fingerprint = FileFingerprint.read(photo.preview) {
-                        let sidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
-                        result[photo.id] = (fingerprint, sidecar.flatMap(FileFingerprint.read))
-                    }
+                let loaded = await Task.detached(priority: .utility) { store.load() }.value
+                guard !Task.isCancelled else { return }
+                if !metadataLoaded {
+                    metadataRecords = MetadataRecords(loaded)
+                    metadataLoaded = true
                 }
-                return result
-            }.value
+            }
+            let fingerprints = await FileFingerprint.readBatch(all)
             guard !Task.isCancelled else { return }
 
             var cachedGroups: [URL: [Photo]] = [:]
             var misses: [Photo] = []
             var missFingerprints: [String: FileFingerprint] = [:]
-            for photo in all {
+            for (offset, original) in all.enumerated() {
+                if offset.isMultiple(of: 256) {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                }
+                guard let photo = currentImportPhoto(original) else { continue }
                 let key = photo.preview.path
-                let current = fingerprints[photo.id]
+                let current = fingerprints[original.id]
                 if let fingerprint = current?.file,
                    let record = metadataRecords[key],
                    record.fingerprint == fingerprint,
@@ -1763,7 +1717,7 @@ final class Library {
                 }
                 setBursts(active, persist: false)
             }
-            updateMatches()
+            indexContentsChanged()
             guard !misses.isEmpty else { return }
 
             metadataProgress = JobProgress(title: "读取拍摄信息", total: misses.count)
@@ -1884,7 +1838,7 @@ final class Library {
                         wroteRecords = true
                     }
                     if wroteRecords { saveMetadataCache() }
-                    updateMatches()
+                    indexContentsChanged()
                 } catch {
                     if !Task.isCancelled { issue = error.localizedDescription }
                     return
@@ -1915,14 +1869,12 @@ final class Library {
     }
 
     private func saveMetadataCache() {
-        guard metadataLoaded else { return }
-        let store = metadataStore
-        metadataSaveTask?.cancel()
-        metadataSaveTask = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            let records = metadataRecords
-            await Task.detached(priority: .utility) { store.save(records) }.value
+        guard metadataLoaded, metadataSaveTask == nil else { return }
+        metadataSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self else { return }
+            metadataSaveTask = nil
+            metadataStore.enqueue(metadataRecords.takeChanges())
         }
     }
 
@@ -1933,14 +1885,14 @@ final class Library {
         }
     }
 
-    private func updateMetadataRecordAfterWrite(_ photo: Photo, rating: Int) {
+    private func updateMetadataRecordAfterWrite(_ photo: Photo, rating: Int, fingerprint: FileFingerprint?,
+                                                sidecarFingerprint: FileFingerprint?) {
         guard metadataLoaded else { return }
-        guard let fingerprint = FileFingerprint.read(photo.preview) else {
+        guard let fingerprint else {
             metadataRecords.removeValue(forKey: photo.preview.path)
             saveMetadataCache()
             return
         }
-        let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview).flatMap(FileFingerprint.read)
         let coordinate = workspace.coordinates?[photo.id.path]
         if var record = metadataRecords[photo.preview.path] {
             record.fingerprint = fingerprint
@@ -1982,7 +1934,7 @@ final class Library {
             let i = index + distance
             return visible.indices.contains(i) ? visible[i].id : nil
         }
-        if !grid && !comparing && mode != .dashboard { cache.focus(nearby) }
+        if !grid && !comparing && (browsing || mode == .export) { cache.focus(nearby) }
         if remember && !importing { rememberSelection() }
         if browsing { activateQuickHintIfNeeded() }
     }
@@ -2004,39 +1956,71 @@ final class Library {
 
     func rate(_ stars: Int) {
         guard canEditSelection else { return }
-        for photo in editTargets { rate(stars, for: photo) }
+        enqueueRatings(stars, for: editTargets)
     }
 
     func rate(_ stars: Int, for photo: Photo) {
-        guard canRate(photo), (0...5).contains(stars) else { return }
-        pending[photo.id] = stars
+        guard canRate(photo) else { return }
+        enqueueRatings(stars, for: [photo])
+    }
+
+    /// Limit each ExifTool invocation and serialize photos sharing a sidecar stem.
+    private func nextEdits<Change>(_ changes: inout [URL: Change]) -> [(photo: Photo, change: Change)] {
+        var batch: [(Photo, Change)] = []
+        var stems = Set<String>()
+        for (id, change) in Array(changes.prefix(32)) {
+            guard let photo = storage.kept[id] else {
+                changes.removeValue(forKey: id)
+                continue
+            }
+            let stem = (photo.raw ?? photo.preview).deletingPathExtension().path.lowercased()
+            if stems.insert(stem).inserted { batch.append((photo, change)) }
+        }
+        return batch
+    }
+
+    private func enqueueRatings(_ stars: Int, for targets: [Photo]) {
+        guard (0...5).contains(stars) else { return }
+        for photo in targets where storage.kept[photo.id] != nil { pending[photo.id] = stars }
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
-            while let (url, value) = pending.first {
-                guard let item = photos.first(where: { $0.id == url })
-                    ?? allPhotos.first(where: { $0.id == url }) else {
-                    pending[url] = nil
-                    continue
+            while !pending.isEmpty {
+                let batch = nextEdits(&pending)
+                let outcome = await Task.detached(priority: .userInitiated) {
+                    let edits = batch.map { RatingStore.edit($0.change, to: $0.photo) }
+                    let failures = Dictionary(uniqueKeysWithValues: SidecarStore.writeBatch(edits))
+                    let stats = batch.map { item in
+                        let photo = item.photo
+                        let sidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
+                        return (StorageIndex.size(of: photo), FileFingerprint.read(photo.preview),
+                                sidecar.flatMap(FileFingerprint.read))
+                    }
+                    return (failures, stats)
+                }.value
+                var rolledBack = false
+                for (i, entry) in batch.enumerated() {
+                    let (item, value) = entry
+                    let url = item.id
+                    if let message = outcome.0[i] {
+                        issue = "\(item.name) 星级写入失败。\n\(message)"
+                        if pending[url] == value { rolledBack = true }
+                    } else {
+                        let (size, fingerprint, sidecar) = outcome.1[i]
+                        storage.resize(item, bytes: size)
+                        ratings[url] = value
+                        written.insert(url)
+                        updateMetadataRecordAfterWrite(item, rating: value, fingerprint: fingerprint,
+                                                       sidecarFingerprint: sidecar)
+                    }
+                    if pending[url] == value { pending[url] = nil }
                 }
-                do {
-                    let size = try await Task.detached(priority: .userInitiated) {
-                        try RatingStore.write(value, to: item)
-                        return StorageIndex.size(of: item)
-                    }.value
+                if outcome.0.count < batch.count {
                     fileRevision &+= 1
-                    storage.resize(item, bytes: size)
-                    ratings[url] = value
-                    written.insert(url)
-                    updateMetadataRecordAfterWrite(item, rating: value)
-                    analyticsDirty = true
                     footprintRevision += 1
-                } catch {
-                    analyticsDirty = true
-                    issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
                 }
-                if pending[url] == value { pending[url] = nil }
-                if filter.rating != nil || searchActive { updateMatches() }
+                analyticsDirty = true
+                if rolledBack && (filter.rating != nil || searchActive) { updateMatches() }
             }
             writer = nil
         }
@@ -2058,29 +2042,31 @@ final class Library {
 
     func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              allPhotos.contains(where: { $0.id == photo.id }) else { return }
+              storage.kept[photo.id] != nil else { return }
         let committed = pendingLabels[photo.id].map { $0.committed } ?? labels[photo.id]
         pendingLabels[photo.id] = LabelChange(value: label, committed: committed)
         labels[photo.id] = label
         labelVersion[photo.id, default: 0] += 1
         guard labelWriter == nil else { return }
         labelWriter = Task {
-            while let (url, change) = pendingLabels.first {
-                guard let item = allPhotos.first(where: { $0.id == url }) else {
-                    pendingLabels.removeValue(forKey: url)
-                    continue
+            while !pendingLabels.isEmpty {
+                let batch = nextEdits(&pendingLabels)
+                let failures = await Task.detached(priority: .userInitiated) {
+                    let edits = batch.map { PhotoLabelStore.edit($0.change.value, to: $0.photo) }
+                    return Dictionary(uniqueKeysWithValues: SidecarStore.writeBatch(edits))
+                }.value
+                for (i, entry) in batch.enumerated() {
+                    let (item, change) = entry
+                    let url = item.id
+                    if let message = failures[i] {
+                        if pendingLabels[url]?.id == change.id { labels[url] = change.committed }
+                        issue = "\(item.name) 颜色标签写入失败。\n\(message)"
+                    } else {
+                        invalidateMetadataRecord(for: item)
+                        pendingLabels[url]?.committed = change.value
+                    }
+                    if pendingLabels[url]?.id == change.id { pendingLabels.removeValue(forKey: url) }
                 }
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try PhotoLabelStore.write(change.value, to: item)
-                    }.value
-                    invalidateMetadataRecord(for: item)
-                    pendingLabels[url]?.committed = change.value
-                } catch {
-                    if pendingLabels[url]?.id == change.id { labels[url] = change.committed }
-                    issue = "\(item.name) 颜色标签写入失败。\n\(error.localizedDescription)"
-                }
-                if pendingLabels[url]?.id == change.id { pendingLabels.removeValue(forKey: url) }
             }
             labelWriter = nil
         }
@@ -2094,29 +2080,31 @@ final class Library {
 
     func setFlag(_ flag: PhotoFlag, for photo: Photo) {
         guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              allPhotos.contains(where: { $0.id == photo.id }) else { return }
+              storage.kept[photo.id] != nil else { return }
         let committed = pendingFlags[photo.id].map { $0.committed } ?? flags[photo.id]
         pendingFlags[photo.id] = FlagChange(value: flag, committed: committed)
         flags[photo.id] = flag == .unflagged ? nil : flag
         flagVersion[photo.id, default: 0] += 1
         guard flagWriter == nil else { return }
         flagWriter = Task {
-            while let (url, change) = pendingFlags.first {
-                guard let item = allPhotos.first(where: { $0.id == url }) else {
-                    pendingFlags.removeValue(forKey: url)
-                    continue
+            while !pendingFlags.isEmpty {
+                let batch = nextEdits(&pendingFlags)
+                let failures = await Task.detached(priority: .userInitiated) {
+                    let edits = batch.map { PhotoFlagStore.edit($0.change.value, to: $0.photo) }
+                    return Dictionary(uniqueKeysWithValues: SidecarStore.writeBatch(edits))
+                }.value
+                for (i, entry) in batch.enumerated() {
+                    let (item, change) = entry
+                    let url = item.id
+                    if let message = failures[i] {
+                        if pendingFlags[url]?.id == change.id { flags[url] = change.committed }
+                        issue = "\(item.name) 旗标写入失败。\n\(message)"
+                    } else {
+                        invalidateMetadataRecord(for: item)
+                        pendingFlags[url]?.committed = change.value == .unflagged ? nil : change.value
+                    }
+                    if pendingFlags[url]?.id == change.id { pendingFlags.removeValue(forKey: url) }
                 }
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try PhotoFlagStore.write(change.value, to: item)
-                    }.value
-                    invalidateMetadataRecord(for: item)
-                    pendingFlags[url]?.committed = change.value == .unflagged ? nil : change.value
-                } catch {
-                    if pendingFlags[url]?.id == change.id { flags[url] = change.committed }
-                    issue = "\(item.name) 旗标写入失败。\n\(error.localizedDescription)"
-                }
-                if pendingFlags[url]?.id == change.id { pendingFlags.removeValue(forKey: url) }
             }
             flagWriter = nil
         }
@@ -2173,6 +2161,7 @@ final class Library {
         }
         let position = wasSelected ? index : (nextID.flatMap { id in items.firstIndex { $0.id == id } } ?? index)
         select(position, remember: false)
+        if matching { updateMatches() }
         quickFinished = lastQuickPhoto && !items.isEmpty
         guard !drainingTrash else { return }
         drainingTrash = true
@@ -2223,6 +2212,37 @@ final class Library {
         }
     }
 
+    @ObservationIgnored private var pairedPhotos: [Photo]?
+    @ObservationIgnored private var lowStarCounts: (one: Int, two: Int)?
+
+    private var pairs: [Photo] {
+        let scoped = photos
+        if let pairedPhotos { return pairedPhotos }
+        let result = scoped.filter { $0.raw != nil }
+        pairedPhotos = result
+        return result
+    }
+
+    // The toolbar asks for counts on navigation. Materialize targets only on invocation.
+    var lowStarRAWCounts: (one: Int, two: Int) {
+        guard !inBin else { return (0, 0) }
+        let targets = pairs
+        guard !targets.isEmpty else { return (0, 0) }
+        let edits = pending
+        let stars = ratings
+        if let lowStarCounts { return lowStarCounts }
+        var counts = (one: 0, two: 0)
+        for photo in targets {
+            switch edits[photo.id] ?? stars[photo.id] {
+            case 1: counts.one += 1
+            case 2: counts.two += 1
+            default: break
+            }
+        }
+        lowStarCounts = counts
+        return counts
+    }
+
     var filteredRAWTargets: [Photo] {
         guard !inBin, filter.active || searchActive else { return [] }
         if visualSearchActive {
@@ -2234,14 +2254,15 @@ final class Library {
 
     var markedRAWTargets: [Photo] {
         guard !inBin, selecting else { return [] }
-        return photos.filter { marked.contains($0.id) && $0.raw != nil }
+        let ids = marked
+        return pairs.filter { ids.contains($0.id) }
     }
 
     func lowStarRAWTargets(_ stars: Int) -> [Photo] {
         guard !inBin else { return [] }
-        return photos.filter {
-            $0.raw != nil && (pending[$0.id] ?? ratings[$0.id] ?? 0) == stars
-        }
+        let edits = pending
+        let starsByPhoto = ratings
+        return pairs.filter { (edits[$0.id] ?? starsByPhoto[$0.id] ?? 0) == stars }
     }
 
     var canCleanupRAW: Bool {
@@ -2701,6 +2722,7 @@ final class Library {
     func mergeAnnotations(_ batch: [URL: SearchAnnotation]) {
         guard !batch.isEmpty else { return }
         annotations.merge(batch) { _, new in new }
+        analyticsDirty = true
         if searchActive { rebuild(keeping: selected?.id, fallback: index) }
     }
 
@@ -2737,6 +2759,7 @@ final class Library {
             visualReference = photo
             visualReferenceVector = vector
             visualAutoCompare = true
+            if allPhotos.count >= 1_000 { rebuild(keeping: nil, fallback: 0) }
             refreshVisualMatches(keeping: nil, fallback: 0)
             return
         }
@@ -2809,19 +2832,26 @@ final class Library {
     private func loadStoredSemanticVectors() {
         let model = semantic.manifest.identifier
         let dimension = semantic.manifest.embeddingDim
-        for photo in allPhotos where semanticVectors[photo.id] == nil {
-            guard let key = SearchIndexStore.key(for: photo.id),
-                  let record = indexStore.load(key),
-                  record.semanticModel == model,
-                  let vector = record.semanticVector,
-                  vector.count == dimension else { continue }
-            semanticVectors[photo.id] = vector
+        let store = indexStore
+        let photos = allPhotos
+        let known = semanticVectors
+        visualSearching = true
+        visualTask = Task { [weak self] in
+            let batch = await store.storedVectors(for: photos, excluding: known, model: model, dimension: dimension)
+            guard let self, !Task.isCancelled else { return }
+            visualTask = nil
+            visualSearching = rankingTask != nil
+            let current = storage.kept
+            let existing = semanticVectors
+            mergeSemanticVectors(batch.filter { current[$0.key] != nil && existing[$0.key] == nil })
         }
     }
 
     private func clearVisualState() {
         visualTask?.cancel()
         visualTask = nil
+        rankingTask?.cancel()
+        rankingTask = nil
         visualReference = nil
         visualReferenceVector = nil
         visualSearching = false
@@ -2839,22 +2869,40 @@ final class Library {
             if shouldRebuild { rebuild(keeping: id, fallback: fallback) }
             return
         }
+        rankingTask?.cancel()
         let pool = allPhotos.isEmpty ? photos : allPhotos
-        let vectors = pool.compactMap { photo -> (url: URL, vector: [Float])? in
-            guard photo.id != reference.id,
-                  let candidate = semanticVectors[photo.id],
-                  candidate.count == vector.count else { return nil }
-            return (photo.id, candidate)
+        let vectors = semanticVectors
+        let threshold = visualThreshold
+        if pool.count >= 1_000 {
+            visualSearching = true
+            rankingTask = Task { [weak self] in
+                let ranked = await VisualSimilarity.search(photos: pool, vectors: vectors, reference: reference.id,
+                                                           vector: vector, threshold: threshold)
+                guard let self, !Task.isCancelled else { return }
+                rankingTask = nil
+                visualSearching = visualTask != nil
+                publishVisualMatches(ranked)
+                rebuild(keeping: selected?.id ?? id, fallback: fallback)
+            }
+            return
         }
-        let ranked = VisualSimilarity.rank(reference: vector, vectors: vectors,
-                                           excluding: reference.id,
-                                           floor: visualThreshold,
-                                           relativeCutoff: 0)
-        let byID = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
-        visualScores = Dictionary(uniqueKeysWithValues: ranked.map { ($0.url, $0.score) })
-        visualResults = ranked.compactMap { byID[$0.url] }
-        syncVisualComparison()
+        rankingTask = nil
+        visualSearching = visualTask != nil
+        let ranked = VisualSimilarity.searchSync(photos: pool, vectors: vectors, reference: reference.id,
+                                                 vector: vector, threshold: threshold)
+        publishVisualMatches(ranked)
         if shouldRebuild { rebuild(keeping: id, fallback: fallback) }
+    }
+
+    private func publishVisualMatches(_ ranked: [VisualSimilarityHit]) {
+        let byID = storage.kept
+        let removing = Set(removals.map { $0.photo.id })
+        visualResults = ranked.compactMap { removing.contains($0.url) ? nil : byID[$0.url] }
+        visualScores = Dictionary(uniqueKeysWithValues: ranked.compactMap { hit in
+            guard byID[hit.url] != nil, !removing.contains(hit.url) else { return nil }
+            return (hit.url, hit.score)
+        })
+        syncVisualComparison()
     }
 
     /// Keeps the temporary comparison in sync when the visual threshold changes,
@@ -2902,6 +2950,7 @@ final class Library {
         searchProgress = nil
         burstProgress = nil
         needsBurstAnalysis = false
+        analyticsDirty = true
         annotations = [:]
         semanticVectors = [:]
         featureVectors = [:]
@@ -2983,7 +3032,7 @@ final class Library {
             var vectorsBatch: [URL: [Float]] = [:]
             var featuresBatch: [URL: [Float]] = [:]
             var done = 0
-            var saved = 0
+            var bytesSinceTrim = 0
             for photo in photos {
                 if Task.isCancelled { return }
                 let url = photo.id
@@ -3043,10 +3092,12 @@ final class Library {
                         dirty = true
                     }
                 }
-                if dirty, let key, let record {
-                    try? store.save(record, key: key)
-                    saved += 1
-                    if saved.isMultiple(of: 64) { store.trim() }
+                if dirty, let key, let record, let bytes = try? store.save(record, key: key) {
+                    bytesSinceTrim += bytes
+                    if bytesSinceTrim >= 32 << 20 {
+                        store.trim()
+                        bytesSinceTrim = 0
+                    }
                 }
                 done += 1
                 if let annotation, existing[url] != annotation {
@@ -3071,6 +3122,7 @@ final class Library {
                 }
                 if done.isMultiple(of: 4) { await Task.yield() }
             }
+            if bytesSinceTrim > 0 { store.trim() }
             await self?.finishSearchIndexing(generation: generation)
         }
     }
@@ -3097,6 +3149,7 @@ final class Library {
         let features = relocated(features)
         if !batch.isEmpty {
             annotations.merge(batch) { _, new in new }
+            analyticsDirty = true
         }
         if !vectors.isEmpty {
             semanticVectors.merge(vectors) { _, new in new }
@@ -3106,7 +3159,6 @@ final class Library {
                     visualReferenceVector = vector
                     visualSearching = false
                 }
-                refreshVisualMatches(keeping: selected?.id, fallback: index, rebuild: false)
             }
         }
         if !features.isEmpty {
@@ -3119,7 +3171,8 @@ final class Library {
         if done < total, let last = lastSearchRebuild,
            last.duration(to: now) < .milliseconds(300) { return }
         lastSearchRebuild = now
-        rebuild(keeping: selected?.id, fallback: index)
+        if visualSearchActive { refreshVisualMatches(keeping: selected?.id, fallback: index) }
+        else { indexContentsChanged() }
     }
 
     private func finishSearchIndexing(generation: Int) async {
@@ -3128,7 +3181,8 @@ final class Library {
         searchIndexing = false
         indexTask = nil
         lastSearchRebuild = nil
-        if searchActive { rebuild(keeping: selected?.id, fallback: index) }
+        if visualSearchActive { refreshVisualMatches(keeping: selected?.id, fallback: index) }
+        else if searchActive { indexContentsChanged() }
         finishImportReads()
     }
 

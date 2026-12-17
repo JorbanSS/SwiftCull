@@ -232,7 +232,7 @@ struct Browser: View {
                             ResizeEdge(value: $inspectorWidth, range: 310...maxWidth, initial: 354).frame(width: 10)
                         }.zIndex(1)
                         ZStack {
-                            if let photo = library.selected {
+                            if showInfo, let photo = library.selected {
                                 Inspector(library: library, photo: photo, preview: frame)
                             } else {
                                 Text("无照片信息").foregroundStyle(.secondary)

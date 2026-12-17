@@ -115,8 +115,7 @@ struct ActivityMoreMenu: View {
         let selected = library.selected
         let filtered = library.filteredRAWTargets
         let marked = library.markedRAWTargets
-        let one = library.lowStarRAWTargets(1)
-        let two = library.lowStarRAWTargets(2)
+        let (one, two) = library.lowStarRAWCounts
         Section("仅清理 RAW") {
             Button("仅清理当前照片的 RAW") {
                 if let selected { library.cleanupRAW([selected]) }
@@ -128,10 +127,10 @@ struct ActivityMoreMenu: View {
             }
             Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
                 .disabled(!library.canCleanupRAW || filtered.isEmpty)
-            Button("清理一星照片的 RAW（\(one.count) 张）") { library.cleanupRAW(one) }
-                .disabled(!library.canCleanupRAW || one.isEmpty)
-            Button("清理两星照片的 RAW（\(two.count) 张）") { library.cleanupRAW(two) }
-                .disabled(!library.canCleanupRAW || two.isEmpty)
+            Button("清理一星照片的 RAW（\(one) 张）") { library.cleanupRAW(library.lowStarRAWTargets(1)) }
+                .disabled(!library.canCleanupRAW || one == 0)
+            Button("清理两星照片的 RAW（\(two) 张）") { library.cleanupRAW(library.lowStarRAWTargets(2)) }
+                .disabled(!library.canCleanupRAW || two == 0)
         }
     }
 }

@@ -10,6 +10,20 @@ struct FileFingerprint: Codable, Equatable, Sendable {
         FileHash.digest("\(version)|\(inode)|\(size)|\(modifiedSeconds)|\(modifiedNanoseconds)|\(RecycleBin.cachePath(for: url))")
     }
 
+    @concurrent
+    static func readBatch(_ photos: [Photo]) async -> [URL: (file: Self, sidecar: Self?)] {
+        var result: [URL: (file: Self, sidecar: Self?)] = [:]
+        result.reserveCapacity(photos.count)
+        for photo in photos {
+            if Task.isCancelled { break }
+            if let fingerprint = read(photo.preview) {
+                let sidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
+                result[photo.id] = (fingerprint, sidecar.flatMap(read))
+            }
+        }
+        return result
+    }
+
     static func read(_ url: URL) -> FileFingerprint? {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
@@ -34,31 +48,34 @@ struct MetadataRecord: Codable, Sendable {
     var coordinatesChecked: Bool? = nil
 }
 
-/// Persists EXIF/rating results keyed by path and file fingerprint so unchanged
-/// photos are not re-read through ExifTool on every launch or folder navigation.
-struct MetadataCacheStore: Sendable {
-    private let file: URL
+/// Only changed rows cross the writer queue. A nil value is a deletion, including
+/// the old path of a moved photo. Never snapshot the whole dictionary on edit.
+struct MetadataRecords {
+    typealias Changes = [String: MetadataRecord?]
+    private var records: [String: MetadataRecord]
+    private var changes: Changes = [:]
 
-    init(root: URL) {
-        self.file = root.appending(path: "metadata.plist", directoryHint: .notDirectory)
+    init(_ records: [String: MetadataRecord] = [:]) {
+        self.records = records
     }
 
-    func load() -> [String: MetadataRecord] {
-        guard let data = try? Data(contentsOf: file),
-              let records = try? PropertyListDecoder().decode([String: MetadataRecord].self, from: data) else {
-            return [:]
+    subscript(path: String) -> MetadataRecord? {
+        get { records[path] }
+        set {
+            records[path] = newValue
+            changes.updateValue(newValue, forKey: path)
         }
-        return records
     }
 
-    func save(_ records: [String: MetadataRecord]) {
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            let data = try PropertyListEncoder().encode(records)
-            try data.write(to: file, options: .atomic)
-        } catch {
-            // A cache write failure must never block browsing.
-        }
+    @discardableResult
+    mutating func removeValue(forKey path: String) -> MetadataRecord? {
+        guard let record = records.removeValue(forKey: path) else { return nil }
+        changes.updateValue(nil, forKey: path)
+        return record
+    }
+
+    mutating func takeChanges() -> Changes {
+        defer { changes = [:] }
+        return changes
     }
 }

@@ -11,6 +11,11 @@ struct GridLayout {
     }
 }
 
+// Keep precise scroll geometry for keyboard reveal without publishing pixel-by-pixel changes.
+private final class ScrollOffset {
+    var value: CGFloat = 0
+}
+
 struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
     let items: [Item]
     let index: Int
@@ -24,7 +29,7 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
     @ViewState private var pinchStart: CGFloat?
     @ViewState private var position = ScrollPosition()
     @ViewState private var resizing = false
-    @ViewState private var offset: CGFloat = 0
+    @ViewState private var offset = ScrollOffset()
     @ViewState private var firstLine = 0
 
     var body: some View {
@@ -44,7 +49,7 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
                 let visible = items[first..<min(count, end * columns)]
                 ZStack(alignment: .topLeading) {
                     Color.clear
-                    ForEach(Array(visible.enumerated()), id: \.element.id) { entry in
+                    ForEach(visible.enumerated(), id: \.element.id) { entry in
                         let i = first + entry.offset
                         cell(entry.element, i, stride - 6, resizing)
                             .offset(x: 12 + CGFloat(grid ? i % columns : i) * stride,
@@ -81,8 +86,9 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
             .scrollPosition($position)
             .scrollIndicators(.never, axes: .horizontal)
             .onScrollGeometryChange(for: CGFloat.self) { grid ? $0.visibleRect.minY : $0.visibleRect.minX } action: { _, value in
-                offset = value
-                firstLine = max(0, Int(value / stride))
+                offset.value = value
+                let line = max(0, Int(value / stride))
+                if firstLine != line { firstLine = line }
             }
             .onChange(of: ceiling) { wheelColumns = nil }
             .onChange(of: gridColumns) {
@@ -91,7 +97,7 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
             .onChange(of: index, initial: true) {
                 reveal(columns: columns, stride: stride, viewport: proxy.size)
             }
-            .onChange(of: stride) { firstLine = max(0, Int(offset / stride)) }
+            .onChange(of: stride) { firstLine = max(0, Int(offset.value / stride)) }
             .onChange(of: columns) {
                 reveal(columns: columns, stride: stride, viewport: proxy.size)
             }
@@ -111,6 +117,7 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
         let start = CGFloat(index / columns) * stride + 12
         let length = grid ? viewport.height : viewport.width
         let end = start + stride - 6
+        let offset = self.offset.value
         guard start < offset || end > offset + length else { return }
         let target = max(0, start < offset ? start - 12 : end - length + 12)
         if grid { position.scrollTo(y: target) } else { position.scrollTo(x: target) }

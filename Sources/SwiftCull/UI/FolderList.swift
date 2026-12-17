@@ -35,7 +35,7 @@ struct FolderList: View {
                 }
             } header: { Text("设备") }
             Section {
-                ForEach(sortOrder.sorted(library.storage.children[nil] ?? []), id: \.self) { url in
+                ForEach(library.storage.children(of: nil, sortedBy: sortOrder), id: \.self) { url in
                     FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
                 }
             } header: {
@@ -176,7 +176,7 @@ private struct FolderBranch: View {
     @ViewState private var hovered = false
 
     var body: some View {
-        let children = sortOrder.sorted(library.storage.children[url] ?? [])
+        let children = library.storage.children(of: url, sortedBy: sortOrder)
         let selected = !library.inBin && library.workspace.active == url
         Group {
             if children.isEmpty { row } else {

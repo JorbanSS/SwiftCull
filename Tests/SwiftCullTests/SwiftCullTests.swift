@@ -233,6 +233,14 @@ private final class ExportJobHolder {
     for (url, date) in zip(urls, dates) {
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
     }
+    var index = StorageIndex()
+    index.buildTree(roots: urls.map { Workspace.Folder(url: $0, recursive: false) })
+    for field in FolderSortField.allCases {
+        for descending in [false, true] {
+            let order = FolderSortOrder(field: field, descending: descending)
+            #expect(index.children(of: nil, sortedBy: order) == order.sorted(urls))
+        }
+    }
     let byName = FolderSortOrder(field: .name)
     #expect(byName.sorted(urls).map(\.lastPathComponent) == ["A", "b", "c2", "c10"])
     #expect(FolderSortOrder(field: .name, descending: true).sorted(urls).map(\.lastPathComponent)
@@ -1959,6 +1967,56 @@ private func settle(_ library: Library) async throws {
     #expect(library.flags[photo.id] == .picked)
 }
 
+@Test @MainActor func batchEditsRollbackOnlyFailedPackets() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let first = try f.jpeg("a.jpg")
+    let second = try f.jpeg("b.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let deadline = ContinuousClock.now + .seconds(20)
+    while library.readingRatings {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let packet = SidecarStore.url(for: Photo(preview: second))
+    try FileManager.default.createDirectory(at: packet, withIntermediateDirectories: false)
+    library.beginSelection(all: true)
+    library.rate(4)
+    library.setLabel(.blue, for: library.editTargets)
+    library.setFlag(.picked, for: library.editTargets)
+    #expect(!library.canDiscard(Photo(preview: first)))
+    while library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.issue != nil)
+    #expect(library.ratings[first] == 4 && library.ratings[second] == 0)
+    #expect(library.labels[first] == .blue && library.labels[second] == nil)
+    #expect(library.flags[first] == .picked && library.flags[second] == nil)
+    let saved = try SidecarStore.read(at: SidecarStore.url(for: Photo(preview: first)))
+    #expect(saved.rating == 4 && saved.flag == .picked && saved.colorLabel == .blue)
+}
+
+@Test @MainActor func cancelledThumbnailConsumersDoNotDropSharedDecode() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let file = try f.jpeg("shared.jpg", width: 1024, height: 768)
+    let disk = DiskCache(root: f.cacheRoot)
+    defer { disk.flush() }
+    let requests = (0..<40).map { _ in Task { await disk.load(file, kind: .thumbnails) } }
+    await Task.yield()
+    for request in requests.dropLast() { request.cancel() }
+    for request in requests.dropLast() { _ = await request.value }
+    let ready = await requests.last?.value
+    #expect(ready?.image?.width == 220)
+    disk.flush()
+    let missing = await disk.missing([Photo(preview: file)], includePreviews: false)
+    #expect(missing.isEmpty)
+}
+
 @Test @MainActor func cleanupRAWKeepsJPEGAndRestoresCompanion() async throws {
     let f = try Fixture()
     defer { f.remove() }
@@ -1985,6 +2043,8 @@ private func settle(_ library: Library) async throws {
     #expect(!FileManager.default.fileExists(atPath: raw.path))
     #expect(library.photos.count == 2)
     #expect(library.photos.first { $0.id == jpeg }?.raw == nil)
+    #expect(library.storage.kept[jpeg]?.raw == nil)
+    #expect(library.lowStarRAWTargets(0).isEmpty)
     #expect(library.discarded.count == 1)
     let discarded = try #require(library.discarded.first)
     #expect(discarded.id.path.contains(".SwiftCull-Trash"))
@@ -1999,6 +2059,8 @@ private func settle(_ library: Library) async throws {
     #expect(FileManager.default.fileExists(atPath: raw.path))
     #expect(library.discarded.isEmpty)
     #expect(library.photos.first { $0.id == jpeg }?.raw == raw)
+    #expect(library.storage.kept[jpeg]?.raw == raw)
+    #expect(library.lowStarRAWTargets(0).count == 1)
     #expect(library.allPhotos == library.photos)
     #expect(library.allDiscarded.isEmpty)
     #expect(library.storage.total.bytes == beforeTotal)
