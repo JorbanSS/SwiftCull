@@ -10,7 +10,6 @@ struct Browser: View {
     @Binding var compact: Bool
     @Binding var inspector: Bool
     @ViewState private var hovering = false
-    @ViewState private var searchExpanded = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("stripHeight") private var stripHeight = 74.0
@@ -37,15 +36,7 @@ struct Browser: View {
     }
 
     var body: some View {
-        Group {
-            if library.mode == .dashboard || library.comparing || library.mode == .creation {
-                mainContent
-            } else {
-                mainContent
-                    .searchable(text: $library.searchQuery, isPresented: $searchExpanded,
-                                placement: .toolbar, prompt: "搜索照片、地点或日期")
-            }
-        }
+        mainContent
         .safeAreaInset(edge: .top, spacing: 0) {
             if library.visualSearchActive && library.mode != .dashboard && library.mode != .creation {
                 VisualSearchToolbar(library: library)
@@ -85,12 +76,6 @@ struct Browser: View {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
-        .onChange(of: library.searchQuery) { _, value in
-            if !value.isEmpty { searchExpanded = true }
-        }
-        .onChange(of: library.searchActive) { _, active in
-            if !active && library.searchQuery.isEmpty { searchExpanded = false }
-        }
         .alert("操作未完成", isPresented: Binding(
             get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
         ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
@@ -215,7 +200,7 @@ struct Browser: View {
             .clipped()
             .animation(sidebarAnimation, value: showFolders)
             .animation(sidebarAnimation, value: inspector)
-            if showsWorkspace && !library.comparing {
+            if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
                 Divider()
                 Controls(library: library, grid: library.grid, gridWidth: remaining)
                     .frame(maxWidth: .infinity)
@@ -270,72 +255,76 @@ struct Browser: View {
                 .help("显示或隐藏文件夹侧栏")
             }
         }
-        if showsPhotoEditing {
-            PhotoEditingToolbar(library: library)
-        }
-        if library.mode == .dashboard {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(library: library)
-                Button {
-                    library.showReport = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.richtext")
-                        Text("导出报告长图")
-                    }
-                    .fixedSize()
-                }
-                .disabled(library.analyticsSnapshot == nil)
-                .help("导出摄影复盘长图（PNG / 隔空投送）")
-            }
-        }
         if library.mode == .creation {
             CreationTools(studio: studio, library: library, compact: compact)
-        } else if library.inBin && library.mode != .dashboard {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(library: library)
-                Button("恢复", systemImage: "arrow.uturn.backward") {
-                    library.restoreSelection()
-                }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
-                Button("彻底删除…", systemImage: "trash", role: .destructive) {
-                    library.requestDeletePermanently()
-                }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
+        } else if !exportPage {
+            if showsPhotoEditing {
+                PhotoTransformTools(library: library)
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                PhotoRatingTools(library: library)
+                ToolbarSpacer(.fixed, placement: .primaryAction)
             }
-        } else if library.quick {
             ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(library: library)
-                Button("保留", systemImage: "checkmark") {
-                    library.requestDecision(.keep, animate: true)
-                }.disabled(!library.canMove).help("保留并查看下一张")
-                Button("移入回收站", systemImage: "trash") {
-                    library.requestDecision(.discard, animate: false)
-                }.disabled(!library.canMove).help("移入回收站")
-            }
-        }
-        if !exportPage && showsWorkspace {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if !library.quick && !library.inBin { ActivityStatus(library: library) }
-                if !library.grid {
-                    Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
-                        withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
-                    }
-                    .help("切换缩略图")
-                    if !library.comparing {
-                        Button("照片信息", systemImage: "sidebar.right") {
-                            withAnimation(sidebarAnimation) { inspector = !inspector }
+                if showsPhotoEditing { PhotoMarkingTools(library: library) }
+                if library.mode == .dashboard {
+                    ActivityStatus(library: library)
+                    Button {
+                        library.showReport = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.richtext")
+                            Text("导出报告长图")
                         }
-                        .foregroundStyle(.primary)
-                        .help("切换照片信息")
+                        .fixedSize()
+                    }
+                    .disabled(library.analyticsSnapshot == nil)
+                    .help("导出摄影复盘长图（PNG / 隔空投送）")
+                } else if library.inBin {
+                    ActivityStatus(library: library)
+                    Button("恢复", systemImage: "arrow.uturn.backward") {
+                        library.restoreSelection()
+                    }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
+                    Button("彻底删除…", systemImage: "trash", role: .destructive) {
+                        library.requestDeletePermanently()
+                    }.disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
+                } else if library.quick {
+                    ActivityStatus(library: library)
+                    Button("保留", systemImage: "checkmark") {
+                        library.requestDecision(.keep, animate: true)
+                    }.disabled(!library.canMove).help("保留并查看下一张")
+                    Button("移入回收站", systemImage: "trash") {
+                        library.requestDecision(.discard, animate: false)
+                    }.disabled(!library.canMove).help("移入回收站")
+                }
+                if !library.inBin && showsWorkspace {
+                    if !library.quick { ActivityStatus(library: library) }
+                    if !library.grid {
+                        Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
+                            withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
+                        }
+                        .help("切换缩略图")
+                        if !library.comparing {
+                            Button("照片信息", systemImage: "sidebar.right") {
+                                withAnimation(sidebarAnimation) { inspector = !inspector }
+                            }
+                            .foregroundStyle(.primary)
+                            .help("切换照片信息")
+                        }
                     }
                 }
+                if library.mode == .export && !library.inBin && library.folders.isEmpty {
+                    ActivityStatus(library: library)
+                }
+                if library.mode != .dashboard {
+                    ActivityMoreMenu(library: library)
+                }
             }
-        }
-        if library.mode == .export && !library.inBin && library.folders.isEmpty {
-            ToolbarItemGroup(placement: .primaryAction) { ActivityStatus(library: library) }
-        }
-        if !exportPage && library.mode != .creation {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ActivityMoreMenu(library: library)
+            .sharedBackgroundVisibility(.visible)
+            if library.mode != .dashboard && !library.comparing {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    SearchToolbarItem(library: library)
+                }
             }
         }
     }

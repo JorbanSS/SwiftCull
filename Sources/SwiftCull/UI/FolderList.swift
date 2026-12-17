@@ -224,6 +224,10 @@ private struct FolderBranch: View {
                     library.open(url, recursive: !imported.recursive)
                 }
             }
+            Button("在访达中打开", systemImage: "folder") {
+                NSWorkspace.shared.open(url)
+            }
+            Divider()
             Button("从列表移除（保留原件）", systemImage: "minus.circle") { library.remove(folder) }
                 .disabled(!library.canImport)
         }

@@ -65,8 +65,6 @@ struct ActivityMoreMenu: View {
             .disabled(!library.canRecomputeBursts)
             Divider()
             rawCleanupSection
-            Divider()
-            SettingsLink { Text("设置…") }
         }.help("更多选项")
     }
 
