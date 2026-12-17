@@ -5,6 +5,8 @@ struct Preferences: View {
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
+    @AppStorage(ReviewAssistKeys.sensitivity) private var peakingSensitivity = PeakingSensitivity.medium.rawValue
+    @AppStorage(ReviewAssistKeys.peakColor) private var peakingColor = PeakingColor.cyan.rawValue
     @ViewState private var sizes: [DiskCache.Kind: Int64] = [:]
     @ViewState private var searchCount = 0
     @ViewState private var searchBytes: Int64 = 0
@@ -65,6 +67,18 @@ struct Preferences: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+            Section("审片辅助") {
+                Picker("对焦峰值灵敏度", selection: $peakingSensitivity) {
+                    ForEach(PeakingSensitivity.allCases, id: \.self) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
+                }
+                Picker("对焦峰值颜色", selection: $peakingColor) {
+                    ForEach(PeakingColor.allCases, id: \.self) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
+                }
             }
             Section("浏览") {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)

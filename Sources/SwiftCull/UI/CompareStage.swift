@@ -211,6 +211,7 @@ private struct CompareCell: View {
                 canvas
                 if let image {
                     OrientedPhoto(image: image, transform: library.transform(for: photo))
+                        .reviewAssist(image: image, transform: library.transform(for: photo))
                         .scaleEffect(zoom.scale)
                         .offset(zoom.offset)
                         .accessibilityLabel(photo.name)

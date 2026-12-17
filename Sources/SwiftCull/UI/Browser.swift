@@ -335,6 +335,7 @@ struct Browser: View {
         }
         if !exportPage && library.mode != .creation {
             ToolbarItemGroup(placement: .primaryAction) {
+                DisplayOptionsMenu()
                 ActivityMoreMenu(library: library)
             }
         }

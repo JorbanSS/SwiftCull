@@ -86,6 +86,7 @@ struct Stage: View {
                 if !card { canvas } else { Color.clear }
                 if let image {
                     OrientedPhoto(image: image, transform: transform)
+                        .reviewAssist(image: image, transform: transform)
                         .overlay {
                             if card {
                                 (displacement < 0 ? Color.red : Color.green)

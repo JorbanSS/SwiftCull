@@ -46,15 +46,28 @@ struct ActivityTools: ToolbarContent {
     }
 }
 
+struct DisplayOptionsMenu: View {
+    @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage(ReviewAssistKeys.clippingWarning) private var clippingWarning = false
+    @AppStorage(ReviewAssistKeys.focusPeaking) private var focusPeaking = false
+
+    var body: some View {
+        Menu("显示内容", systemImage: "eye") {
+            Toggle("显示叠加信息", isOn: $showOverlay)
+            Divider()
+            Toggle("过曝与欠曝警告", isOn: $clippingWarning)
+            Toggle("对焦峰值", isOn: $focusPeaking)
+        }.help("选择叠加在照片上的信息")
+    }
+}
+
 struct ActivityMoreMenu: View {
     let library: Library
-    @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("showQuickFolders") private var showFolders = true
 
     var body: some View {
         Menu("更多", systemImage: "ellipsis.circle") {
             if library.mode == .quick { Toggle("显示文件夹侧栏", isOn: $showFolders) }
-            Toggle("显示叠加信息", isOn: $showOverlay)
             Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                              set: { library.collapseBursts = $0 }))
                 .disabled(library.inBin || library.quick)
