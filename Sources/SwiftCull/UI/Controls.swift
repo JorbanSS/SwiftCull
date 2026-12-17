@@ -62,6 +62,9 @@ struct Controls: View {
                     Button("添加地址…", systemImage: "mappin.and.ellipse") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(library.marked.isEmpty)
+                    Button("GPX 匹配…", systemImage: "map") {
+                        library.chooseGPXFiles()
+                    }.disabled(library.marked.isEmpty)
                 }
                 Text("\(library.marked.count) 张").foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
@@ -87,6 +90,14 @@ struct Controls: View {
                 }
                 .controlSize(.small)
                 .help(library.isBurstExpanded(group.id) ? "折叠这组连拍" : "展开查看全部 \(group.count) 张连拍")
+            }
+            if !library.inBin, !library.items.isEmpty {
+                Button("GPX 匹配…", systemImage: "map") {
+                    library.chooseGPXFiles()
+                }
+                .controlSize(.small)
+                .help("为当前筛选或目录结果匹配 GPX 轨迹")
+                .disabled(library.busy || library.importing)
             }
         }
         .controlSize(.small)

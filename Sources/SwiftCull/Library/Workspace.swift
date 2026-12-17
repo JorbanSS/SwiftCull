@@ -29,6 +29,10 @@ struct Workspace: Codable, Sendable {
     }
     var transforms: [String: PhotoTransform]?
     var addresses: [String: PhotoAddress]?
+    /// Last known GPS coordinate per photo path, kept in Library.json so the footprint map opens instantly.
+    var coordinates: [String: PhotoCoordinate]?
+    /// Reverse geocoding cache keyed by the ~100 m coordinate grid.
+    var geocodeCache: [String: String]?
     private var positions: [String: Position] = [:]
     private var scope: String { active?.path ?? "*" }
 

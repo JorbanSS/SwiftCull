@@ -7,6 +7,20 @@ struct AddressRequest: Identifiable, Sendable {
     let photos: [Photo]
 }
 
+struct GPXMatchRequest: Identifiable, Sendable {
+    let id = UUID()
+    let files: [URL]
+    let targets: [Photo]
+}
+
+struct GPXUndoBatch: Sendable {
+    struct Change: Sendable {
+        let photo: Photo
+        let previous: GPXLocationSnapshot
+    }
+    let changes: [Change]
+}
+
 private struct LabelChange: Sendable {
     let id = UUID()
     let value: PhotoColorLabel?
@@ -33,6 +47,7 @@ final class Library {
     private(set) var analyticsSnapshot: AnalyticsSnapshot?
     var analyticsProgress: JobProgress?
     var showReport = false
+    var showsFootprintMap = false
     @ObservationIgnored private var analyticsTask: Task<Void, Never>?
     @ObservationIgnored private var analyticsGeneration = 0
     @ObservationIgnored private var analyticsDirty = true
@@ -53,6 +68,19 @@ final class Library {
     var editingExport = false
     var exportOptions = ExportOptions()
     var addressRequest: AddressRequest?
+    var gpxMatchRequest: GPXMatchRequest?
+    private(set) var gpxTracks: [GPXArchivedTrack] = []
+    @ObservationIgnored private let gpxTracksFile: URL
+    var gpsProgress: JobProgress?
+    private(set) var gpxUndo: GPXUndoBatch?
+    @ObservationIgnored private var gpsTask: Task<Void, Never>?
+    private(set) var gpsWriting = false
+    private(set) var footprintRevision = 0
+    @ObservationIgnored private var footprintPhotoCache: [URL: FootprintPhoto] = [:]
+    @ObservationIgnored private var footprintBuildGeneration = 0
+    @ObservationIgnored private var footprintSnapshotCache: FootprintDataset?
+    @ObservationIgnored var footprintMapCamera: FootprintMapCamera?
+    @ObservationIgnored private(set) var footprintIncrementalRebuildCount = 0
     var exporting = false
     private(set) var unavailable: Set<URL> = []
     private let sessionFile: URL
@@ -94,6 +122,7 @@ final class Library {
     var mode = Mode.preview {
         didSet {
             guard mode != oldValue else { return }
+            if mode != .dashboard { showsFootprintMap = false }
             if mode == .dashboard && analyticsDirty { scheduleAnalytics() }
             quickFinished = false
             decision = nil
@@ -301,7 +330,9 @@ final class Library {
          semantic: SemanticSearchManager = SemanticSearchManager(),
          cardHistoryURL: URL = CardHistoryStore.file) {
         self.sessionFile = sessionFile
-        let ledgerURL = sessionFile.deletingLastPathComponent().appending(path: "StatsLedger.json")
+        let directory = sessionFile.deletingLastPathComponent()
+        self.gpxTracksFile = directory.appending(path: "GPXTracks.json", directoryHint: .notDirectory)
+        let ledgerURL = directory.appending(path: "StatsLedger.json")
         self.ledgerFile = ledgerURL
         self.ledger = StatsLedger.load(from: ledgerURL)
         let exportedURL = sessionFile.deletingLastPathComponent().appending(path: "Exported.json")
@@ -322,6 +353,7 @@ final class Library {
         semantic.onAvailabilityChange = { [weak self] in
             self?.semanticAvailabilityChanged()
         }
+        self.gpxTracks = GPXTrackStore.load(from: gpxTracksFile)
     }
 
     func addCopiedFolder(_ url: URL) {
@@ -496,7 +528,7 @@ final class Library {
     }
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
-    var busy: Bool { moving || addressWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
+    var busy: Bool { moving || addressWriting || gpsWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
     var canExport: Bool {
         !busy && !inBin && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
@@ -534,6 +566,134 @@ final class Library {
         workspace.addresses?[photo.id.path]
     }
 
+    func coordinate(for photo: Photo) -> PhotoCoordinate? {
+        workspace.coordinates?[photo.id.path]
+    }
+
+    var footprintLocatedCount: Int {
+        _ = footprintRevision
+        let coordinates = workspace.coordinates ?? [:]
+        return allPhotos.count { coordinates[$0.id.path] != nil }
+    }
+
+    var footprintCameras: [String] {
+        Set(allPhotos.compactMap { captures[$0.id]?.camera }.filter { !$0.isEmpty }).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    var footprintLenses: [String] {
+        Set(allPhotos.compactMap { captures[$0.id]?.lens }.filter { !$0.isEmpty }).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    func footprintDataset(for query: FootprintQuery) async -> FootprintDataset {
+        let photos = allPhotos
+        if query == FootprintQuery() {
+            return await footprintDatasetIncremental(photos: photos)
+        }
+        let captures = self.captures
+        var ratings = self.ratings
+        for (url, value) in pending { ratings[url] = value }
+        let coordinates = workspace.coordinates ?? [:]
+        let storage = self.storage
+        return await Task.detached(priority: .userInitiated) {
+            FootprintDataBuilder.build(photos: photos, captures: captures, ratings: ratings,
+                                       coordinates: coordinates, storage: storage, query: query)
+        }.value
+    }
+
+    func cachedFootprintSnapshot() -> FootprintDataset? {
+        footprintSnapshotCache
+    }
+
+    /// Lazy cache: unchanged photos are never rebuilt; metadata/coordinate/rating changes rebuild only their entries.
+    private func footprintDatasetIncremental(photos: [Photo]) async -> FootprintDataset {
+        let coordinates = workspace.coordinates ?? [:]
+        let captures = self.captures
+        var ratings = self.ratings
+        for (url, value) in pending { ratings[url] = value }
+        let visible = Set(photos.map(\.id))
+        if footprintPhotoCache.keys.contains(where: { !visible.contains($0) }) {
+            footprintPhotoCache = footprintPhotoCache.filter { visible.contains($0.key) }
+        }
+        var pendingInputs: [FootprintPhotoInput] = []
+        for photo in photos {
+            guard let coordinate = coordinates[photo.id.path] else {
+                footprintPhotoCache.removeValue(forKey: photo.id)
+                continue
+            }
+            let capture = captures[photo.id]
+            let stars = ratings[photo.id] ?? 0
+            let taken = capture?.taken ?? ""
+            let camera = capture?.camera ?? ""
+            let lens = capture?.lens ?? ""
+            let focal = capture?.focalLength ?? 0
+            let aperture = capture?.aperture ?? 0
+            if let cached = footprintPhotoCache[photo.id],
+               cached.coordinate == coordinate,
+               cached.taken == taken,
+               cached.camera == camera,
+               cached.lens == lens,
+               cached.focalLength == focal,
+               cached.aperture == aperture,
+               cached.stars == stars {
+                continue
+            }
+            pendingInputs.append(FootprintPhotoInput(
+                photo: photo, coordinate: coordinate, taken: taken, camera: camera,
+                lens: lens, focalLength: focal, aperture: aperture, stars: stars))
+        }
+        guard !pendingInputs.isEmpty else {
+            let entries = photos.compactMap { footprintPhotoCache[$0.id] }
+            let dataset = FootprintDataset(entries: entries, totalCount: photos.count)
+            footprintSnapshotCache = dataset
+            return dataset
+        }
+        footprintBuildGeneration &+= 1
+        let generation = footprintBuildGeneration
+        footprintIncrementalRebuildCount += pendingInputs.count
+        let built = await Task.detached(priority: .userInitiated) {
+            pendingInputs.map { $0.makePhoto() }
+        }.value
+        guard !Task.isCancelled, generation == footprintBuildGeneration else {
+            if let footprintSnapshotCache { return footprintSnapshotCache }
+            let entries = photos.compactMap { footprintPhotoCache[$0.id] }
+            return FootprintDataset(entries: entries, totalCount: photos.count)
+        }
+        for entry in built {
+            footprintPhotoCache[entry.id] = entry
+        }
+        let entries = photos.compactMap { footprintPhotoCache[$0.id] }
+        let dataset = FootprintDataset(entries: entries, totalCount: photos.count)
+        footprintSnapshotCache = dataset
+        return dataset
+    }
+
+    /// Jumps to the grid/preview page with the supplied photos marked for follow-up actions.
+    func showPhotos(_ ids: [URL], grid: Bool) {
+        guard !busy, !exporting, !importing, !ids.isEmpty else { return }
+        let wanted = Set(ids)
+        guard let first = allPhotos.first(where: { wanted.contains($0.id) }) else { return }
+        if inBin { toggleBin() }
+        searchQuery = ""
+        filter = PhotoFilter()
+        if workspace.active != nil { browse(nil) }
+        mode = .preview
+        self.grid = grid
+        if let index = items.firstIndex(where: { $0.id == first.id }) {
+            select(index, remember: false)
+        }
+        if grid {
+            selecting = true
+            anchor = index
+            marked = Set(currentResults.filter { wanted.contains($0.id) }.map(\.id))
+        } else {
+            endSelection()
+        }
+    }
+
     func requestAddress(for photos: [Photo]) {
         guard !photos.isEmpty else { return }
         addressRequest = AddressRequest(photos: photos)
@@ -549,6 +709,7 @@ final class Library {
         addressWriting = true
         defer { addressWriting = false }
         var values = workspace.addresses ?? [:]
+        var coordinates = workspace.coordinates ?? [:]
         var failures: [String] = []
         var changed = false
         for photo in photos {
@@ -561,8 +722,15 @@ final class Library {
                 invalidateMetadataRecord(for: photo)
                 if let address {
                     values[photo.id.path] = address
+                    if let latitude = address.latitude, let longitude = address.longitude,
+                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                        coordinates[photo.id.path] = coordinate
+                    } else {
+                        coordinates.removeValue(forKey: photo.id.path)
+                    }
                 } else {
                     values.removeValue(forKey: photo.id.path)
+                    coordinates.removeValue(forKey: photo.id.path)
                 }
                 cache.invalidatePreview(photo.id)
                 changed = true
@@ -572,7 +740,9 @@ final class Library {
         }
         if changed {
             workspace.addresses = values.isEmpty ? nil : values
+            workspace.coordinates = coordinates.isEmpty ? nil : coordinates
             analyticsDirty = true
+            footprintRevision += 1
             save()
             previewRevision += 1
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }
@@ -588,6 +758,290 @@ final class Library {
         Task {
             do { try await setAddress(nil, for: [photo]) }
             catch { issue = error.localizedDescription }
+        }
+    }
+
+    // MARK: - GPX matching and archived tracks
+
+    var gpxMatchTargets: [Photo] {
+        guard !inBin else { return [] }
+        return exportPhotos
+    }
+
+    var canUndoGPX: Bool { gpxUndo != nil && !gpsWriting }
+
+    func chooseGPXFiles() {
+        guard !inBin, !busy, !importing, !exporting else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedFileTypes = ["gpx"]
+        panel.prompt = "匹配"
+        guard panel.runModal() == .OK else { return }
+        presentGPXMatch(urls: panel.urls)
+    }
+
+    func presentGPXMatch(urls: [URL]) {
+        guard !inBin else { return }
+        guard !busy, !importing, !exporting else {
+            issue = "正在处理其他操作，请稍后再试。"
+            return
+        }
+        let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "gpx" }
+        guard !files.isEmpty else {
+            issue = "请选择 .gpx 轨迹文件。"
+            return
+        }
+        let targets = gpxMatchTargets
+        guard !targets.isEmpty else {
+            issue = "没有可匹配的照片。"
+            return
+        }
+        gpxMatchRequest = GPXMatchRequest(files: files, targets: targets)
+    }
+
+    func archiveGPXTracks(_ parsed: [GPXTrack], source: String) {
+        let archived = GPXTrackStore.archive(parsed, source: source)
+        guard !archived.isEmpty else { return }
+        gpxTracks.append(contentsOf: archived)
+        persistGPXTracks()
+    }
+
+    func removeGPXTrack(_ id: UUID) {
+        let before = gpxTracks.count
+        gpxTracks.removeAll { $0.id == id }
+        guard gpxTracks.count != before else { return }
+        persistGPXTracks()
+    }
+
+    private func persistGPXTracks() {
+        do {
+            try GPXTrackStore.save(gpxTracks, to: gpxTracksFile)
+        } catch {
+            issue = "无法保存 GPX 轨迹存档。\n\(error.localizedDescription)"
+        }
+    }
+
+    func loadGPXPhotoInfo(for photos: [Photo]) async throws -> [URL: GPXPhotoInfo] {
+        try await Task.detached(priority: .userInitiated) {
+            try GPXPhotoTimingReader.read(photos)
+        }.value
+    }
+
+    @discardableResult
+    func startGPXWrite(plan: GPXMatchPlan) -> Bool {
+        guard !gpsWriting, !moving, !addressWriting, !importing, !exporting, !inBin,
+              pending.isEmpty, pendingLabels.isEmpty, pendingFlags.isEmpty else {
+            issue = "正在处理其他操作，请稍后再试。"
+            return false
+        }
+        let entries: [(photo: Photo, location: GPXMatchLocation, fallback: GPXLocationSnapshot)] = plan.writeItems.compactMap { item in
+            item.location.map {
+                (item.photo, $0, GPXLocationSnapshot(latitude: item.existing?.latitude,
+                                                     longitude: item.existing?.longitude,
+                                                     altitude: nil,
+                                                     location: item.existingLocation))
+            }
+        }
+        guard !entries.isEmpty else { return false }
+        let options = plan.options
+        gpsWriting = true
+        gpsProgress = JobProgress(title: "写入 GPS", total: entries.count)
+        gpsTask = Task { [weak self] in
+            guard let self else { return }
+            var written: [GPXWriteItem] = []
+            var failures: [String] = []
+            var sizes: [URL: Int64] = [:]
+            for (index, entry) in entries.enumerated() {
+                if Task.isCancelled { break }
+                self.gpsProgress = JobProgress(title: "写入 GPS", done: index, total: entries.count)
+                do {
+                    let outcome = try await Task.detached(priority: .userInitiated) { () -> (GPXWriteItem, Int64) in
+                        let source = entry.photo.raw ?? entry.photo.preview
+                        let previous: GPXLocationSnapshot
+                        if let sidecar = SidecarStore.existingURL(for: source),
+                           let metadata = try? SidecarStore.read(at: sidecar) {
+                            previous = GPXLocationSnapshot(metadata: metadata)
+                        } else {
+                            previous = entry.fallback
+                        }
+                        let item = GPXWriteItem(photo: entry.photo, location: entry.location, previous: previous)
+                        try GPXSidecarWriter.write(item, includeAltitude: options.writeAltitude)
+                        return (item, StorageIndex.size(of: entry.photo))
+                    }.value
+                    written.append(outcome.0)
+                    sizes[entry.photo.id] = outcome.1
+                } catch {
+                    failures.append("\(entry.photo.name)：\(error.localizedDescription)")
+                }
+            }
+
+            var cache = self.workspace.geocodeCache ?? [:]
+            var addedLocations: [URL: String] = [:]
+            if options.supplementPlaceName, !written.isEmpty, !Task.isCancelled {
+                var grouped: [String: [(photo: Photo, coordinate: PhotoCoordinate)]] = [:]
+                for item in written {
+                    grouped[item.coordinate.geocodeKey, default: []].append((item.photo, item.coordinate))
+                }
+                let missing = grouped.keys.filter { cache[$0] == nil }.sorted()
+                if !missing.isEmpty {
+                    let geocoder = PlaceGeocoder()
+                    for (index, key) in missing.enumerated() {
+                        if Task.isCancelled { break }
+                        self.gpsProgress = JobProgress(title: "补充地名", done: index, total: missing.count)
+                        guard let coordinate = grouped[key]?.first?.coordinate else { continue }
+                        if let name = await geocoder.placeName(for: coordinate) {
+                            cache[key] = name
+                        }
+                    }
+                }
+                if !Task.isCancelled {
+                    let locationEntries = grouped
+                        .flatMap { key, values in values.map { (key: key, photo: $0.photo) } }
+                        .filter { cache[$0.key] != nil }
+                    for (index, entry) in locationEntries.enumerated() {
+                        if Task.isCancelled { break }
+                        self.gpsProgress = JobProgress(title: "补充地名", done: index, total: locationEntries.count)
+                        guard let name = cache[entry.key] else { continue }
+                        do {
+                            try await Task.detached(priority: .userInitiated) {
+                                try GPXSidecarWriter.writeLocation(name, to: entry.photo)
+                            }.value
+                            addedLocations[entry.photo.id] = name
+                        } catch {
+                            failures.append("\(entry.photo.name)：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+
+            self.gpsProgress = nil
+            self.gpsWriting = false
+            self.gpsTask = nil
+            if !written.isEmpty {
+                var coordinates = self.workspace.coordinates ?? [:]
+                var addresses = self.workspace.addresses ?? [:]
+                for item in written {
+                    let path = item.photo.id.path
+                    coordinates[path] = item.coordinate
+                    if let existing = addresses[path], !existing.formatted.isEmpty {
+                        addresses[path] = PhotoAddress(name: existing.name, formatted: existing.formatted,
+                                                       latitude: item.coordinate.latitude,
+                                                       longitude: item.coordinate.longitude)
+                    }
+                    self.invalidateMetadataRecord(for: item.photo)
+                    if let size = sizes[item.photo.id] {
+                        self.storage.resize(item.photo, bytes: size)
+                    }
+                }
+                for item in written {
+                    if let name = addedLocations[item.photo.id] {
+                        addresses[item.photo.id.path] = PhotoAddress(formatted: name,
+                                                                    latitude: item.coordinate.latitude,
+                                                                    longitude: item.coordinate.longitude)
+                    }
+                }
+                self.workspace.coordinates = coordinates.isEmpty ? nil : coordinates
+                self.workspace.addresses = addresses.isEmpty ? nil : addresses
+                self.workspace.geocodeCache = cache.isEmpty ? nil : cache
+                self.gpxUndo = GPXUndoBatch(changes: written.map { .init(photo: $0.photo, previous: $0.previous) })
+                self.footprintRevision += 1
+                self.previewRevision += 1
+                self.analyticsDirty = true
+                self.save()
+                if self.searchActive { self.rebuild(keeping: self.selected?.id, fallback: self.index) }
+                else { self.select(self.index, remember: false) }
+            }
+            if !failures.isEmpty {
+                let prefix = failures.count == entries.count ? "GPS 写入失败。" : "部分 GPS 未能写入。"
+                self.issue = prefix + "\n" + failures.prefix(4).joined(separator: "\n")
+            }
+        }
+        return true
+    }
+
+    func cancelGPXWrite() {
+        guard gpsTask != nil else { return }
+        gpsTask?.cancel()
+        if let progress = gpsProgress {
+            gpsProgress = JobProgress(title: progress.title, done: progress.done,
+                                      total: progress.total, detail: "正在取消…")
+        }
+    }
+
+    func undoGPXMatch() {
+        guard let undo = gpxUndo, !undo.changes.isEmpty,
+              !gpsWriting, !moving, !addressWriting, !importing, !exporting, !inBin,
+              pending.isEmpty, pendingLabels.isEmpty, pendingFlags.isEmpty else { return }
+        let changes = undo.changes
+        gpsWriting = true
+        gpsProgress = JobProgress(title: "撤销 GPS 匹配", total: changes.count)
+        gpsTask = Task { [weak self] in
+            guard let self else { return }
+            var queue = changes
+            var restored: [GPXUndoBatch.Change] = []
+            var failed: [GPXUndoBatch.Change] = []
+            var failures: [String] = []
+            var sizes: [URL: Int64] = [:]
+            while !queue.isEmpty {
+                if Task.isCancelled { break }
+                let change = queue.removeFirst()
+                self.gpsProgress = JobProgress(title: "撤销 GPS 匹配",
+                                               done: changes.count - queue.count - 1,
+                                               total: changes.count)
+                do {
+                    let size = try await Task.detached(priority: .userInitiated) { () -> Int64 in
+                        try GPXSidecarWriter.restore(change.previous, to: change.photo)
+                        return StorageIndex.size(of: change.photo)
+                    }.value
+                    restored.append(change)
+                    sizes[change.photo.id] = size
+                } catch {
+                    failed.append(change)
+                    failures.append("\(change.photo.name)：\(error.localizedDescription)")
+                }
+            }
+            self.gpsProgress = nil
+            self.gpsWriting = false
+            self.gpsTask = nil
+            let remaining = queue + failed
+            if !restored.isEmpty {
+                var coordinates = self.workspace.coordinates ?? [:]
+                var addresses = self.workspace.addresses ?? [:]
+                for change in restored {
+                    let path = change.photo.id.path
+                    if let latitude = change.previous.latitude, let longitude = change.previous.longitude,
+                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                        coordinates[path] = coordinate
+                    } else {
+                        coordinates.removeValue(forKey: path)
+                    }
+                    if let location = change.previous.location, !location.isEmpty {
+                        addresses[path] = PhotoAddress(formatted: location,
+                                                       latitude: change.previous.latitude,
+                                                       longitude: change.previous.longitude)
+                    } else {
+                        addresses.removeValue(forKey: path)
+                    }
+                    self.invalidateMetadataRecord(for: change.photo)
+                    if let size = sizes[change.photo.id] {
+                        self.storage.resize(change.photo, bytes: size)
+                    }
+                }
+                self.workspace.coordinates = coordinates.isEmpty ? nil : coordinates
+                self.workspace.addresses = addresses.isEmpty ? nil : addresses
+                self.gpxUndo = remaining.isEmpty ? nil : GPXUndoBatch(changes: remaining)
+                self.footprintRevision += 1
+                self.previewRevision += 1
+                self.analyticsDirty = true
+                self.save()
+                if self.searchActive { self.rebuild(keeping: self.selected?.id, fallback: self.index) }
+                else { self.select(self.index, remember: false) }
+            }
+            if !failures.isEmpty {
+                self.issue = "部分 GPS 未能撤销。\n" + failures.prefix(4).joined(separator: "\n")
+            }
         }
     }
 
@@ -782,6 +1236,7 @@ final class Library {
                 allPhotos = catalog.allPhotos
                 allDiscarded = catalog.allDiscarded
                 analyticsDirty = true
+                footprintRevision += 1
                 savedIndices = [:]
                 removedGroups = [:]
                 importMoves = [:]
@@ -992,6 +1447,10 @@ final class Library {
     }
 
     func finish() {
+        gpsTask?.cancel()
+        gpsTask = nil
+        gpsWriting = false
+        gpsProgress = nil
         scanTask?.cancel()
         optionsTask?.cancel()
         warmTask?.cancel()
@@ -1040,13 +1499,19 @@ final class Library {
         let flagVersions = flagVersion
         readTask = Task {
             var addressesChanged = false
+            var coordinates = workspace.coordinates ?? [:]
+            var coordinatesChanged = false
             defer {
                 if !Task.isCancelled {
                     refreshOptions()
                     readingRatings = false
                     metadataProgress = nil
                     finishImportReads()
-                    if addressesChanged { save() }
+                    if coordinatesChanged {
+                        workspace.coordinates = coordinates.isEmpty ? nil : coordinates
+                    }
+                    if addressesChanged || coordinatesChanged { save() }
+                    footprintRevision += 1
                 }
             }
             if !metadataLoaded {
@@ -1076,9 +1541,19 @@ final class Library {
                    let record = metadataRecords[key],
                    record.fingerprint == fingerprint,
                    record.sidecarChecked == true,
+                   record.coordinatesChecked == true,
                    record.sidecarFingerprint == current?.sidecar {
                     apply(record, to: photo, labelVersionAtStart: labelVersions[photo.id],
                           flagVersionAtStart: flagVersions[photo.id])
+                    if let latitude = record.latitude, let longitude = record.longitude,
+                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                        if coordinates[photo.id.path] != coordinate {
+                            coordinates[photo.id.path] = coordinate
+                            coordinatesChanged = true
+                        }
+                    } else if coordinates.removeValue(forKey: photo.id.path) != nil {
+                        coordinatesChanged = true
+                    }
                     if !needsBurstAnalysis, let group = record.burstID {
                         cachedGroups[group, default: []].append(photo)
                     }
@@ -1145,6 +1620,16 @@ final class Library {
                         if flagVersion[source] == flagVersions[source], batch.sidecars.contains(source) || batch.flags[source] != nil {
                             flags[url] = batch.flags[source] == .unflagged ? nil : batch.flags[source]
                         }
+                        if let meta = batch.addresses[source], let latitude = meta.latitude,
+                           let longitude = meta.longitude,
+                           let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                            if coordinates[url.path] != coordinate {
+                                coordinates[url.path] = coordinate
+                                coordinatesChanged = true
+                            }
+                        } else if coordinates.removeValue(forKey: url.path) != nil {
+                            coordinatesChanged = true
+                        }
                         guard batch.sidecars.contains(source) else { continue }
                         let incoming = batch.addresses[source]?.address
                         let existing = workspace.addresses?[url.path]
@@ -1184,9 +1669,12 @@ final class Library {
                               let fingerprint = missFingerprints[photo.preview.path],
                               let capture = batch.captures[photo.id],
                               let rating = ratings[url] else { continue }
+                        let meta = batch.addresses[photo.id]
                         metadataRecords[url.path] = MetadataRecord(fingerprint: fingerprint, rating: rating,
                             capture: capture, label: labels[url], flag: flags[url], sidecarChecked: true,
-                            sidecarFingerprint: outcome.2[photo.id])
+                            sidecarFingerprint: outcome.2[photo.id],
+                            latitude: meta?.latitude, longitude: meta?.longitude,
+                            coordinatesChecked: true)
                         wroteRecords = true
                     }
                     if wroteRecords { saveMetadataCache() }
@@ -1240,18 +1728,25 @@ final class Library {
             return
         }
         let sidecarFingerprint = SidecarStore.existingURL(for: photo.raw ?? photo.preview).flatMap(FileFingerprint.read)
+        let coordinate = workspace.coordinates?[photo.id.path]
         if var record = metadataRecords[photo.preview.path] {
             record.fingerprint = fingerprint
             record.rating = rating
             record.sidecarChecked = true
             record.sidecarFingerprint = sidecarFingerprint
+            record.latitude = coordinate?.latitude
+            record.longitude = coordinate?.longitude
+            record.coordinatesChecked = true
             metadataRecords[photo.preview.path] = record
         } else if let capture = captures[photo.id] {
             metadataRecords[photo.preview.path] = MetadataRecord(fingerprint: fingerprint,
                                                                  rating: rating, capture: capture,
                                                                  label: labels[photo.id], flag: flags[photo.id],
                                                                  sidecarChecked: true,
-                                                                 sidecarFingerprint: sidecarFingerprint)
+                                                                 sidecarFingerprint: sidecarFingerprint,
+                                                                 latitude: coordinate?.latitude,
+                                                                 longitude: coordinate?.longitude,
+                                                                 coordinatesChecked: true)
         }
         saveMetadataCache()
     }
@@ -1321,6 +1816,7 @@ final class Library {
                     written.insert(url)
                     updateMetadataRecordAfterWrite(item, rating: value)
                     analyticsDirty = true
+                    footprintRevision += 1
                 } catch {
                     analyticsDirty = true
                     issue = "\(item.name) 星级写入失败。\n\(error.localizedDescription)"
@@ -1693,6 +2189,7 @@ final class Library {
         let id = photo.id
         workspace.transforms?[id.path] = nil
         workspace.addresses?[id.path] = nil
+        if workspace.coordinates?.removeValue(forKey: id.path) != nil { footprintRevision += 1 }
         captures[id] = nil
         annotations[id] = nil
         semanticVectors[id] = nil
@@ -1724,6 +2221,10 @@ final class Library {
         }
         if let address = workspace.addresses?.removeValue(forKey: old.id.path) {
             workspace.addresses?[new.id.path] = address
+        }
+        if let coordinate = workspace.coordinates?.removeValue(forKey: old.id.path) {
+            workspace.coordinates?[new.id.path] = coordinate
+            footprintRevision += 1
         }
         captures[new.id] = captures.removeValue(forKey: old.id)
         annotations[new.id] = annotations.removeValue(forKey: old.id)

@@ -29,6 +29,9 @@ struct MetadataRecord: Codable, Sendable {
     var sidecarChecked: Bool? = nil
     var sidecarFingerprint: FileFingerprint? = nil
     var burstID: URL? = nil
+    var latitude: Double? = nil
+    var longitude: Double? = nil
+    var coordinatesChecked: Bool? = nil
 }
 
 /// Persists EXIF/rating results keyed by path and file fingerprint so unchanged

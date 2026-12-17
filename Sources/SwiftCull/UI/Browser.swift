@@ -11,6 +11,7 @@ struct Browser: View {
     @Binding var inspector: Bool
     @ViewState private var hovering = false
     @ViewState private var searchExpanded = false
+    @ViewState private var footprintMounted = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("stripHeight") private var stripHeight = 74.0
@@ -26,6 +27,10 @@ struct Browser: View {
 
     private var sidebarAnimation: Animation? {
         reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0)
+    }
+
+    private var showsFootprintMap: Bool {
+        library.mode == .dashboard && library.showsFootprintMap
     }
 
     private var mainContent: some View {
@@ -56,25 +61,44 @@ struct Browser: View {
         }
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < min(440, max(220, folderWidth)) + 590 } action: { compact = $0 }
-        .navigationTitle(library.mode == .creation ? (studio.editing ? studio.project.kind.rawValue : "创作") : library.title)
+        .navigationTitle(library.mode == .dashboard && library.showsFootprintMap ? "足迹地图" : (library.mode == .creation ? (studio.editing ? studio.project.kind.rawValue : "创作") : library.title))
+        .overlay {
+            if footprintMounted {
+                FootprintView(library: library)
+                    .opacity(showsFootprintMap ? 1 : 0)
+                    .allowsHitTesting(showsFootprintMap)
+                    .accessibilityHidden(!showsFootprintMap)
+            }
+        }
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
+        }
+        .onAppear {
+            if showsFootprintMap { footprintMounted = true }
+        }
+        .onChange(of: library.showsFootprintMap) { _, shown in
+            if shown { footprintMounted = true }
         }
         .dropDestination(for: URL.self, isEnabled: library.canImport) { urls, _ in
             if library.mode == .creation {
                 studio.receive(urls, library: library)
                 return
             }
+            let gpx = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "gpx" }
+            if !gpx.isEmpty {
+                library.presentGPXMatch(urls: gpx)
+                return
+            }
             let folders = urls.filter {
                 $0.isFileURL && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
-            if folders.isEmpty { library.issue = "请拖入照片文件夹。" }
+            if folders.isEmpty { library.issue = "请拖入照片文件夹或 .gpx 轨迹文件。" }
             else { library.open(folders, recursive: recursive) }
         }
         .onDropSessionUpdated { session in
             hovering = session.phase == .entering || session.phase == .active
         }
-        .navigationSubtitle(compact ? "" : subtitle)
+        .navigationSubtitle(compact && !(library.mode == .dashboard && library.showsFootprintMap) ? "" : subtitle)
         .toolbar { tools }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .task {
@@ -113,6 +137,9 @@ struct Browser: View {
         .sheet(item: $library.addressRequest) { request in
             AddressSheet(library: library, targets: request.photos)
         }
+        .sheet(item: $library.gpxMatchRequest) { request in
+            GPXMatchSheet(library: library, request: request)
+        }
     }
 
     private var showsWorkspace: Bool {
@@ -129,6 +156,9 @@ struct Browser: View {
     private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
 
     private var subtitle: String {
+        if library.mode == .dashboard && library.showsFootprintMap {
+            return "已定位 \(library.footprintLocatedCount) / 共 \(library.allPhotos.count) 张"
+        }
         if library.mode == .creation {
             return studio.editing && !studio.project.photos.isEmpty ? "\(studio.project.photos.count) 张" : ""
         }
@@ -144,7 +174,11 @@ struct Browser: View {
         if library.mode == .creation {
             CreationPage(studio: studio, library: library, width: available)
         } else if library.mode == .dashboard {
-            AnalyticsDashboard(library: library)
+            if library.showsFootprintMap {
+                Color.clear
+            } else {
+                AnalyticsDashboard(library: library)
+            }
         } else if exportPage {
             ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
         } else if !showsWorkspace && library.mode != .quick && !library.inBin {
@@ -260,6 +294,13 @@ struct Browser: View {
                 Text("创作").tag(Library.Mode.creation)
                 Text("看板").tag(Library.Mode.dashboard)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
+            if library.mode == .dashboard && library.showsFootprintMap {
+                Button("返回看板", systemImage: "chevron.left") {
+                    library.showsFootprintMap = false
+                }
+                .labelStyle(.iconOnly)
+                .help("返回看板")
+            }
             if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
             }
@@ -276,17 +317,19 @@ struct Browser: View {
         if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
-                Button {
-                    library.showReport = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.richtext")
-                        Text("导出报告长图")
+                if !library.showsFootprintMap {
+                    Button {
+                        library.showReport = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.richtext")
+                            Text("导出报告长图")
+                        }
+                        .fixedSize()
                     }
-                    .fixedSize()
+                    .disabled(library.analyticsSnapshot == nil)
+                    .help("导出摄影复盘长图（PNG / 隔空投送）")
                 }
-                .disabled(library.analyticsSnapshot == nil)
-                .help("导出摄影复盘长图（PNG / 隔空投送）")
             }
         }
         if library.mode == .creation {

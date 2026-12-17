@@ -58,6 +58,16 @@ struct AnalyticsDashboard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        statsContent
+            .background(AnalyticsPalette.pageFill(colorScheme))
+            .sheet(isPresented: $library.showReport) {
+                if let snapshot = library.analyticsSnapshot {
+                    ReportSheet(library: library, snapshot: snapshot)
+                }
+            }
+    }
+
+    private var statsContent: some View {
         GeometryReader { proxy in
             ScrollView {
                 if let snapshot = library.analyticsSnapshot {
@@ -74,12 +84,6 @@ struct AnalyticsDashboard: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 320)
                 }
-            }
-            .background(AnalyticsPalette.pageFill(colorScheme))
-        }
-        .sheet(isPresented: $library.showReport) {
-            if let snapshot = library.analyticsSnapshot {
-                ReportSheet(library: library, snapshot: snapshot)
             }
         }
     }
@@ -105,7 +109,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(snapshot: snapshot)
+                    FootprintCard(snapshot: snapshot) { library.showsFootprintMap = true }
                         .frame(maxWidth: .infinity)
                     LensCard(snapshot: snapshot) { lens in
                         library.applyQuickFilter(PhotoFilter(lens: lens))
@@ -116,7 +120,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(snapshot: snapshot)
+                    FootprintCard(snapshot: snapshot) { library.showsFootprintMap = true }
                         .frame(maxWidth: .infinity)
                 }
                 LensCard(snapshot: snapshot) { lens in
@@ -124,7 +128,7 @@ struct AnalyticsDashboard: View {
                 }
             } else {
                 FocalViewfinderCard(snapshot: snapshot)
-                FootprintCard(snapshot: snapshot)
+                FootprintCard(snapshot: snapshot) { library.showsFootprintMap = true }
                 LensCard(snapshot: snapshot) { lens in
                     library.applyQuickFilter(PhotoFilter(lens: lens))
                 }
@@ -740,8 +744,43 @@ private struct FocalViewfinderCanvas: View {
 
 // MARK: - Footprint & map
 
+private struct FootprintMapEntryButton: View {
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "map")
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 26, height: 26)
+                .contentShape(.circle)
+        }
+        .buttonStyle(FootprintGhostButtonStyle(hovering: hovering, reduceMotion: reduceMotion))
+        .onHover { hovering = $0 }
+        .help("打开足迹地图")
+        .accessibilityLabel("打开足迹地图")
+    }
+}
+
+private struct FootprintGhostButtonStyle: ButtonStyle {
+    let hovering: Bool
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(configuration.isPressed ? Color.primary : (hovering ? Color.primary : Color.secondary))
+            .background(Color.primary.opacity(configuration.isPressed ? 0.18 : (hovering ? 0.09 : 0)),
+                        in: Circle())
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+    }
+}
+
 private struct FootprintCard: View {
     let snapshot: AnalyticsSnapshot
+    let onOpenMap: () -> Void
 
     var body: some View {
         DashboardCard(title: "拍摄足迹",
@@ -754,6 +793,11 @@ private struct FootprintCard: View {
                              provinces: snapshot.provinces,
                              cities: snapshot.cities)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            FootprintMapEntryButton(action: onOpenMap)
+                .padding(.top, 14)
+                .padding(.trailing, 14)
         }
     }
 }
