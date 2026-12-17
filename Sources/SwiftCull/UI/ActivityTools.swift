@@ -57,8 +57,34 @@ struct ActivityTools: ToolbarContent {
                 }
                 .disabled(!library.canRecomputeBursts)
                 Divider()
+                rawCleanupSection
+                Divider()
                 SettingsLink { Text("设置…") }
             }.help("更多选项")
+        }
+    }
+
+    @ViewBuilder
+    private var rawCleanupSection: some View {
+        let selected = library.selected
+        let filtered = library.filteredRAWTargets
+        let marked = library.markedRAWTargets
+        let one = library.lowStarRAWTargets(1)
+        let two = library.lowStarRAWTargets(2)
+        Section("仅清理 RAW") {
+            Button("仅清理当前照片的 RAW") {
+                if let selected { library.cleanupRAW([selected]) }
+            }.disabled(!library.canCleanupRAW || selected?.raw == nil)
+            if library.selecting {
+                Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
+                    .disabled(!library.canCleanupRAW || marked.isEmpty)
+            }
+            Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
+                .disabled(!library.canCleanupRAW || filtered.isEmpty)
+            Button("清理一星照片的 RAW（\(one.count) 张）") { library.cleanupRAW(one) }
+                .disabled(!library.canCleanupRAW || one.isEmpty)
+            Button("清理两星照片的 RAW（\(two.count) 张）") { library.cleanupRAW(two) }
+                .disabled(!library.canCleanupRAW || two.isEmpty)
         }
     }
 }

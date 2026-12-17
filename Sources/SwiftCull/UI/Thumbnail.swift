@@ -11,6 +11,8 @@ struct Thumbnail: View {
     let marked: Bool
     let rating: Int
     var burstCount: Int = 0
+    var burstExpanded = false
+    var onToggleBurst: (() -> Void)? = nil
     var colorLabel: PhotoColorLabel? = nil
     var flag: PhotoFlag? = nil
     var similarity: Float? = nil
@@ -18,7 +20,10 @@ struct Thumbnail: View {
     @ViewState private var thumbnail: CGImage?
 
     private var background: Color {
-        selected || marked
+        if let colorLabel {
+            return colorLabel.background(selected: selected || marked)
+        }
+        return selected || marked
             ? Color(.sRGB, red: 202/255, green: 202/255, blue: 203/255)
             : Color(.sRGB, red: 146/255, green: 146/255, blue: 145/255)
     }
@@ -79,21 +84,20 @@ struct Thumbnail: View {
                         .background(.black.opacity(0.45), in: .circle).padding(4)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if burstCount > 1 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "photo.stack")
-                        Text("\(burstCount)").monospacedDigit()
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(.black.opacity(0.72), in: .capsule)
-                    .padding(4)
-                    .accessibilityLabel("连拍 \(burstCount) 张")
-                }
-            }
             .contentShape(.rect)
+    }
+
+    private var burstBadge: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "photo.stack")
+            Text("\(burstCount)").monospacedDigit()
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .background(.black.opacity(0.72), in: .capsule)
+        .padding(4)
+        .accessibilityLabel(burstExpanded ? "折叠照片组，共 \(burstCount) 张" : "展开照片组，共 \(burstCount) 张")
     }
 
     private var accessibilityText: String {
@@ -106,11 +110,22 @@ struct Thumbnail: View {
     }
 
     var body: some View {
-        Button(action: action) { label(image: thumbnail) }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        ZStack(alignment: .bottomTrailing) {
+            Button(action: action) { label(image: thumbnail) }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            if burstCount > 1 {
+                if let onToggleBurst {
+                    Button(action: onToggleBurst) { burstBadge }
+                        .buttonStyle(.plain)
+                        .help(burstExpanded ? "折叠这组照片" : "展开查看全部 \(burstCount) 张照片")
+                } else {
+                    burstBadge
+                }
+            }
+        }
         .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
     }
 }

@@ -197,6 +197,7 @@ final class Library {
     private(set) var visualScores: [URL: Float] = [:]
     @ObservationIgnored private var visualReferenceVector: [Float]?
     @ObservationIgnored private var visualTask: Task<Void, Never>?
+    @ObservationIgnored private var visualAutoCompare = false
     private(set) var comparison: PhotoComparison?
     var comparing: Bool { comparison != nil }
     @ObservationIgnored private var lastSearchRebuild: ContinuousClock.Instant?
@@ -1754,6 +1755,7 @@ final class Library {
             issue = "没有足够的相似照片可供对比。"
             return
         }
+        visualAutoCompare = true
         let base = pinned ?? visualReference ?? unique.first
         startComparison(unique, source: .visualSimilarity, pinned: base)
     }
@@ -1831,6 +1833,7 @@ final class Library {
     }
 
     func exitComparison() {
+        if comparison?.source == .visualSimilarity { visualAutoCompare = false }
         comparison = nil
     }
 
@@ -1898,6 +1901,7 @@ final class Library {
         visualTask?.cancel()
         visualTask = nil
         clearVisualState()
+        comparison = nil
         if !searchQuery.isEmpty { searchQuery = "" }
         if filter.active { filter = PhotoFilter() }
 
@@ -1910,6 +1914,7 @@ final class Library {
             semanticVectors[photo.id] = vector
             visualReference = photo
             visualReferenceVector = vector
+            visualAutoCompare = true
             refreshVisualMatches(keeping: nil, fallback: 0)
             return
         }
@@ -1920,6 +1925,7 @@ final class Library {
         }
 
         visualReference = photo
+        visualAutoCompare = true
         visualSearching = true
         visualResults = []
         visualScores = [:]
@@ -1934,6 +1940,7 @@ final class Library {
                 self.visualTask = nil
                 self.visualSearching = false
                 self.visualReference = nil
+                self.visualAutoCompare = false
                 self.issue = "无法读取这张照片的缩略图来生成视觉特征。"
                 self.rebuild(keeping: self.selected?.id, fallback: self.index)
                 return
@@ -1946,6 +1953,7 @@ final class Library {
             guard let embedded, embedded.count == expectedDimension else {
                 self.visualSearching = false
                 self.visualReference = nil
+                self.visualAutoCompare = false
                 self.issue = "这张照片的 SigLIP 2 视觉特征生成失败。"
                 self.rebuild(keeping: self.selected?.id, fallback: self.index)
                 return
@@ -1958,7 +1966,8 @@ final class Library {
     }
 
     func setVisualThreshold(_ value: Float) {
-        let clamped = min(1, max(0, value))
+        let clamped = min(VisualSimilarity.maximumThreshold,
+                          max(VisualSimilarity.minimumThreshold, value))
         guard clamped != visualThreshold else { return }
         visualThreshold = clamped
         guard visualSearchActive else { return }
@@ -1994,8 +2003,10 @@ final class Library {
         visualReference = nil
         visualReferenceVector = nil
         visualSearching = false
+        visualAutoCompare = false
         visualResults = []
         visualScores = [:]
+        if comparison?.source == .visualSimilarity { comparison = nil }
     }
 
     private func refreshVisualMatches(keeping id: URL? = nil, fallback: Int = 0,
@@ -2020,7 +2031,40 @@ final class Library {
         let byID = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
         visualScores = Dictionary(uniqueKeysWithValues: ranked.map { ($0.url, $0.score) })
         visualResults = ranked.compactMap { byID[$0.url] }
+        syncVisualComparison()
         if shouldRebuild { rebuild(keeping: id, fallback: fallback) }
+    }
+
+    /// Keeps the temporary comparison in sync when the visual threshold changes,
+    /// always pinning the original reference photo to the left pane.
+    private func syncVisualComparison() {
+        guard visualSearchActive, let reference = visualReference else { return }
+        let pool = Self.uniquePhotos([reference] + visualResults)
+        let existing = comparison
+        if var state = existing, state.source == .visualSimilarity {
+            guard pool.count >= 2 else {
+                comparison = nil
+                return
+            }
+            let currentCandidate = state.photos.first(where: { $0.id != reference.id })?.id
+            state.pool = pool
+            state.pinned = reference.id
+            let rest = pool.filter { $0.id != reference.id }
+            if let currentCandidate,
+               let position = rest.firstIndex(where: { $0.id == currentCandidate }) {
+                state.cursor = position
+            } else if !rest.isEmpty {
+                state.cursor = ((state.cursor % rest.count) + rest.count) % rest.count
+            } else {
+                state.cursor = 0
+            }
+            state.kept.formIntersection(Set(pool.map(\.id)))
+            state.count = min(max(2, state.count), min(4, pool.count))
+            comparison = state
+            refreshComparisonPhotos()
+        } else if existing == nil, visualAutoCompare, pool.count >= 2 {
+            startComparison(pool, source: .visualSimilarity, pinned: reference)
+        }
     }
 
     func searchIndexUsage() async -> (count: Int, bytes: Int64) {

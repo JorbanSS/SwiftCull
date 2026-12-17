@@ -21,13 +21,15 @@ struct FolderList: View {
             Section {
                 Button {
                     library.showCard = true
-                } label: { Label("拷卡…", systemImage: "sdcard") }
+                } label: { SidebarRowLabel("拷卡…", icon: "sdcard") }
                 ForEach(library.card.devices) { device in
                     Button {
                         if !library.card.copying { library.card.scan(device) }
                         library.showCard = true
                     } label: {
-                        Label(device.name, systemImage: device.kind == .camera ? "camera" : "externaldrive").lineLimit(1)
+                        SidebarRowLabel(device.name,
+                                        icon: device.kind == .camera ? "camera" : "externaldrive")
+                            .lineLimit(1)
                     }.help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
                 }
             } header: { Text("设备") }
@@ -47,7 +49,8 @@ struct FolderList: View {
                             while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
                             library.chooseFolder()
                         }
-                    }.help("添加文件夹 ⌘O")
+                    }
+                    .help("添加文件夹 ⌘O")
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
@@ -77,15 +80,35 @@ struct FolderList: View {
 
     private var sortMenu: some View {
         Menu {
-            Picker("排序依据", selection: $sortField) {
-                ForEach(FolderSortField.allCases) { field in
-                    Text(field.title).tag(field.rawValue)
+            ForEach(FolderSortField.allCases) { field in
+                Button {
+                    sortField = field.rawValue
+                } label: {
+                    if sortField == field.rawValue {
+                        Label(field.title, systemImage: "checkmark")
+                    } else {
+                        Text(field.title)
+                    }
                 }
             }
             Divider()
-            Picker("排列顺序", selection: $sortDescending) {
-                Text("升序").tag(false)
-                Text("倒序").tag(true)
+            Button {
+                sortDescending = false
+            } label: {
+                if !sortDescending {
+                    Label("升序", systemImage: "checkmark")
+                } else {
+                    Text("升序")
+                }
+            }
+            Button {
+                sortDescending = true
+            } label: {
+                if sortDescending {
+                    Label("倒序", systemImage: "checkmark")
+                } else {
+                    Text("倒序")
+                }
             }
         } label: {
             Label("文件夹排序", systemImage: "arrow.up.arrow.down")
@@ -100,7 +123,7 @@ struct FolderList: View {
                             selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Label(title, systemImage: icon)
+                SidebarRowLabel(title, icon: icon)
                 Spacer()
                 Text(usage.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
             }.contentShape(.rect)
@@ -111,9 +134,28 @@ struct FolderList: View {
 
     private func selectionBackground(_ selected: Bool) -> some View {
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+            .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.clear)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
+    }
+}
+
+private struct SidebarRowLabel: View {
+    let title: String
+    let icon: String
+
+    init(_ title: String, icon: String) {
+        self.title = title
+        self.icon = icon
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 18)
+            Text(title)
+        }
     }
 }
 
@@ -139,7 +181,7 @@ private struct FolderBranch: View {
         }.listRowSeparator(.hidden)
         .listRowBackground(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.24) : Color.clear)
+                .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.clear)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
         )
@@ -152,7 +194,7 @@ private struct FolderBranch: View {
         let usage = library.storage.folders[url] ?? .init()
         return Button { library.browse(folder) } label: {
             HStack {
-                Label(url.lastPathComponent, systemImage: offline ? "exclamationmark.triangle" : "folder")
+                SidebarRowLabel(url.lastPathComponent, icon: offline ? "exclamationmark.triangle" : "folder")
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text(offline ? "不可用" : usage.count.formatted()).foregroundStyle(.secondary).monospacedDigit()

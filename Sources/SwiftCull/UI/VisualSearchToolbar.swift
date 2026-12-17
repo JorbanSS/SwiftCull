@@ -6,8 +6,8 @@ struct VisualSearchToolbar: View {
     let library: Library
 
     private var thresholdBinding: Binding<Double> {
-        Binding(get: { Double(library.visualThreshold) },
-                set: { library.setVisualThreshold(Float($0)) })
+        Binding(get: { VisualSimilarity.position(forThreshold: library.visualThreshold) },
+                set: { library.setVisualThreshold(VisualSimilarity.threshold(atPosition: $0)) })
     }
 
     var body: some View {
@@ -30,25 +30,15 @@ struct VisualSearchToolbar: View {
                 .foregroundStyle(.secondary)
                 .fixedSize()
             Slider(value: thresholdBinding, in: 0...1, step: 0.01)
-                .frame(width: 96)
+                .frame(width: 110)
                 .controlSize(.small)
-                .help("只显示余弦相似度不低于该阈值的照片")
+                .help("只显示余弦相似度不低于该阈值的照片（对数刻度，最低 \(String(format: "%.2f", VisualSimilarity.minimumThreshold))）")
                 .accessibilityLabel("视觉相似度阈值")
-            Button("对比相似照片", systemImage: "rectangle.split.2x1") {
-                library.startVisualComparison()
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .disabled(library.visualResults.isEmpty)
-            .help("固定基准照片，在预览页依次替换对比相似照片")
-            .accessibilityLabel("对比相似照片")
-            Button("关闭视觉相似搜索", systemImage: "xmark.circle.fill") {
+            Button("取消") {
                 library.clearSearch()
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
             .help("关闭视觉相似搜索")
-            .accessibilityLabel("关闭视觉相似搜索")
+            .accessibilityLabel("取消视觉相似搜索")
         }
         .fixedSize(horizontal: true, vertical: false)
     }

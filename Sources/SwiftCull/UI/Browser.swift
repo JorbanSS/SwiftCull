@@ -8,10 +8,12 @@ struct Browser: View {
     @AppStorage("folderWidth") private var folderWidth = 272.0
     @ViewState private var compact = false
     @ViewState private var hovering = false
+    @ViewState private var searchExpanded = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("animateDeletion") private var animate = true
     @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage("stripHeight") private var stripHeight = 74.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct LoadKey: Equatable {
@@ -20,6 +22,10 @@ struct Browser: View {
         var revision: Int
         var grid: Bool
         var mode: Library.Mode
+    }
+
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0)
     }
 
     private var mainContent: some View {
@@ -36,8 +42,8 @@ struct Browser: View {
                 mainContent
             } else {
                 mainContent
-                    .searchable(text: $library.searchQuery, placement: .toolbar,
-                                prompt: "描述画面、场景、文字或日期")
+                    .searchable(text: $library.searchQuery, isPresented: $searchExpanded,
+                                placement: .toolbar, prompt: "描述画面、场景、文字或日期")
             }
         }
         .frame(minWidth: 680, minHeight: 490)
@@ -67,6 +73,12 @@ struct Browser: View {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
+        .onChange(of: library.searchQuery) { _, value in
+            if !value.isEmpty { searchExpanded = true }
+        }
+        .onChange(of: library.searchActive) { _, active in
+            if !active && library.searchQuery.isEmpty { searchExpanded = false }
+        }
         .alert("操作未完成", isPresented: Binding(
             get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
         ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
@@ -165,11 +177,19 @@ struct Browser: View {
         let frame = library.selected.flatMap { previewID == $0.id ? preview : library.cache.cached($0.id) }
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if foldersVisible {
-                    FolderList(library: library).frame(width: leftWidth)
-                    Divider().overlay {
-                        ResizeEdge(value: $folderWidth, range: 220...leftMax, initial: 272, leading: true).frame(width: 10)
-                    }.zIndex(1)
+                if library.mode == .quick {
+                    HStack(spacing: 0) {
+                        FolderList(library: library).frame(width: leftWidth)
+                        Divider().overlay {
+                            ResizeEdge(value: $folderWidth, range: 220...leftMax, initial: 272, leading: true).frame(width: 10)
+                        }.zIndex(1)
+                    }
+                    .frame(width: foldersVisible ? leftWidth + 1 : 0, alignment: .leading)
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .opacity(foldersVisible ? 1 : 0)
+                    .allowsHitTesting(foldersVisible)
+                    .accessibilityHidden(!foldersVisible)
                 }
                 ZStack {
                     if library.comparing {
@@ -191,34 +211,52 @@ struct Browser: View {
                 }
                 .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
-                if showInfo {
-                    Divider().overlay {
-                        ResizeEdge(value: $inspectorWidth, range: 310...maxWidth, initial: 354).frame(width: 10)
-                    }.zIndex(1)
-                    ZStack {
-                        if let photo = library.selected {
-                            Inspector(library: library, photo: photo, preview: frame)
-                        } else {
-                            Text("无照片信息").foregroundStyle(.secondary)
+                if showsWorkspace {
+                    HStack(spacing: 0) {
+                        Divider().overlay {
+                            ResizeEdge(value: $inspectorWidth, range: 310...maxWidth, initial: 354).frame(width: 10)
+                        }.zIndex(1)
+                        ZStack {
+                            if let photo = library.selected {
+                                Inspector(library: library, photo: photo, preview: frame)
+                            } else {
+                                Text("无照片信息").foregroundStyle(.secondary)
+                            }
                         }
+                        .frame(width: width).frame(maxHeight: .infinity)
+                        .clipped()
                     }
-                    .frame(width: width).frame(maxHeight: .infinity)
+                    .frame(width: showInfo ? width + 1 : 0, alignment: .trailing)
+                    .frame(maxHeight: .infinity)
                     .clipped()
+                    .opacity(showInfo ? 1 : 0)
+                    .allowsHitTesting(showInfo)
+                    .accessibilityHidden(!showInfo)
                 }
             }
             .clipped()
+            .animation(sidebarAnimation, value: showFolders)
+            .animation(sidebarAnimation, value: library.showInspector)
             if showsWorkspace {
                 Divider()
                 Controls(library: library, grid: false)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .top) {
-                        if library.showFilmstrip { StripHandle().frame(height: 10).offset(y: -5) }
+                        if library.showFilmstrip {
+                            StripHandle().frame(height: 10).offset(y: -5)
+                                .transition(.opacity)
+                        }
                     }
-            }
-            if showsWorkspace && library.showFilmstrip {
-                Filmstrip(library: library, grid: false, inspectorWidth: showInfo ? width : 0, folderWidth: foldersVisible ? leftWidth : 0)
+                Filmstrip(library: library, grid: false, inspectorWidth: showInfo ? width : 0,
+                          folderWidth: foldersVisible ? leftWidth : 0)
+                    .frame(height: library.showFilmstrip ? stripHeight + 12 : 0, alignment: .bottom)
+                    .clipped()
+                    .opacity(library.showFilmstrip ? 1 : 0)
+                    .allowsHitTesting(library.showFilmstrip)
+                    .accessibilityHidden(!library.showFilmstrip)
             }
         }
+        .animation(sidebarAnimation, value: library.showFilmstrip)
     }
 
     private func stage(_ photo: Photo, frame: Preview?) -> some View {
@@ -266,8 +304,10 @@ struct Browser: View {
         }.sharedBackgroundVisibility(.visible)
         if library.mode == .quick && !compact {
             ToolbarItem(placement: .navigation) {
-                Button("文件夹", systemImage: "sidebar.left") { showFolders.toggle() }
-                    .help("显示或隐藏文件夹侧栏")
+                Button("文件夹", systemImage: "sidebar.left") {
+                    withAnimation(sidebarAnimation) { showFolders.toggle() }
+                }
+                .help("显示或隐藏文件夹侧栏")
             }
         }
         if library.mode == .dashboard {
@@ -313,15 +353,22 @@ struct Browser: View {
             if library.quick || library.inBin { ToolbarSpacer(.fixed, placement: .primaryAction) }
             ToolbarItemGroup(placement: .primaryAction) {
                 if !library.quick && !library.inBin { ActivityStatus(library: library) }
-                Button("缩略图", systemImage: "rectangle.split.3x1") { library.showFilmstrip.toggle() }
-                    .help("切换缩略图 ⌘T")
-                Button("照片信息", systemImage: "sidebar.right") {
-                    if compact && library.mode == .quick && showFolders {
-                        showFolders = false
-                        library.showInspector = true
-                    } else { library.showInspector.toggle() }
+                Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
+                    withAnimation(sidebarAnimation) { library.showFilmstrip.toggle() }
                 }
-                    .help("切换照片信息 ⌘I")
+                .help("切换缩略图 ⌘T")
+                Button("照片信息", systemImage: "sidebar.right") {
+                    withAnimation(sidebarAnimation) {
+                        if compact && library.mode == .quick && showFolders {
+                            showFolders = false
+                            library.showInspector = true
+                        } else {
+                            library.showInspector.toggle()
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+                .help("切换照片信息 ⌘I")
             }
         }
         if library.grid && !library.inBin && library.folders.isEmpty {

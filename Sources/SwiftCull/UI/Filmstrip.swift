@@ -144,6 +144,10 @@ private struct ThumbnailRows: View {
                       marked: library.marked.contains(item.id),
                       rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
                       burstCount: library.burstBadge(for: item) ?? 0,
+                      burstExpanded: library.burstGroup(for: item).map { library.isBurstExpanded($0.id) } ?? false,
+                      onToggleBurst: library.burstCollapseApplies && library.burstGroup(for: item) != nil
+                          ? { if let group = library.burstGroup(for: item) { library.toggleBurst(group.id) } }
+                          : nil,
                       colorLabel: library.labels[item.id],
                       flag: library.flags[item.id],
                       similarity: library.visualSearchActive ? library.visualScores[item.id] : nil) {

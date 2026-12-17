@@ -13,14 +13,13 @@ struct Controls: View {
                     selection
                     editing
                     Spacer(minLength: 0)
-                    rawCleanup
                     FilterPanel(library: library)
                 }
                 VStack(spacing: 6) {
                     if library.selecting { selection }
                     ViewThatFits(in: .horizontal) {
-                        HStack { editing; Spacer(); rawCleanup; FilterPanel(library: library) }
-                        VStack(spacing: 4) { editing; rawCleanup; FilterPanel(library: library) }
+                        HStack { editing; Spacer(); FilterPanel(library: library) }
+                        VStack(spacing: 4) { editing; FilterPanel(library: library) }
                     }
                 }
             }
@@ -117,35 +116,6 @@ struct Controls: View {
         .help("设置 Lightroom 兼容旗标（xmpDM:pick）")
     }
 
-    private var rawCleanup: some View {
-        let selected = library.selected
-        let filtered = library.filteredRAWTargets
-        let marked = library.markedRAWTargets
-        let one = library.lowStarRAWTargets(1)
-        let two = library.lowStarRAWTargets(2)
-        return Menu {
-            Button("仅清理当前照片的 RAW") {
-                if let selected { library.cleanupRAW([selected]) }
-            }.disabled(selected?.raw == nil)
-            if library.selecting {
-                Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
-                    .disabled(marked.isEmpty)
-            }
-            Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
-                .disabled(filtered.isEmpty)
-            Divider()
-            Button("清理一星照片的 RAW（\(one.count) 张）") { library.cleanupRAW(one) }
-                .disabled(one.isEmpty)
-            Button("清理两星照片的 RAW（\(two.count) 张）") { library.cleanupRAW(two) }
-                .disabled(two.isEmpty)
-        } label: {
-            Label("仅清理 RAW", systemImage: "trash.slash")
-        }
-        .controlSize(.small)
-        .help("把配对照片中的 RAW 移入回收站，保留 JPEG")
-        .disabled(!library.canCleanupRAW)
-    }
-
     @ViewBuilder
     private var editing: some View {
         if grid {
@@ -154,14 +124,6 @@ struct Controls: View {
             HStack(spacing: 8) {
                 Stepper("每行 \(visible) 张", value: Binding(get: { visible }, set: { columns = $0 }), in: 1...maximum)
                     .monospacedDigit().fixedSize().controlSize(.small).help("调整每行照片数量，窄窗口会自动减少列数")
-                if let group = library.burstGroup(for: library.selected), library.burstCollapseApplies {
-                    Button(library.isBurstExpanded(group.id) ? "折叠连拍" : "展开连拍（\(group.count) 张）",
-                           systemImage: "photo.stack") {
-                        library.toggleBurst(group.id)
-                    }
-                    .controlSize(.small)
-                    .help(library.isBurstExpanded(group.id) ? "折叠这组连拍" : "展开查看全部 \(group.count) 张连拍")
-                }
                 labelMenu
                 flagMenu
             }

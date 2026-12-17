@@ -33,4 +33,17 @@ extension PhotoColorLabel {
         case .purple: .purple
         }
     }
+
+    /// Muted label tint with the same brightness as the neutral thumbnail backdrop.
+    func background(selected: Bool) -> Color {
+        let hue: Double = switch self {
+        case .red: 0.0
+        case .yellow: 0.14
+        case .green: 0.38
+        case .blue: 0.60
+        case .purple: 0.78
+        }
+        let brightness = selected ? 202.0 / 255.0 : 146.0 / 255.0
+        return Color(hue: hue, saturation: 0.32, brightness: brightness)
+    }
 }

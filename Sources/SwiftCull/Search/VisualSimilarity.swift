@@ -9,6 +9,24 @@ struct VisualSimilarityHit: Equatable, Sendable {
 enum VisualSimilarity {
     static let absoluteFloor: Float = 0.55
     static let relativeCutoff: Float = 0.70
+    static let minimumThreshold: Float = absoluteFloor
+    static let maximumThreshold: Float = 1
+
+    /// Maps a 0...1 slider position onto a logarithmic similarity threshold.
+    static func threshold(atPosition position: Double) -> Float {
+        let position = min(1, max(0, position))
+        let lower = Double(minimumThreshold)
+        let upper = Double(maximumThreshold)
+        return Float(lower * pow(upper / lower, position))
+    }
+
+    /// Inverse of `threshold(atPosition:)`, clamped to the supported range.
+    static func position(forThreshold threshold: Float) -> Double {
+        let clamped = Double(min(maximumThreshold, max(minimumThreshold, threshold)))
+        let lower = Double(minimumThreshold)
+        let upper = Double(maximumThreshold)
+        return log(clamped / lower) / log(upper / lower)
+    }
 
     static func cutoff(top: Float,
                        floor: Float = absoluteFloor,

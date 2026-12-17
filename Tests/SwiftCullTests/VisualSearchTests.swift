@@ -64,6 +64,19 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     #expect(thresholded.map(\.url) == [d, a])
 }
 
+@Test func visualThresholdUsesLogarithmicSliderMapping() {
+    let minimum = VisualSimilarity.minimumThreshold
+    #expect(abs(VisualSimilarity.threshold(atPosition: 0) - minimum) < 0.0001)
+    #expect(abs(VisualSimilarity.threshold(atPosition: 1) - 1) < 0.0001)
+    #expect(abs(Double(VisualSimilarity.threshold(atPosition: 0.5)) - sqrt(Double(minimum))) < 0.001)
+    for position in [0.0, 0.2, 0.5, 0.8, 1.0] {
+        let threshold = VisualSimilarity.threshold(atPosition: position)
+        #expect(abs(VisualSimilarity.position(forThreshold: threshold) - position) < 0.001)
+    }
+    #expect(VisualSimilarity.position(forThreshold: 0.01) == 0)
+    #expect(VisualSimilarity.position(forThreshold: 2) == 1)
+}
+
 @Test @MainActor func libraryFindsVisuallySimilarPhotosAcrossFolders() async throws {
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
         .appending(path: "SwiftCullVisual-\(UUID())", directoryHint: .isDirectory)
@@ -114,12 +127,25 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     #expect(library.exportPhotos.map(\.id) == [photoB.id])
     let score = try #require(library.visualScores[photoB.id])
     #expect(score > 0.99)
+    // Visual search immediately opens the comparison page with the reference on the left.
+    #expect(library.comparing)
+    #expect(library.comparison?.source == .visualSimilarity)
+    #expect(library.comparison?.pinned == photoA.id)
+    #expect(library.comparison?.photos.first?.id == photoA.id)
+    #expect(library.comparison?.photos.last?.id == photoB.id)
 
     library.setVisualThreshold(0.999)
     #expect(library.visualThreshold == 0.999)
     #expect(library.items.isEmpty)
+    #expect(!library.comparing)
     library.setVisualThreshold(0.99)
+    #expect(library.visualThreshold == 0.99)
     #expect(library.items.map(\.id) == [photoB.id])
+    #expect(library.comparing)
+    #expect(library.comparison?.photos.first?.id == photoA.id)
+    library.setVisualThreshold(0.1)
+    #expect(library.visualThreshold == VisualSimilarity.minimumThreshold)
+    library.setVisualThreshold(0.99)
 
     library.clearSearch()
     #expect(!library.visualSearchActive)
