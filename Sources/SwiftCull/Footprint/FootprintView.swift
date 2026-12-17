@@ -12,8 +12,7 @@ struct FootprintView: View {
     @ViewState private var selectedClusterIDs = Set<URL>()
     @ViewState private var focusTrackID: UUID?
     @ViewState private var focusToken = 0
-    @ViewState private var usesSatellite = false
-    @ViewState private var exporting = false
+    @ViewState private var busyText: String?
     @ViewState private var exportIssue: String?
     @ViewState private var viewportSize = CGSize(width: 1600, height: 1100)
 
@@ -31,7 +30,7 @@ struct FootprintView: View {
         ZStack {
             FootprintMKMapView(entries: display.entries, tracks: library.gpxTracks,
                                showTracks: showTracks, focusTrackID: focusTrackID,
-                               focusToken: focusToken, usesSatellite: usesSatellite,
+                               focusToken: focusToken,
                                initialCamera: library.footprintMapCamera,
                                onCameraChange: { library.footprintMapCamera = $0 },
                                cache: library.cache, library: library,
@@ -65,10 +64,10 @@ struct FootprintView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: colorScheme == .dark ? .windowBackgroundColor : .underPageBackgroundColor))
         .overlay(alignment: .bottomLeading) {
-            if exporting {
+            if let busyText {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在导出地图…").font(.callout)
+                    Text(busyText).font(.callout)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .glassEffect(.regular, in: Capsule())
@@ -76,7 +75,7 @@ struct FootprintView: View {
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
-        .alert("导出未完成", isPresented: Binding(
+        .alert("操作未完成", isPresented: Binding(
             get: { exportIssue != nil }, set: { if !$0 { exportIssue = nil } }
         )) {
             Button("好") { exportIssue = nil }
@@ -101,38 +100,23 @@ struct FootprintView: View {
     private var mapToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
-                usesSatellite.toggle()
+                beginShare()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: usesSatellite ? "map.fill" : "globe.americas.fill")
-                    Text(usesSatellite ? "标准地图" : "卫星图")
-                }
-                .fixedSize()
+                Label("分享", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
             }
-            .help(usesSatellite ? "切换回标准地图" : "切换到卫星地图")
-            .accessibilityLabel(usesSatellite ? "切换回标准地图" : "切换到卫星地图")
+            .disabled(busyText != nil || currentEntries.isEmpty)
+            .help("分享当前地图视图")
             Button {
-                beginExport()
+                beginDownload()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.and.arrow.up")
-                    Text("导出这张图")
-                }
-                .fixedSize()
+                Label("下载", systemImage: "arrow.down.circle").labelStyle(.iconOnly)
             }
-            .disabled(exporting || currentEntries.isEmpty)
-            .help("将当前地图视图导出为 PNG")
+            .disabled(busyText != nil || currentEntries.isEmpty)
+            .help("将当前地图视图下载为 PNG")
         }
     }
 
-    private func beginExport() {
-        let entries = currentEntries
-        guard !exporting, !entries.isEmpty else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "SwiftCull-足迹地图.png"
-        panel.prompt = "导出"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+    private func mapPNG(entries: [FootprintPhoto]) async throws -> Data {
         let region: MKCoordinateRegion
         if let camera = library.footprintMapCamera {
             region = MKCoordinateRegion(
@@ -146,19 +130,57 @@ struct FootprintView: View {
         let size = viewportSize.width > 0 && viewportSize.height > 0
             ? viewportSize : CGSize(width: 1600, height: 1100)
         let tracks = showTracks ? library.gpxTracks : []
-        let satellite = usesSatellite
-        exporting = true
+        return try await FootprintExport.pngData(
+            region: region, viewSize: size, entries: entries, tracks: tracks,
+            cache: library.cache)
+    }
+
+    private func beginDownload() {
+        let entries = currentEntries
+        guard busyText == nil, !entries.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "SwiftCull-足迹地图.png"
+        panel.prompt = "下载"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        busyText = "正在下载地图…"
         Task {
-            defer { exporting = false }
+            defer { busyText = nil }
             do {
-                let data = try await FootprintExport.pngData(
-                    region: region, viewSize: size, entries: entries, tracks: tracks,
-                    cache: library.cache, usesSatellite: satellite)
+                let data = try await mapPNG(entries: entries)
                 try await Task.detached(priority: .userInitiated) {
                     try data.write(to: destination, options: .atomic)
                 }.value
             } catch {
-                exportIssue = "无法导出地图：\(error.localizedDescription)"
+                exportIssue = "无法下载地图：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func beginShare() {
+        let entries = currentEntries
+        guard busyText == nil, !entries.isEmpty else { return }
+        busyText = "正在准备分享…"
+        Task {
+            let folder = FileManager.default.temporaryDirectory
+                .appending(path: "SwiftCull-Share-\(UUID().uuidString)", directoryHint: .isDirectory)
+            let file = folder.appending(path: "SwiftCull-足迹地图.png")
+            do {
+                let data = try await mapPNG(entries: entries)
+                try await Task.detached(priority: .userInitiated) {
+                    let fm = FileManager.default
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try data.write(to: file, options: .atomic)
+                }.value
+                busyText = nil
+                if !ShareService.shared.present([file], cleanup: folder) {
+                    try? FileManager.default.removeItem(at: folder)
+                    exportIssue = "无法打开分享面板。"
+                }
+            } catch {
+                busyText = nil
+                try? FileManager.default.removeItem(at: folder)
+                exportIssue = "无法分享地图：\(error.localizedDescription)"
             }
         }
     }

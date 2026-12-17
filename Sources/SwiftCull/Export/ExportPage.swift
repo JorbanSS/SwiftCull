@@ -16,7 +16,7 @@ struct ExportPage: View {
     @ViewState private var total = 0
     @ViewState private var job: Task<Void, Never>?
     @ViewState private var report: PhotoExporter.Report?
-    @ViewState private var isAirDrop = false
+    @ViewState private var isShare = false
     @ViewState private var error: String?
 
     private struct Request: Equatable {
@@ -58,7 +58,7 @@ struct ExportPage: View {
                 result(report).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if library.exporting {
                 ProgressView(value: Double(done), total: Double(max(1, total))) {
-                    Text(isAirDrop ? "正在准备隔空投送 \(done) / \(total) 张" : "正在导出 \(done) / \(total) 张")
+                    Text(isShare ? "正在准备分享 \(done) / \(total) 张" : "正在导出 \(done) / \(total) 张")
                         .monospacedDigit()
                 }.frame(maxWidth: 420).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -73,10 +73,10 @@ struct ExportPage: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(library: library)
                 if report == nil && !library.exporting {
-                    Button("隔空投送…", systemImage: "dot.radiowaves.left.and.right", action: startAirDrop)
-                        .help("按当前设置隔空投送").disabled(!canExport)
-                    Button("导出 \(selection.count) 张…", systemImage: "square.and.arrow.up", action: start)
-                        .help("选择文件夹并导出 \(selection.count) 张照片").disabled(!canExport)
+                    Button("分享…", systemImage: "square.and.arrow.up", action: startShare)
+                        .help("按当前设置分享").disabled(!canExport)
+                    Button("下载 \(selection.count) 张…", systemImage: "arrow.down.circle", action: start)
+                        .help("选择文件夹并下载 \(selection.count) 张照片").disabled(!canExport)
                 }
                 ActivityMoreMenu(library: library)
             }
@@ -275,7 +275,7 @@ struct ExportPage: View {
         HStack {
             Spacer()
             if report != nil {
-                if let destination, !isAirDrop {
+                if let destination, !isShare {
                     Button("打开输出文件夹") { NSWorkspace.shared.open(destination) }
                 }
                 Button("完成") { self.report = nil; error = nil; done = 0 }.keyboardShortcut(.defaultAction)
@@ -288,11 +288,11 @@ struct ExportPage: View {
     private func result(_ report: PhotoExporter.Report) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(resultTitle(report)).font(.headline)
-            if isAirDrop && report.cancelled {
+            if isShare && report.cancelled {
                 Text("已停止导出，没有发送文件。")
-            } else if isAirDrop && report.files == 0 {
-                Text("没有可隔空投送的文件。")
-            } else if isAirDrop {
+            } else if isShare && report.files == 0 {
+                Text("没有可分享的文件。")
+            } else if isShare {
                 Text("已准备 \(report.files) 个文件。")
             } else {
                 Text("成功导出 \(report.completed) 张照片，共 \(report.files) 个文件。")
@@ -311,11 +311,11 @@ struct ExportPage: View {
 
     private func resultTitle(_ report: PhotoExporter.Report) -> String {
         if report.cancelled {
-            return isAirDrop ? "已停止，未打开隔空投送" : "已停止，保留已导出的文件。"
+            return isShare ? "已停止，未打开分享面板" : "已停止，保留已导出的文件。"
         }
-        if isAirDrop {
-            if report.files == 0 { return "没有可隔空投送的文件" }
-            return "未能打开隔空投送"
+        if isShare {
+            if report.files == 0 { return "没有可分享的文件" }
+            return "未能打开分享面板"
         }
         return "导出结束"
     }
@@ -326,11 +326,11 @@ struct ExportPage: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "导出"
+        panel.prompt = "下载"
         FolderPanelMemory.configure(panel)
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         FolderPanelMemory.remember(folder)
-        isAirDrop = false
+        isShare = false
         error = nil
         destination = folder
         let photos = selection
@@ -353,10 +353,10 @@ struct ExportPage: View {
         }
     }
 
-    private func startAirDrop() {
+    private func startShare() {
         guard canExport else { return }
         let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appending(path: "SwiftCull-AirDrop-\(UUID().uuidString)",
+        let folder = fm.temporaryDirectory.appending(path: "SwiftCull-Share-\(UUID().uuidString)",
                                                         directoryHint: .isDirectory)
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -364,7 +364,7 @@ struct ExportPage: View {
             self.error = "无法创建临时导出目录：\(error.localizedDescription)"
             return
         }
-        isAirDrop = true
+        isShare = true
         error = nil
         destination = nil
         let photos = selection
@@ -391,25 +391,25 @@ struct ExportPage: View {
             guard !files.isEmpty else {
                 library.exporting = false
                 report = result
-                error = "没有可隔空投送的文件。"
+                error = "没有可分享的文件。"
                 try? fm.removeItem(at: folder)
                 return
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(120))
                 library.exporting = false
-                let started = AirDropSharer.shared.share(files, cleanup: folder) { [weak library = self.library] in
+                let started = ShareService.shared.present(files, cleanup: folder) { [weak library = self.library] in
                     library?.recordExport(originalBytes: result.sourceBytes, exportedBytes: result.bytes,
-                                          photos: result.completed, destination: "隔空投送")
+                                          photos: result.completed, destination: "分享")
                     library?.recordExported(result.completedPhotos)
                 }
                 if started {
                     if !result.failures.isEmpty {
-                        library.issue = "\(result.failures.count) 张照片未能准备隔空投送。\n"
+                        library.issue = "\(result.failures.count) 张照片未能准备分享。\n"
                             + result.failures.prefix(3).joined(separator: "\n")
                     }
                 } else {
-                    library.issue = "无法打开隔空投送，请确认已开启 Wi-Fi 和蓝牙。"
+                    library.issue = "无法打开分享面板。"
                 }
             }
         }

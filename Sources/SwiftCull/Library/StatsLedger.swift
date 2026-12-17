@@ -21,7 +21,7 @@ struct StatsLedger: Codable, Sendable, Equatable {
         var exportedBytes: Int64 = 0
     }
 
-    struct Summary: Sendable, Equatable {
+    struct Summary: Codable, Sendable, Equatable {
         var deletedBytes: Int64 = 0
         var deletedCount: Int = 0
         var exportSavedBytes: Int64 = 0

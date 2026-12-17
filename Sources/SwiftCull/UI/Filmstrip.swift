@@ -59,12 +59,12 @@ struct Filmstrip: View {
         board.writeObjects(item.files.map { $0 as NSURL })
     }
 
-    private func airDrop(_ item: Photo) {
+    private func share(_ item: Photo) {
         let files = item.files
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(80))
-            if !AirDropSharer.shared.share(files) {
-                library.issue = "无法打开隔空投送，请确认已开启 Wi-Fi 和蓝牙。"
+            if !ShareService.shared.present(files) {
+                library.issue = "无法打开分享面板。"
             }
         }
     }
@@ -74,7 +74,7 @@ struct Filmstrip: View {
         let group = library.burstGroup(for: item)
         let hasCompare = !library.inBin || (group?.count ?? 0) >= 2
         Button("复制", systemImage: "doc.on.doc") { copyFiles(item) }
-        Button("隔空投送", systemImage: "dot.radiowaves.left.and.right") { airDrop(item) }
+        Button("分享", systemImage: "square.and.arrow.up") { share(item) }
         Divider()
         Button("在访达中显示", systemImage: "folder") {
             NSWorkspace.shared.activateFileViewerSelecting(item.files)

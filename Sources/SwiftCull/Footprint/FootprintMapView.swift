@@ -8,7 +8,6 @@ struct FootprintMKMapView: NSViewRepresentable {
     let showTracks: Bool
     let focusTrackID: UUID?
     let focusToken: Int
-    let usesSatellite: Bool
     let initialCamera: FootprintMapCamera?
     let onCameraChange: (FootprintMapCamera) -> Void
     let cache: PreviewCache
@@ -20,15 +19,16 @@ struct FootprintMKMapView: NSViewRepresentable {
     func makeNSView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
-        map.showsCompass = true
+        map.showsCompass = false
         map.showsScale = true
-        map.showsZoomControls = true
+        map.showsZoomControls = false
         map.showsPitchControl = false
         map.preferredConfiguration = Self.standardConfiguration()
         map.isZoomEnabled = true
         map.isScrollEnabled = true
         map.isRotateEnabled = false
         map.isPitchEnabled = false
+        Self.installControls(on: map)
         map.register(FootprintPhotoAnnotationView.self,
                      forAnnotationViewWithReuseIdentifier: "SwiftCull.FootprintPhoto")
         map.register(FootprintClusterAnnotationView.self,
@@ -40,9 +40,27 @@ struct FootprintMKMapView: NSViewRepresentable {
     func updateNSView(_ mapView: MKMapView, context: Context) {
         context.coordinator.update(entries: entries, tracks: tracks, showTracks: showTracks,
                                    focusTrackID: focusTrackID, focusToken: focusToken,
-                                   usesSatellite: usesSatellite,
                                    initialCamera: initialCamera, onCameraChange: onCameraChange,
                                    cache: cache, library: library, onCluster: onCluster, mapView: mapView)
+    }
+
+    /// Uses MapKit's own control views and stacks them in one column at the bottom-right.
+    private static func installControls(on map: MKMapView) {
+        let zoom = MKZoomControl(mapView: map)
+        let compass = MKCompassButton(mapView: map)
+        compass.compassVisibility = .visible
+        compass.setAccessibilityLabel("指南针")
+        zoom.setAccessibilityLabel("缩放地图")
+        for control in [zoom, compass] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            map.addSubview(control)
+        }
+        NSLayoutConstraint.activate([
+            zoom.trailingAnchor.constraint(equalTo: map.trailingAnchor, constant: -12),
+            zoom.bottomAnchor.constraint(equalTo: map.bottomAnchor, constant: -12),
+            compass.trailingAnchor.constraint(equalTo: zoom.trailingAnchor),
+            compass.bottomAnchor.constraint(equalTo: zoom.topAnchor, constant: -8)
+        ])
     }
 
     private static func standardConfiguration() -> MKStandardMapConfiguration {
@@ -68,7 +86,6 @@ struct FootprintMKMapView: NSViewRepresentable {
         private var initialCamera: FootprintMapCamera?
         private var onCameraChange: ((FootprintMapCamera) -> Void)?
         private var didApplyInitialCamera = false
-        private var appliedSatellite: Bool?
         private var popover: NSPopover?
 
         private var reduceMotion: Bool {
@@ -87,7 +104,7 @@ struct FootprintMKMapView: NSViewRepresentable {
         }
 
         func update(entries: [FootprintPhoto], tracks: [GPXArchivedTrack], showTracks: Bool,
-                    focusTrackID: UUID?, focusToken: Int, usesSatellite: Bool,
+                    focusTrackID: UUID?, focusToken: Int,
                     initialCamera: FootprintMapCamera?, onCameraChange: @escaping (FootprintMapCamera) -> Void,
                     cache: PreviewCache, library: Library,
                     onCluster: @escaping ([FootprintPhoto]) -> Void, mapView: MKMapView) {
@@ -97,17 +114,6 @@ struct FootprintMKMapView: NSViewRepresentable {
             self.onCameraChange = onCameraChange
             self.mapView = mapView
             if !didApplyInitialCamera { self.initialCamera = initialCamera }
-
-            if appliedSatellite != usesSatellite {
-                appliedSatellite = usesSatellite
-                if usesSatellite {
-                    mapView.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: .flat)
-                } else {
-                    let configuration = MKStandardMapConfiguration(elevationStyle: .flat)
-                    configuration.pointOfInterestFilter = .excludingAll
-                    mapView.preferredConfiguration = configuration
-                }
-            }
 
             updateAnnotations(entries, mapView: mapView)
 
@@ -325,30 +331,62 @@ private final class FootprintPhotoAnnotation: NSObject, MKAnnotation {
     }
 }
 
+private final class FootprintFrostedBackdropView: NSView {
+    private let effectView = NSVisualEffectView()
+    private let tintView = FootprintFrostTintView()
+
+    var maskImage: NSImage? {
+        didSet { effectView.maskImage = maskImage }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        effectView.material = .popover
+        effectView.blendingMode = .withinWindow
+        effectView.state = .active
+        addSubview(effectView)
+        addSubview(tintView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        effectView.frame = bounds
+        tintView.frame = bounds
+    }
+}
+
+private final class FootprintFrostTintView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(0.42).setFill()
+        NSBezierPath(cgPath: FootprintMarkerStyle.silhouettePath()).fill()
+    }
+
+    override var isOpaque: Bool { false }
+}
+
 @MainActor
 private class FootprintThumbnailAnnotationView: MKAnnotationView {
     let imageView = NSView()
+    private let backdropView = FootprintFrostedBackdropView()
     private var loadTask: Task<Void, Never>?
     private var representedID: URL?
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        layer?.borderColor = NSColor.white.cgColor
-        layer?.borderWidth = 2
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.28
-        layer?.shadowRadius = 4
-        layer?.shadowOffset = CGSize(width: 0, height: -1)
         layer?.masksToBounds = false
+
+        addSubview(backdropView)
+
         imageView.wantsLayer = true
-        imageView.layer?.cornerRadius = 9
         imageView.layer?.masksToBounds = true
         imageView.layer?.contentsGravity = .resizeAspectFill
         imageView.layer?.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        imageView.layer?.cornerCurve = .continuous
         addSubview(imageView)
+
         canShowCallout = false
         collisionMode = .circle
         setAccessibilityElement(true)
@@ -356,6 +394,36 @@ private class FootprintThumbnailAnnotationView: MKAnnotationView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyStyle() {
+        let size = FootprintMarkerStyle.rootSize
+        frame = CGRect(origin: .zero, size: size)
+        let tipY = size.height
+        centerOffset = CGPoint(x: 0, y: size.height / 2 - tipY)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        backdropView.maskImage = FootprintMarkerStyle.maskImage(scale: scale)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    override func layout() {
+        super.layout()
+        backdropView.frame = bounds
+        let side = FootprintMarkerStyle.imageSide
+        imageView.frame = CGRect(x: FootprintMarkerStyle.margin, y: FootprintMarkerStyle.margin,
+                                 width: side, height: side)
+        imageView.layer?.cornerRadius = side * FootprintMarkerStyle.cornerRatio
+    }
+
+    func positionBadge(_ badge: NSTextField) {
+        let side = FootprintMarkerStyle.imageSide
+        let size = badge.attributedStringValue.size()
+        let height = ceil(size.height) + 2
+        let x = FootprintMarkerStyle.margin + max(4, side * 0.05)
+        let bottom = FootprintMarkerStyle.margin + side - max(3, side * 0.035)
+        badge.frame = CGRect(x: x, y: bottom - height,
+                             width: ceil(size.width) + 2, height: height)
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -386,12 +454,8 @@ private class FootprintThumbnailAnnotationView: MKAnnotationView {
 private final class FootprintPhotoAnnotationView: FootprintThumbnailAnnotationView {
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
-        frame = CGRect(x: 0, y: 0, width: 52, height: 52)
-        layer?.cornerRadius = 12
-        imageView.frame = bounds.insetBy(dx: 2, dy: 2)
-        imageView.autoresizingMask = [.width, .height]
-        imageView.layer?.cornerRadius = 10
         displayPriority = .defaultHigh
+        applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -404,20 +468,23 @@ private final class FootprintClusterAnnotationView: FootprintThumbnailAnnotation
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
-        frame = CGRect(x: 0, y: 0, width: 64, height: 64)
-        layer?.cornerRadius = 15
-        imageView.frame = bounds.insetBy(dx: 2, dy: 2)
-        imageView.layer?.cornerRadius = 13
         badge.alignment = .left
         badge.drawsBackground = false
         badge.isBezeled = false
         badge.isEditable = false
+        badge.isSelectable = false
         addSubview(badge)
         displayPriority = .required
         badge.setAccessibilityElement(false)
+        applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        positionBadge(badge)
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -426,12 +493,13 @@ private final class FootprintClusterAnnotationView: FootprintThumbnailAnnotation
     }
 
     private func attributedCount(_ count: Int) -> NSAttributedString {
+        let side = FootprintMarkerStyle.imageSide
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.85)
-        shadow.shadowBlurRadius = 3
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.82)
+        shadow.shadowBlurRadius = max(2, side * 0.04)
         shadow.shadowOffset = CGSize(width: 0, height: -1)
-        return NSAttributedString(string: "\(count)", attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .bold),
+        return NSAttributedString(string: count.formatted(), attributes: [
+            .font: NSFont.systemFont(ofSize: max(10, side * 0.17), weight: .bold),
             .foregroundColor: NSColor.white,
             .shadow: shadow
         ])
@@ -441,10 +509,8 @@ private final class FootprintClusterAnnotationView: FootprintThumbnailAnnotation
         let count = cluster.memberAnnotations.count
         if representedCount != count {
             representedCount = count
-            let text = attributedCount(count)
-            badge.attributedStringValue = text
-            let size = text.size()
-            badge.frame = CGRect(x: 5, y: 3, width: ceil(size.width) + 2, height: ceil(size.height) + 2)
+            badge.attributedStringValue = attributedCount(count)
+            positionBadge(badge)
             needsLayout = true
         }
         setAccessibilityLabel("\(count) 张照片")

@@ -82,8 +82,8 @@ enum GeoAddressParser {
     }
 }
 
-struct AnalyticsSnapshot: Sendable, Equatable {
-    struct Funnel: Sendable, Equatable {
+struct AnalyticsSnapshot: Codable, Sendable, Equatable {
+    struct Funnel: Codable, Sendable, Equatable {
         let totalCount: Int
         let totalBytes: Int64
         let keptCount: Int
@@ -94,14 +94,14 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var premiumRate: Double { totalCount > 0 ? Double(premiumCount) / Double(totalCount) : 0 }
     }
 
-    struct CountItem: Identifiable, Sendable, Equatable {
+    struct CountItem: Identifiable, Codable, Sendable, Equatable {
         let label: String
         let count: Int
         let share: Double
         var id: String { label }
     }
 
-    struct FocalItem: Identifiable, Sendable, Equatable {
+    struct FocalItem: Identifiable, Codable, Sendable, Equatable {
         let label: String
         let shortLabel: String
         let count: Int
@@ -110,7 +110,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { shortLabel }
     }
 
-    struct LensStat: Identifiable, Sendable, Equatable {
+    struct LensStat: Identifiable, Codable, Sendable, Equatable {
         let name: String
         let count: Int
         let share: Double
@@ -124,7 +124,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { name }
     }
 
-    struct GeoPoint: Identifiable, Sendable, Equatable {
+    struct GeoPoint: Identifiable, Codable, Sendable, Equatable {
         let name: String
         let latitude: Double
         let longitude: Double
@@ -132,7 +132,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { "\(name)|\(latitude)|\(longitude)" }
     }
 
-    struct ColorDNAItem: Identifiable, Sendable, Equatable {
+    struct ColorDNAItem: Identifiable, Codable, Sendable, Equatable {
         let name: String
         let hex: String
         let red: Double
@@ -143,7 +143,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { name }
     }
 
-    struct BurstInsight: Sendable, Equatable {
+    struct BurstInsight: Codable, Sendable, Equatable {
         let maxShotCount: Int
         let duration: TimeInterval
         let maxRunKept: Int
@@ -152,7 +152,7 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var firstShotHitRate: Double { totalRuns > 0 ? Double(firstShotRated) / Double(totalRuns) : 0 }
     }
 
-    struct FocalPeriodPoint: Identifiable, Sendable, Equatable {
+    struct FocalPeriodPoint: Identifiable, Codable, Sendable, Equatable {
         let key: String
         let label: String
         let total: Int
@@ -160,13 +160,13 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { key }
     }
 
-    struct FocalEvolution: Sendable, Equatable {
+    struct FocalEvolution: Codable, Sendable, Equatable {
         let yearly: [FocalPeriodPoint]
         let quarterly: [FocalPeriodPoint]
         let monthly: [FocalPeriodPoint]
     }
 
-    struct DayStat: Identifiable, Sendable, Equatable {
+    struct DayStat: Identifiable, Codable, Sendable, Equatable {
         let day: String
         let count: Int
         let bytes: Int64
@@ -175,13 +175,13 @@ struct AnalyticsSnapshot: Sendable, Equatable {
         var id: String { day }
     }
 
-    struct HourStat: Identifiable, Sendable, Equatable {
+    struct HourStat: Identifiable, Codable, Sendable, Equatable {
         let hour: Int
         let count: Int
         var id: Int { hour }
     }
 
-    struct GeoStat: Identifiable, Sendable, Equatable {
+    struct GeoStat: Identifiable, Codable, Sendable, Equatable {
         let name: String
         let count: Int
         let share: Double
