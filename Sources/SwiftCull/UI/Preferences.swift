@@ -16,6 +16,7 @@ struct Preferences: View {
     @ViewState private var confirmDownload = false
     @ViewState private var confirmRemove = false
     @ViewState private var confirmResetLedger = false
+    @ViewState private var previewDocument: DocumentPreviewItem?
 
     var body: some View {
         TabView {
@@ -31,6 +32,21 @@ struct Preferences: View {
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }
         .frame(width: 560, height: 620)
+        .sheet(item: $previewDocument) { document in
+            VStack(spacing: 0) {
+                HStack {
+                    Text(document.title).font(.headline)
+                    Spacer()
+                    Button("关闭") { previewDocument = nil }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                Divider()
+                QuickLookDocumentView(url: document.url)
+            }
+            .frame(minWidth: 720, minHeight: 560)
+        }
         .task {
             await update()
             await loadSearchUsage()
@@ -318,10 +334,10 @@ struct Preferences: View {
                 }
             }
             Section("文档") {
-                externalRow("版本更新") { openDocument("版本更新", resource: "CHANGELOG", ext: "pdf", fallback: "CHANGELOG.md") }
-                externalRow("隐私政策") { openDocument("隐私政策", resource: "PRIVACY", ext: "pdf", fallback: "PRIVACY.md") }
-                externalRow("第三方组件") { openDocument("第三方组件", resource: "THIRD_PARTY_NOTICES", ext: "pdf", fallback: "THIRD_PARTY_NOTICES.md") }
-                externalRow("MIT 许可") { openDocument("MIT 许可", resource: "LICENSE", ext: "pdf", fallback: "LICENSE") }
+                externalRow("版本更新") { openDocument("版本更新", resource: "CHANGELOG", ext: "md", fallback: "CHANGELOG.md") }
+                externalRow("隐私政策") { openDocument("隐私政策", resource: "PRIVACY", ext: "md", fallback: "PRIVACY.md") }
+                externalRow("第三方组件") { openDocument("第三方组件", resource: "THIRD_PARTY_NOTICES", ext: "md", fallback: "THIRD_PARTY_NOTICES.md") }
+                externalRow("MIT 许可") { openDocument("MIT 许可", resource: "LICENSE", ext: "md", fallback: "LICENSE") }
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
@@ -450,21 +466,11 @@ struct Preferences: View {
         let fallbackName = fallback ?? "\(resource).\(ext)"
         let file = Bundle.main.url(forResource: resource, withExtension: ext)
             ?? URL(filePath: FileManager.default.currentDirectoryPath).appending(path: fallbackName)
-        if ext == "pdf" {
-            let preview = URL(filePath: "/System/Applications/Preview.app")
-            if FileManager.default.fileExists(atPath: preview.path) {
-                NSWorkspace.shared.open([file], withApplicationAt: preview,
-                                        configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                    if let error {
-                        DispatchQueue.main.async {
-                            self.error = "无法在预览中打开\(title)：\(error.localizedDescription)"
-                        }
-                    }
-                }
-                return
-            }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            error = "找不到\(title)"
+            return
         }
-        if !NSWorkspace.shared.open(file) { error = "无法打开\(title)" }
+        previewDocument = DocumentPreviewItem(title: title, url: file)
     }
 
     private func update(_ kinds: Set<DiskCache.Kind> = []) async {
