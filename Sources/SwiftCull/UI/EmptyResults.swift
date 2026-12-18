@@ -30,13 +30,8 @@ struct EmptyResults: View {
                     }
                 }
             }
-            HStack(spacing: 10) {
-                if library.searchActive {
-                    Button("清除搜索") { library.clearSearch() }
-                }
-                if library.filter.active {
-                    Button("清除筛选") { library.filter = PhotoFilter() }
-                }
+            if library.filter.active {
+                Button("清除筛选") { library.filter = PhotoFilter() }
             }
         }
         .padding()

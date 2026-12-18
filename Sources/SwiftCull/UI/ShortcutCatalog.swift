@@ -82,7 +82,7 @@ enum ShortcutCatalog {
     private static let creationGroups: [ShortcutGroup] = [
         ShortcutGroup(title: "创作工程", items: [
             ShortcutItem(title: "打开工程…", keys: "⌘O"),
-            ShortcutItem(title: "选择照片或文件夹…", keys: "⌘O"),
+            ShortcutItem(title: "选择照片或文件夹…", keys: "⇧⌘O"),
             ShortcutItem(title: "保存工程", keys: "⌘S")
         ]),
         ShortcutGroup(title: "编辑", items: [

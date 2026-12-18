@@ -224,7 +224,7 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
     for size in [CGSize(width: 680, height: 490), CGSize(width: 1220, height: 820)] {
         for sidebar in [true, false] {
             defaults.set(sidebar, forKey: "showQuickFolders")
-            let content = Browser(library: library, compact: .constant(size.width < 862), inspector: .constant(true))
+            let content = Browser(library: library, studio: CreationStudio(), compact: .constant(size.width < 862), inspector: .constant(true))
                 .defaultAppStorage(defaults)
             let host = NSHostingView(rootView: content)
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,

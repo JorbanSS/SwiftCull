@@ -50,7 +50,7 @@ enum PhotoPath {
 // MARK: - Smart folders
 
 enum SmartFolderGroup: String, CaseIterable, Identifiable, Sendable {
-    case common, category, maintenance
+    case common, category
 
     var id: String { rawValue }
 
@@ -58,7 +58,6 @@ enum SmartFolderGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .common: "常用"
         case .category: "类别"
-        case .maintenance: "拍摄与清理"
         }
     }
 }
@@ -91,7 +90,6 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     static let food = SmartFolderID("food")
     static let pet = SmartFolderID("pet")
 
-    static let located = SmartFolderID("located")
     static let longExposure = SmartFolderID("longExposure")
     static let wideAperture = SmartFolderID("wideAperture")
     static let rawCleanup = SmartFolderID("rawCleanup")
@@ -99,7 +97,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     static let allCases: [SmartFolderID] = [
         .fiveStar, .fourPlus, .picked, .yesterday, .lastSevenDays, .unrated, .exported,
         .landscape, .portrait, .street, .starry, .architecture, .night, .food, .pet,
-        .located, .longExposure, .wideAperture, .rawCleanup
+        .longExposure, .wideAperture, .rawCleanup
     ]
 
     static func custom(_ id: UUID) -> SmartFolderID {
@@ -120,14 +118,15 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         switch rawValue {
         case Self.fiveStar.rawValue, Self.fourPlus.rawValue, Self.picked.rawValue,
              Self.yesterday.rawValue, Self.lastSevenDays.rawValue,
-             Self.unrated.rawValue, Self.exported.rawValue:
+             Self.unrated.rawValue, Self.exported.rawValue,
+             Self.longExposure.rawValue, Self.wideAperture.rawValue, Self.rawCleanup.rawValue:
             return .common
         case Self.landscape.rawValue, Self.portrait.rawValue, Self.street.rawValue,
              Self.starry.rawValue, Self.architecture.rawValue, Self.night.rawValue,
              Self.food.rawValue, Self.pet.rawValue:
             return .category
         default:
-            return .maintenance
+            return .common
         }
     }
 
@@ -148,7 +147,6 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         case Self.night.rawValue: "夜景"
         case Self.food.rawValue: "美食"
         case Self.pet.rawValue: "宠物"
-        case Self.located.rawValue: "有位置坐标"
         case Self.longExposure.rawValue: "慢门长曝光"
         case Self.wideAperture.rawValue: "大光圈"
         case Self.rawCleanup.rawValue: "待清理 RAW"
@@ -173,7 +171,6 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         case Self.night.rawValue: "moon.stars"
         case Self.food.rawValue: "fork.knife"
         case Self.pet.rawValue: "pawprint"
-        case Self.located.rawValue: "mappin.and.ellipse"
         case Self.longExposure.rawValue: "timer"
         case Self.wideAperture.rawValue: "camera.aperture"
         case Self.rawCleanup.rawValue: "internaldrive"
@@ -497,11 +494,6 @@ enum SmartFolderEngine {
                 return true
             }
             return matchesSemantic(.starry, photo: photo, context: context)
-        case SmartFolderID.located.rawValue:
-            if context.coordinates[photo.id.path] != nil { return true }
-            if let address = context.addresses[photo.id.path],
-               address.latitude != nil, address.longitude != nil { return true }
-            return false
         case SmartFolderID.longExposure.rawValue:
             return (capture?.exposureTime ?? 0) >= context.thresholds.longExposureSeconds
         case SmartFolderID.wideAperture.rawValue:
@@ -605,8 +597,6 @@ enum SmartFolderEngine {
             return "EXIF 快门时间 ≥ \(thresholdText(thresholds.longExposureSeconds)) 秒（可在上方调整阈值）。"
         case SmartFolderID.wideAperture.rawValue:
             return "光圈 ≥ f/\(apertureText(thresholds.wideApertureMax)) 时归入（f/ 表示焦距与光孔直径之比，数值是倒数：f/2 就是 1/2，所以 f/1.8 大于 f/2）。从 EXIF 读取 F 值后按 1/F ≥ 1/阈值判定，可在行内调整阈值。"
-        case SmartFolderID.located.rawValue:
-            return "照片带有 GPS 坐标，或已添加带经纬度的地址。"
         case SmartFolderID.rawCleanup.rawValue:
             return "包含 RAW 文件，且星级为 0–1 星或已标记为排除。"
         default:

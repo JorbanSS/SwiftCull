@@ -83,7 +83,11 @@ struct FootprintView: View {
         } message: {
             Text(exportIssue ?? "")
         }
-        .toolbar { mapToolbar }
+        .toolbar {
+            if library.showsFootprintMap {
+                mapToolbar
+            }
+        }
         .task(id: loadKey) {
             guard loadKey != nil else { return }
             let result = await library.footprintDataset(for: FootprintQuery())

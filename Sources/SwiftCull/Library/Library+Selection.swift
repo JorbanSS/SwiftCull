@@ -63,6 +63,7 @@ extension Library {
     /// Jumps to the grid/preview page with the supplied photos marked for follow-up actions.
     func showPhotos(_ ids: [URL], grid: Bool) {
         guard !busy, !exporting, !importing, !ids.isEmpty else { return }
+        showsFootprintMap = false
         let wanted = Set(ids)
         guard let first = allPhotos.first(where: { wanted.contains($0.id) }) else { return }
         if inBin { toggleBin() }
@@ -142,6 +143,7 @@ extension Library {
 
     func toggleBin() {
         guard !busy, !importing else { return }
+        showsFootprintMap = false
         let previousActive = workspace.active
         endSelection()
         comparison = nil

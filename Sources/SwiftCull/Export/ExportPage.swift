@@ -1,14 +1,12 @@
 import SwiftUI
 
-struct ExportPage: View {
+struct ExportSheet: View {
     let library: Library
-    let available: CGFloat
-    @AppStorage("exportSidebarWidth") private var sidebarWidth = 320.0
+    let photos: [Photo]
     @Bindable var config: ExportOptions
-    let frame: Preview?
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var editing: Bool
     @ViewState private var compareMark = false
-    @ViewState private var expanded = false
     @AppStorage("exportFormat") private var format = PhotoExporter.Format.jpeg
     @AppStorage("redactExport") private var redact = false
     @ViewState private var destination: URL?
@@ -37,7 +35,6 @@ struct ExportPage: View {
     @ViewState private var previewError: String?
     @ViewState private var rawBytes: Int64?
     @ViewState private var sourceSize: Int64 = 0
-    private var selection: [Photo] { library.exportPhotos }
     @ViewState private var bytes: Int64 = 0
     @ViewState private var rawCount = 0
     @ViewState private var namingDate: (url: URL, date: Date?)?
@@ -48,15 +45,16 @@ struct ExportPage: View {
     }
 
     private var canExport: Bool {
-        guard library.canExport, (!redact || format.supportsRedaction), settings.watermark.valid else { return false }
+        guard !library.busy, !photos.isEmpty,
+              (!redact || format.supportsRedaction), settings.watermark.valid else { return false }
         if format.lossy && config.bySize && !(1...1_000_000).contains(config.limit) { return false }
-        return format != .raw || selection.contains { $0.rawSource != nil }
+        return format != .raw || photos.contains { $0.rawSource != nil }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if let report {
-                result(report).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                result(report).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if library.exporting {
                 ProgressView(value: Double(done), total: Double(max(1, total))) {
                     Text(isShare ? "正在准备分享 \(done) / \(total) 张" : "正在导出 \(done) / \(total) 张")
@@ -65,32 +63,18 @@ struct ExportPage: View {
             } else {
                 editor
             }
-            if report != nil || library.exporting {
-                Divider()
-                footer.padding(14)
-            }
+            Divider()
+            footer.padding(14)
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(activity: library.activity)
-                if report == nil && !library.exporting {
-                    Button("分享…", systemImage: "square.and.arrow.up", action: startShare)
-                        .help("按当前设置分享").disabled(!canExport)
-                    Button("下载 \(selection.count) 张…", systemImage: "arrow.down.circle", action: start)
-                        .help("选择文件夹并下载 \(selection.count) 张照片").disabled(!canExport)
-                }
-                ActivityMoreMenu(library: library)
-            }
-            .sharedBackgroundVisibility(.visible)
-        }
-        .onChange(of: library.exporting) { if library.exporting { editing = false } }
-        .onChange(of: editing) { library.editingExport = editing }
+        .frame(width: 860, height: 620)
+        .interactiveDismissDisabled(library.exporting)
+        .onChange(of: library.exporting) { _, exporting in if exporting { editing = false } }
+        .onChange(of: editing) { _, active in library.editingExport = active }
         .onDisappear { library.editingExport = false }
     }
 
     private var editor: some View {
-        let photos = selection
-        let sample = library.selected.flatMap { !library.selecting || library.marked.contains($0.id) ? $0 : nil } ?? photos.first
+        let sample = photos.first { $0.id == library.selected?.id } ?? photos.first
         let request = sample.map { Request(id: $0.id, format: format, options: settings, transform: library.transform(for: $0)) }
         let namingExample: String? = {
             guard config.naming.enabled, let sample else { return nil }
@@ -99,69 +83,39 @@ struct ExportPage: View {
             return config.naming.filename(for: sample.preview, metadata: metadata, sequence: 1)
         }()
         let batch = Batch(photos: photos, sizes: library.storage.sizes, needsRAW: format.requiresRaw)
-        let maximum = max(290, min(520, available - 321))
-        let width = min(maximum, max(290, sidebarWidth))
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                if expanded, let request {
+                if let request {
                     preview(request)
-                    Button("返回照片", systemImage: "arrow.uturn.backward") { expanded = false }.padding(10)
-                } else {
-                    PhotoCanvas(library: library, frame: frame)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .simultaneousGesture(TapGesture().onEnded { editing = false })
-                    if library.comparing {
-                        if library.comparisonShowsStrip && library.showFilmstrip {
-                            Divider()
-                            CompareFilmstrip(library: library)
-                        }
-                    } else if library.grid || library.showFilmstrip {
-                        Divider()
-                        Controls(library: library, grid: library.grid, gridWidth: available - width - 1)
-                        if !library.grid && library.showFilmstrip {
-                            Filmstrip(library: library, grid: false)
-                        }
-                    }
-                }
-            }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                .layoutPriority(1).clipped()
-            Divider().overlay {
-                ResizeEdge(value: $sidebarWidth, range: 290...maximum, initial: 320).frame(width: 10)
-            }.zIndex(1)
-            VStack(spacing: 0) {
-                if let request, !expanded {
-                    preview(request)
-                        .frame(height: 168)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
-                        .padding(.bottom, 8)
+                } else {
+                    ContentUnavailableView("没有可导出的照片", systemImage: "photo")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if let sample {
                     HStack(spacing: 10) {
                         Text(sample.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 6)
-                        if settings.watermark.kind != .off && settings.watermark.valid && !expanded {
+                        if settings.watermark.kind != .off && settings.watermark.valid {
                             Button(compareMark ? "看水印" : "对比") { compareMark.toggle() }.buttonStyle(.borderless)
                         }
-                        Button {
-                            expanded.toggle()
-                        } label: {
-                            Label(expanded ? "返回照片" : "放大导出效果", systemImage: expanded ? "arrow.uturn.backward" : "arrow.up.left.and.arrow.down.right")
-                        }.buttonStyle(.borderless)
                     }
                     .font(.caption)
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                    .padding(.vertical, 10)
                 }
-                Divider()
-                ExportSettingsView(format: $format, redact: $redact, config: config, editing: $editing,
-                                   photosCount: photos.count, rawCount: rawCount, totalBytes: bytes,
-                                   estimateText: estimate(request, count: photos.count),
-                                   namingExample: namingExample, pair: pair, prepared: rendered == request,
-                                   sourceSize: sourceSize, error: error)
-            }.frame(width: width).frame(maxHeight: .infinity)
-                .clipped()
+            }
+            .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
+            .clipped()
+            Divider()
+            ExportSettingsView(format: $format, redact: $redact, config: config, editing: $editing,
+                               photosCount: photos.count, rawCount: rawCount, totalBytes: bytes,
+                               estimateText: estimate(request, count: photos.count),
+                               namingExample: namingExample, pair: pair, prepared: rendered == request,
+                               sourceSize: sourceSize, error: error)
+                .frame(width: 340)
+                .frame(maxHeight: .infinity)
         }
         .task(id: config.naming.enabled ? sample?.preview : nil) {
             guard config.naming.enabled, let url = sample?.preview else { return }
@@ -172,7 +126,7 @@ struct ExportPage: View {
             namingDate = (url, date)
         }
         .task(id: request) {
-            guard let sample, let request else { pair = nil; original = nil; rendered = nil; expanded = false; return }
+            guard let sample, let request else { pair = nil; original = nil; rendered = nil; return }
             await update(sample, request)
         }
         .task(id: batch) {
@@ -240,7 +194,7 @@ struct ExportPage: View {
                 Text(previewError).foregroundStyle(.white).padding()
             } else {
                 if format.converts, let pair {
-                    if request.options.watermark.kind != .off && !compareMark && !expanded {
+                    if request.options.watermark.kind != .off && !compareMark {
                         Image(decorative: pair.after, scale: 1).resizable().scaledToFit()
                     } else {
                         ComparisonView(pair: pair).id(request.id)
@@ -275,15 +229,25 @@ struct ExportPage: View {
     }
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 10) {
+            if let error, report == nil {
+                Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+            }
             Spacer()
-            if report != nil {
-                if let destination, !isShare {
+            if let report {
+                if let destination, !isShare, !report.cancelled, report.files > 0 {
                     Button("打开输出文件夹") { NSWorkspace.shared.open(destination) }
                 }
-                Button("完成") { self.report = nil; error = nil; done = 0 }.keyboardShortcut(.defaultAction)
+                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
             } else if library.exporting {
                 Button("停止导出") { job?.cancel() }.keyboardShortcut(.cancelAction)
+            } else {
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("分享…", systemImage: "square.and.arrow.up", action: startShare)
+                    .help("按当前设置分享").disabled(!canExport)
+                Button("下载 \(photos.count) 张…", systemImage: "arrow.down.circle", action: start)
+                    .help("选择文件夹并下载 \(photos.count) 张照片").disabled(!canExport)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -336,8 +300,8 @@ struct ExportPage: View {
         isShare = false
         error = nil
         destination = folder
-        let photos = selection
         total = photos.count
+        done = 0
         pair = nil
         original = nil
         library.exporting = true
@@ -370,7 +334,6 @@ struct ExportPage: View {
         isShare = true
         error = nil
         destination = nil
-        let photos = selection
         total = photos.count
         done = 0
         pair = nil

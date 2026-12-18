@@ -2,7 +2,7 @@ import SwiftUI
 
 struct Browser: View {
     @Bindable var library: Library
-    @ViewState private var studio = CreationStudio()
+    @Bindable var studio: CreationStudio
     @ViewState private var preview: Preview?
     @ViewState private var previewID: URL?
     @AppStorage("inspectorWidth") private var inspectorWidth = 354.0
@@ -10,8 +10,6 @@ struct Browser: View {
     @Binding var compact: Bool
     @Binding var inspector: Bool
     @ViewState private var hovering = false
-    @ViewState private var footprintMounted = false
-    @ViewState private var searchExpanded = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("stripHeight") private var stripHeight = 74.0
@@ -30,7 +28,7 @@ struct Browser: View {
     }
 
     private var showsFootprintMap: Bool {
-        library.mode == .dashboard && library.showsFootprintMap
+        library.showsFootprintMap && library.mode != .dashboard && library.mode != .creation && library.mode != .export
     }
 
     private var mainContent: some View {
@@ -41,21 +39,10 @@ struct Browser: View {
         }
     }
 
-    @ViewBuilder
-    private var searchableContent: some View {
-        if library.mode == .dashboard || library.comparing || library.mode == .creation {
-            mainContent
-        } else {
-            mainContent
-                .searchable(text: $library.searchQuery, isPresented: $searchExpanded,
-                            placement: .toolbar, prompt: "搜索照片、地点或日期")
-        }
-    }
-
     private var searchPage: some View {
-        searchableContent
+        mainContent
         .safeAreaInset(edge: .top, spacing: 0) {
-            if library.visualSearchActive && library.mode != .dashboard && library.mode != .creation {
+            if library.visualSearchActive && library.mode != .dashboard && library.mode != .creation && !showsFootprintMap {
                 VisualSearchToolbar(library: library)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .frame(maxWidth: .infinity)
@@ -64,23 +51,9 @@ struct Browser: View {
         }
         .frame(minWidth: 680, minHeight: 490)
         .onGeometryChange(for: Bool.self) { [folderWidth] in $0.size.width < min(440, max(220, folderWidth)) + 590 } action: { compact = $0 }
-        .navigationTitle(library.mode == .dashboard && library.showsFootprintMap ? "足迹地图" : (library.mode == .creation ? (studio.editing ? studio.project.kind.rawValue : "创作") : library.title))
-        .overlay {
-            if footprintMounted {
-                FootprintView(library: library)
-                    .opacity(showsFootprintMap ? 1 : 0)
-                    .allowsHitTesting(showsFootprintMap)
-                    .accessibilityHidden(!showsFootprintMap)
-            }
-        }
+        .navigationTitle(navigationTitle)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
-        }
-        .onAppear {
-            if showsFootprintMap { footprintMounted = true }
-        }
-        .onChange(of: library.showsFootprintMap) { _, shown in
-            if shown { footprintMounted = true }
         }
         .dropDestination(for: URL.self, isEnabled: library.canImport) { urls, _ in
             if library.mode == .creation {
@@ -103,7 +76,7 @@ struct Browser: View {
         .onDropSessionUpdated { session in
             hovering = session.phase == .entering || session.phase == .active
         }
-        .navigationSubtitle(compact && !(library.mode == .dashboard && library.showsFootprintMap) ? "" : subtitle)
+        .navigationSubtitle(compact && !showsFootprintMap ? "" : subtitle)
         .toolbar { tools }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .task {
@@ -120,12 +93,6 @@ struct Browser: View {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
-        .onChange(of: library.searchQuery) { _, value in
-            if !value.isEmpty { searchExpanded = true }
-        }
-        .onChange(of: library.searchActive) { _, active in
-            if !active && library.searchQuery.isEmpty { searchExpanded = false }
-        }
     }
 
     var body: some View {
@@ -176,6 +143,20 @@ struct Browser: View {
         .sheet(item: $library.gpxMatchRequest) { request in
             GPXMatchSheet(library: library, request: request)
         }
+        .sheet(isPresented: $library.showExport) {
+            ExportSheet(library: library, photos: library.exportTargets, config: library.exportOptions)
+                .onDisappear { library.exportTargets = [] }
+        }
+        .sheet(isPresented: $library.showShortcutReference) {
+            ShortcutReferenceSheet(creating: library.mode == .creation)
+        }
+    }
+
+    private var navigationTitle: String {
+        if library.mode == .creation { return studio.editing ? studio.project.kind.rawValue : "创作" }
+        if library.mode == .dashboard { return "看板" }
+        if showsFootprintMap { return "足迹地图" }
+        return library.title
     }
 
     private var showsWorkspace: Bool {
@@ -187,14 +168,16 @@ struct Browser: View {
         library.selected.flatMap { previewID == $0.id ? preview : library.cache.cached($0.id) }
     }
 
-    private var exportPage: Bool { library.mode == .export && !library.inBin && !library.folders.isEmpty }
-    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation }
-    private var showsPhotoEditing: Bool { library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing }
+    private var showsLayoutPicker: Bool { library.mode != .dashboard && library.mode != .creation && !showsFootprintMap }
+    private var showsPhotoEditing: Bool {
+        library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing && !showsFootprintMap
+    }
 
     private var subtitle: String {
-        if library.mode == .dashboard && library.showsFootprintMap {
+        if showsFootprintMap {
             return "已定位 \(library.footprintLocatedCount) / 共 \(library.allPhotos.count) 张"
         }
+        if library.mode == .dashboard { return "" }
         if library.mode == .creation {
             return studio.editing && !studio.project.photos.isEmpty ? "\(studio.project.photos.count) 张" : ""
         }
@@ -210,14 +193,8 @@ struct Browser: View {
         if library.mode == .creation {
             CreationPage(studio: studio, library: library, width: available)
         } else if library.mode == .dashboard {
-            if library.showsFootprintMap {
-                Color.clear
-            } else {
-                AnalyticsDashboard(library: library)
-            }
-        } else if exportPage {
-            ExportPage(library: library, available: available, config: library.exportOptions, frame: frame)
-        } else if !showsWorkspace && !library.inBin && (!library.browsing || library.folders.isEmpty) {
+            AnalyticsDashboard(library: library)
+        } else if !showsFootprintMap && !showsWorkspace && !library.inBin && (!library.browsing || library.folders.isEmpty) {
             Welcome(library: library)
         } else {
             workspace(available: available)
@@ -229,7 +206,8 @@ struct Browser: View {
         let leftMax = max(220, min(440, available - 360))
         let leftWidth = max(220, min(leftMax, folderWidth))
         let remaining = available - (foldersVisible ? leftWidth + 1 : 0)
-        let showInfo = showsWorkspace && !library.grid && !library.comparing && inspector && remaining >= 589
+        let mapMode = showsFootprintMap
+        let showInfo = !mapMode && showsWorkspace && !library.grid && !library.comparing && inspector && remaining >= 589
         let maxWidth = max(310, min(480, remaining - 262))
         let width = min(maxWidth, max(310, inspectorWidth))
         return VStack(spacing: 0) {
@@ -249,7 +227,9 @@ struct Browser: View {
                     .accessibilityHidden(!foldersVisible)
                 }
                 ZStack {
-                    if !showsWorkspace && !library.inBin {
+                    if mapMode {
+                        FootprintView(library: library)
+                    } else if !showsWorkspace && !library.inBin {
                         Welcome(library: library)
                     } else if library.inBin && library.discarded.isEmpty {
                         ContentUnavailableView("回收站为空", systemImage: "trash")
@@ -259,7 +239,7 @@ struct Browser: View {
                 }
                 .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
-                if showsWorkspace {
+                if showsWorkspace && !mapMode {
                     HStack(spacing: 0) {
                         Divider().overlay {
                             ResizeEdge(value: $inspectorWidth, range: 310...maxWidth, initial: 354).frame(width: 10)
@@ -285,12 +265,12 @@ struct Browser: View {
             .clipped()
             .animation(sidebarAnimation, value: showFolders)
             .animation(sidebarAnimation, value: inspector)
-            if showsWorkspace && library.comparing {
+            if !mapMode && showsWorkspace && library.comparing {
                 if library.comparisonShowsStrip && library.showFilmstrip {
                     Divider()
                     CompareFilmstrip(library: library)
                 }
-            } else if showsWorkspace && !library.comparing && (library.inBin || library.grid || library.showFilmstrip) {
+            } else if !mapMode && showsWorkspace && !library.comparing && (library.inBin || library.grid || library.showFilmstrip) {
                 Divider()
                 Controls(library: library, grid: library.grid, gridWidth: remaining)
                     .frame(maxWidth: .infinity)
@@ -313,7 +293,7 @@ struct Browser: View {
     }
 
     private func updatePreview() async {
-        guard !library.grid, !library.comparing, library.mode != .dashboard, library.mode != .creation else { preview = nil; previewID = nil; return }
+        guard !library.grid, !library.comparing, library.mode != .dashboard, library.mode != .creation, !library.showsFootprintMap else { preview = nil; previewID = nil; return }
         guard let url = library.selected?.id else {
             previewID = nil
             preview = nil
@@ -328,21 +308,12 @@ struct Browser: View {
     @ToolbarContentBuilder
     private var tools: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Picker("视图", selection: Binding(
-                get: { library.browsing ? .preview : library.mode },
-                set: { library.mode = $0 }
-            )) {
-                Text("预览").tag(Library.Mode.preview)
-                Text("导出").tag(Library.Mode.export)
-                Text("创作").tag(Library.Mode.creation)
-                Text("看板").tag(Library.Mode.dashboard)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(library.exporting)
-            if library.mode == .dashboard && library.showsFootprintMap {
-                Button("返回看板", systemImage: "chevron.left") {
-                    library.showsFootprintMap = false
+            if library.mode == .dashboard || library.mode == .creation {
+                Button("返回预览", systemImage: "chevron.left") {
+                    library.mode = .preview
                 }
                 .labelStyle(.iconOnly)
-                .help("返回看板")
+                .help("返回预览")
             }
             if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
@@ -354,9 +325,12 @@ struct Browser: View {
                 .help("显示或隐藏文件夹侧栏")
             }
         }
-        if library.mode == .creation {
-            CreationTools(studio: studio, library: library, compact: compact)
-        } else if !exportPage {
+        if library.mode == .dashboard {
+            ToolbarItemGroup(placement: .primaryAction) {
+                ActivityStatus(activity: library.activity)
+            }
+            .sharedBackgroundVisibility(.visible)
+        } else if library.mode != .creation && library.mode != .export {
             if showsPhotoEditing {
                 PhotoTransformTools(library: library)
                 ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -389,28 +363,7 @@ struct Browser: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 if showsPhotoEditing { PhotoMarkingTools(library: library) }
-                if library.mode == .dashboard {
-                    ActivityStatus(activity: library.activity)
-                    if !library.showsFootprintMap {
-                        Button("更新看板", systemImage: "arrow.clockwise") {
-                            library.refreshAnalytics()
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(library.analyticsProgress != nil)
-                        .help("重新分析图库并更新看板")
-                        Button {
-                            library.showReport = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "doc.richtext")
-                                Text("导出报告长图")
-                            }
-                            .fixedSize()
-                        }
-                        .disabled(library.analyticsSnapshot == nil)
-                        .help("导出摄影复盘长图（PNG / 分享）")
-                    }
-                } else if library.inBin {
+                if library.inBin {
                     ActivityStatus(activity: library.activity)
                     Button("恢复", systemImage: "arrow.uturn.backward") {
                         library.restoreSelection()
@@ -426,12 +379,9 @@ struct Browser: View {
                 if !library.inBin && showsWorkspace && !library.quick {
                     ActivityStatus(activity: library.activity)
                 }
-                if library.mode == .export && !library.inBin && library.folders.isEmpty {
-                    ActivityStatus(activity: library.activity)
-                }
             }
             .sharedBackgroundVisibility(.visible)
-            if library.quick && !library.grid && !library.comparing {
+            if library.quick && !library.grid && !library.comparing && !showsFootprintMap {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("保留", systemImage: "checkmark") {
@@ -447,7 +397,7 @@ struct Browser: View {
                 }
                 .sharedBackgroundVisibility(.visible)
             }
-            if !library.inBin && showsWorkspace && !library.grid {
+            if !library.inBin && showsWorkspace && !library.grid && !showsFootprintMap {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("缩略图", systemImage: "rectangle.bottomthird.inset.filled") {
@@ -464,13 +414,26 @@ struct Browser: View {
                 }
                 .sharedBackgroundVisibility(.visible)
             }
-            if library.mode != .dashboard {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    DisplayOptionsMenu(creating: library.mode == .creation)
-                    ActivityMoreMenu(library: library)
+            if !library.inBin && !library.comparing && !showsFootprintMap {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("导出", systemImage: "square.and.arrow.up") {
+                        library.presentExport()
+                    }
+                    .disabled(!library.canExport)
+                    .help("导出所选照片…")
                 }
-                .sharedBackgroundVisibility(.visible)
+            }
+            if !library.comparing && !showsFootprintMap {
+                if library.searchActive && !library.visualSearchActive {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                    ToolbarItem(placement: .primaryAction) {
+                        SearchResultStatus(library: library)
+                    }
+                }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    SearchToolbarItem(library: library)
+                }
             }
         }
     }

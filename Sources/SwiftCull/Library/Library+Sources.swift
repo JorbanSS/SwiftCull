@@ -103,6 +103,16 @@ extension Library {
         selectSource(.trash)
     }
 
+    func browseFootprintMap() {
+        guard !busy, !exporting else { return }
+        if mode != .preview && mode != .quick { mode = .preview }
+        endSelection()
+        comparison = nil
+        clearSearch()
+        filter = PhotoFilter()
+        showsFootprintMap = true
+    }
+
     func browseSmartFolder(_ id: SmartFolderID) {
         if id.isCustom, customSmartCategory(for: id) == nil { return }
         refreshDerivedSources(sync: false)
@@ -118,6 +128,7 @@ extension Library {
     /// Unified entry point for every source in the app.
     func selectSource(_ source: PhotoSource) {
         guard !busy else { return }
+        showsFootprintMap = false
         let previousActive = workspace.active
         switch source {
         case .trash:

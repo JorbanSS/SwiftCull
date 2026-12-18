@@ -2830,7 +2830,6 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(sets[.night]?.map(\.id) == [a.id])
     #expect(sets[.pet]?.map(\.id) == [d.id])
     #expect(sets[.food]?.map(\.id) == [d.id])
-    #expect(sets[.located]?.map(\.id) == [c.id])
     #expect(sets[.longExposure]?.map(\.id) == [b.id])
     #expect(sets[.wideAperture]?.map(\.id) == [a.id])
     #expect(sets[.rawCleanup]?.map(\.id) == [c.id])

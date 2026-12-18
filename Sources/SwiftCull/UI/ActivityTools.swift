@@ -34,88 +34,88 @@ struct ActivityStatus: View {
     }
 }
 
-struct ActivityTools: ToolbarContent {
-    let library: Library
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            ActivityMoreMenu(library: library)
-        }
-    }
-}
-
-struct DisplayOptionsMenu: View {
-    let creating: Bool
+struct DisplayMenuContent: View {
+    @Bindable var library: Library
+    let inspector: Binding<Bool>
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage(ReviewAssistKeys.clippingWarning) private var clippingWarning = false
     @AppStorage(ReviewAssistKeys.focusPeaking) private var focusPeaking = false
-    @ViewState private var showShortcuts = false
+    @ViewState private var textFocus = TextInputFocus.shared
+
+    private var photoTogglesDisabled: Bool {
+        library.grid || library.comparing || library.mode == .dashboard
+            || library.mode == .creation || library.showsFootprintMap
+    }
 
     var body: some View {
-        Menu("显示内容", systemImage: "eye") {
-            Toggle("显示叠加信息", isOn: $showOverlay)
-            Divider()
-            Toggle("过曝与欠曝警告", isOn: $clippingWarning)
-            Toggle("对焦峰值", isOn: $focusPeaking)
-            Divider()
-            Button("显示所有快捷键…", systemImage: "keyboard") {
-                showShortcuts = true
+        Toggle("显示叠加信息", isOn: $showOverlay)
+        Divider()
+        Toggle("过曝与欠曝警告", isOn: Binding(
+            get: { clippingWarning },
+            set: { value in
+                guard !textFocus.isActive else { return }
+                clippingWarning = value
             }
-        }
-        .help("选择叠加在照片上的信息")
-        .sheet(isPresented: $showShortcuts) {
-            ShortcutReferenceSheet(creating: creating)
-        }
+        ))
+        .keyboardShortcut("j", modifiers: [])
+        .disabled(textFocus.isActive)
+        Toggle("对焦峰值", isOn: Binding(
+            get: { focusPeaking },
+            set: { value in
+                guard !textFocus.isActive else { return }
+                focusPeaking = value
+            }
+        ))
+        .keyboardShortcut("k", modifiers: [])
+        .disabled(textFocus.isActive)
+        Divider()
+        Toggle("显示照片信息", isOn: inspector)
+            .keyboardShortcut("i")
+            .disabled(photoTogglesDisabled)
+        Toggle("显示缩略图", isOn: $library.showFilmstrip)
+            .keyboardShortcut("t")
+            .disabled(photoTogglesDisabled)
     }
 }
 
-struct ActivityMoreMenu: View {
+struct MoreMenuContent: View {
     let library: Library
 
     var body: some View {
-        Menu("更多", systemImage: "ellipsis.circle") {
+        Menu("连拍") {
             Toggle("折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                              set: { library.collapseBursts = $0 }))
                 .disabled(library.inBin)
-            Divider()
             Button("重新计算连拍分组", systemImage: "arrow.clockwise") {
                 library.recomputeBursts()
             }
             .disabled(!library.canRecomputeBursts)
-            Divider()
-            rawCleanupSection
-            if library.gpxUndo != nil {
-                Divider()
-                Button("撤销上次轨迹匹配写入", systemImage: "arrow.uturn.backward") {
-                    library.undoGPXMatch()
-                }
-                .disabled(!library.canUndoGPX || library.busy)
-            }
-        }.help("更多选项")
+        }
+        Menu("清理 RAW") {
+            rawCleanupItems
+        }
     }
 
     @ViewBuilder
-    private var rawCleanupSection: some View {
+    private var rawCleanupItems: some View {
         let selected = library.selected
         let filtered = library.filteredRAWTargets
         let marked = library.markedRAWTargets
         let (one, two) = library.lowStarRAWCounts
-        Section("仅清理 RAW") {
-            Button("仅清理当前照片的 RAW") {
-                if let selected { library.cleanupRAW([selected]) }
-            }.disabled(!library.canCleanupRAW || selected?.raw == nil
-                || (library.visualSearchActive && !library.photos.contains { $0.id == selected?.id }))
-            if library.selecting {
-                Button("清理所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
-                    .disabled(!library.canCleanupRAW || marked.isEmpty)
-            }
-            Button("清理筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
-                .disabled(!library.canCleanupRAW || filtered.isEmpty)
-            Button("清理一星照片的 RAW（\(one) 张）") { library.cleanupRAW(library.lowStarRAWTargets(1)) }
-                .disabled(!library.canCleanupRAW || one == 0)
-            Button("清理两星照片的 RAW（\(two) 张）") { library.cleanupRAW(library.lowStarRAWTargets(2)) }
-                .disabled(!library.canCleanupRAW || two == 0)
+        Button("当前照片的 RAW") {
+            if let selected { library.cleanupRAW([selected]) }
+        }.disabled(!library.canCleanupRAW || selected?.raw == nil
+            || (library.visualSearchActive && !library.photos.contains { $0.id == selected?.id }))
+        if library.selecting {
+            Button("所选中的 RAW（\(marked.count) 张）") { library.cleanupRAW(marked) }
+                .disabled(!library.canCleanupRAW || marked.isEmpty)
         }
+        Button("筛选结果中的 RAW（\(filtered.count) 张）") { library.cleanupRAW(filtered) }
+            .disabled(!library.canCleanupRAW || filtered.isEmpty)
+        Button("一星照片的 RAW（\(one) 张）") { library.cleanupRAW(library.lowStarRAWTargets(1)) }
+            .disabled(!library.canCleanupRAW || one == 0)
+        Button("两星照片的 RAW（\(two) 张）") { library.cleanupRAW(library.lowStarRAWTargets(2)) }
+            .disabled(!library.canCleanupRAW || two == 0)
     }
 }
 

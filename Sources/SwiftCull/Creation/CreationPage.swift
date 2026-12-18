@@ -1,102 +1,99 @@
+import AppKit
 import SwiftUI
 
-struct CreationTools: ToolbarContent {
+struct CreationMenuContent: View {
     @Bindable var studio: CreationStudio
     let library: Library
-    let compact: Bool
 
-    var body: some ToolbarContent {
-        if studio.editing {
-            ToolbarItem(placement: .navigation) {
-                Button("返回创作", systemImage: "chevron.left", action: studio.leave)
-                    .labelStyle(.iconOnly).help("返回创作").disabled(library.exporting || studio.loading)
-            }
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
+    private var exportDisabled: Bool {
+        !studio.ready || studio.project.photos.isEmpty || library.exporting || studio.loading
+    }
+
+    private var selectionItems: [Photo] {
+        library.inBin ? [] : library.exportPhotos
+    }
+
+    var body: some View {
+        if library.mode == .creation {
+            Button("返回预览") { library.mode = .preview }
+                .disabled(library.exporting || studio.loading)
+            Divider()
             if studio.editing {
-                if compact {
-                    Menu("工程", systemImage: "ellipsis.circle") {
-                        projectActions
-                        Button("显示或隐藏检查器", systemImage: "sidebar.right") { studio.inspector.toggle() }
-                        if let result = studio.result { reveal(result) }
-                    }.disabled(library.exporting || studio.loading)
-                } else {
-                    projectActions.disabled(studio.loading)
-                    Button("显示或隐藏检查器", systemImage: "sidebar.right") { studio.inspector.toggle() }
-                    if let result = studio.result { reveal(result) }
+                Button("保存工程…", systemImage: "square.and.arrow.down", action: studio.save)
+                    .disabled(library.exporting || studio.loading)
+                    .keyboardShortcut("s")
+                Button("显示或隐藏检查器", systemImage: "sidebar.right") { studio.inspector.toggle() }
+                Divider()
+                Menu("添加照片") {
+                    Button("选择照片或文件夹…") { studio.choosePhotos(library: library) }
+                        .disabled(library.exporting || studio.loading)
+                        .keyboardShortcut("o", modifiers: [.command, .shift])
+                    Button("加入\(library.selecting ? "已选照片" : "当前列表")（\(selectionItems.count) 张）") {
+                        studio.add(selectionItems, library: library)
+                    }
+                    .disabled(selectionItems.isEmpty || library.exporting || studio.loading)
+                    if let selected = library.selected {
+                        Button("加入当前照片") { studio.add([selected], library: library) }
+                            .disabled(library.exporting || studio.loading)
+                    }
                 }
-                addPhotos.disabled(library.exporting || studio.loading)
-                Menu {
-                    Picker("长边", selection: $studio.project.resolution) {
-                        ForEach([1280, 1920, 3840], id: \.self) { edge in
-                            let size = studio.project.dimensions(longEdge: edge)
-                            Text("\(Int(size.width)) × \(Int(size.height))").tag(edge)
-                        }
-                    }.pickerStyle(.inline)
+                if !studio.project.photos.isEmpty {
+                    Button("清空画布", role: .destructive) { studio.project.photos.removeAll() }
+                        .disabled(library.exporting || studio.loading)
+                }
+                Divider()
+                Menu("导出作品") {
+                    Button("导出 PNG…") { studio.export(.png, library: library) }
+                        .disabled(exportDisabled)
+                    Button("导出 JPEG…") { studio.export(.jpeg, library: library) }
+                        .disabled(exportDisabled)
+                    Button("导出 MP4…") { studio.export(.movie, library: library) }
+                        .disabled(exportDisabled)
                     Divider()
-                    ForEach(CreationExport.Format.allCases, id: \.self) { format in
-                        if format == .live {
-                            Button("将实况照片存入「照片」", systemImage: "livephoto") { studio.export(.live, library: library, target: .photos) }
-                            Button("导出实况文件（JPEG + MOV）…") { studio.export(.live, library: library) }
-                        } else {
-                            Button("导出 \(format.rawValue)…") { studio.export(format, library: library) }
-                        }
+                    Button("将实况照片存入「照片」", systemImage: "livephoto") {
+                        studio.export(.live, library: library, target: .photos)
                     }
-                    Divider()
-                    Menu("分享", systemImage: "square.and.arrow.up") {
-                        ForEach(CreationExport.Format.allCases, id: \.self) { format in
-                            Button(format == .live ? "实况照片（JPEG + MOV）…" : "\(format.rawValue)…") {
-                                studio.export(format, library: library, target: .share)
-                            }
-                        }
-                    }
+                    .disabled(exportDisabled)
+                    Button("导出实况文件（JPEG + MOV）…") { studio.export(.live, library: library) }
+                        .disabled(exportDisabled)
                     if studio.project.kind != .postcard && studio.project.photos.count > 1 {
-                        Menu("批量导出三套排版") {
-                            Button("PNG…") { studio.export(.png, library: library, batch: true) }
-                            Button("JPEG…") { studio.export(.jpeg, library: library, batch: true) }
-                        }
+                        Divider()
+                        Button("批量导出三套排版 PNG…") { studio.export(.png, library: library, batch: true) }
+                            .disabled(exportDisabled)
+                        Button("批量导出三套排版 JPEG…") { studio.export(.jpeg, library: library, batch: true) }
+                            .disabled(exportDisabled)
                     }
-                } label: {
-                    if compact { Label("导出作品", systemImage: "arrow.down.circle").labelStyle(.iconOnly) }
-                    else { Label("导出作品", systemImage: "arrow.down.circle").labelStyle(.titleAndIcon) }
-                }.help("导出作品")
-                .disabled(!studio.ready || studio.project.photos.isEmpty || library.exporting || studio.loading)
+                }
+                Menu("分享作品") {
+                    Button("分享为 PNG…") { studio.export(.png, library: library, target: .share) }
+                        .disabled(exportDisabled)
+                    Button("分享为 JPEG…") { studio.export(.jpeg, library: library, target: .share) }
+                        .disabled(exportDisabled)
+                    Button("分享为 MP4…") { studio.export(.movie, library: library, target: .share) }
+                        .disabled(exportDisabled)
+                    Button("分享为实况照片…") { studio.export(.live, library: library, target: .share) }
+                        .disabled(exportDisabled)
+                }
+                if let result = studio.result {
+                    Divider()
+                    Button("查看文件", systemImage: "folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([result])
+                    }
+                }
             } else {
                 Button("打开工程…", systemImage: "folder", action: studio.open)
-                    .labelStyle(.titleAndIcon).keyboardShortcut("o")
+                    .disabled(library.exporting || studio.loading)
+                    .keyboardShortcut("o")
             }
+        } else {
+            Button("打开创作") { library.mode = .creation }
+                .disabled(library.exporting)
+            Button("打开工程…", systemImage: "folder") {
+                studio.open()
+                if studio.editing { library.mode = .creation }
+            }
+            .disabled(library.exporting || studio.loading)
         }
-    }
-
-    private func reveal(_ url: URL) -> some View {
-        Button("查看文件", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            .help("在访达中显示导出的作品")
-    }
-
-    private var addPhotos: some View {
-        Menu("添加", systemImage: "plus") {
-            Button("选择照片或文件夹…") { studio.choosePhotos(library: library) }.keyboardShortcut("o")
-            if !library.inBin {
-                let items = library.exportPhotos
-                Button("加入\(library.selecting ? "已选照片" : "当前列表")（\(items.count) 张）") { studio.add(items, library: library) }.disabled(items.isEmpty)
-                if let selected = library.selected {
-                    Button("加入当前照片") { studio.add([selected], library: library) }
-                }
-            }
-            if !studio.project.photos.isEmpty {
-                Divider()
-                Button("清空画布", role: .destructive) { studio.project.photos.removeAll() }
-            }
-        }.labelStyle(.iconOnly).help("添加照片")
-    }
-
-    @ViewBuilder private var projectActions: some View {
-        Button("撤销", systemImage: "arrow.uturn.backward", action: studio.undo)
-            .disabled(!studio.canUndo || library.exporting).keyboardShortcut("z")
-        Button("重做", systemImage: "arrow.uturn.forward", action: studio.redo)
-            .disabled(!studio.canRedo || library.exporting).keyboardShortcut("z", modifiers: [.command, .shift])
-        Button("保存工程", systemImage: "square.and.arrow.down", action: studio.save)
-            .keyboardShortcut("s").disabled(library.exporting)
     }
 }
 

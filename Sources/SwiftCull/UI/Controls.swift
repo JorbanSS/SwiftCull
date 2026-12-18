@@ -46,7 +46,6 @@ struct Controls: View {
                     }
                 }
             }
-            if library.searchActive && !library.visualSearchActive && !library.items.isEmpty { searchSummary }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -62,9 +61,6 @@ struct Controls: View {
                 if !library.inBin {
                     Button("添加地址…", systemImage: "mappin.and.ellipse") {
                         library.requestAddress(for: library.addressTargets)
-                    }.disabled(library.marked.isEmpty)
-                    Button("匹配轨迹…", systemImage: "map") {
-                        library.chooseGPXFiles()
                     }.disabled(library.marked.isEmpty)
                     collectionMenu(targets)
                     if library.isCollectionSource {
@@ -145,7 +141,7 @@ struct Controls: View {
                     library.chooseGPXFiles()
                 }
                 .controlSize(.small)
-                .help("为当前筛选或目录结果匹配 GPX 或 CSV 轨迹")
+                .help("为图库全部照片匹配 GPX 或 CSV 轨迹")
                 .disabled(library.busy || library.importing)
             }
         }
@@ -159,36 +155,5 @@ struct Controls: View {
             .monospacedDigit().fixedSize().controlSize(.small).help("调整每行照片数量，窄窗口会自动减少列数")
     }
 
-    private var searchSummary: some View {
-        HStack(spacing: 6) {
-            if library.matching || library.searchIndexing || library.semanticQueryEncoding {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "magnifyingglass")
-            }
-            Text(library.items.isEmpty ? "没有匹配的照片" : "找到 \(library.items.count) 张照片")
-                .fontWeight(.medium)
-            if library.semanticSearchEngaged {
-                Label("AI 语义", systemImage: "sparkles")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help("已使用本机 SigLIP 2 模型按语义相关度排序")
-            }
-            if !library.searchSummary.isEmpty {
-                Text("·").foregroundStyle(.tertiary)
-                Text(library.searchSummary).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-            if library.searchFallback {
-                Text("· 无完全匹配，按相关度显示").foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Button("清除搜索", systemImage: "xmark.circle.fill") { library.clearSearch() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("清除搜索")
-                .accessibilityLabel("清除搜索")
-        }
-        .font(.callout)
-        .lineLimit(1)
-    }
 
 }

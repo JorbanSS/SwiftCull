@@ -61,6 +61,10 @@ actor AnalyticsSnapshotStore {
 final class Library {
     var workspace = Workspace()
 
+    var pinnedSidebar: [SidebarPin] = []
+
+    @ObservationIgnored static let pinnedSidebarKey = "sidebarPinnedItems"
+
     /// Unified source of truth for the sidebar, preview, quick filter, export, dashboard and creation.
     var currentSource: PhotoSource = .allPhotos
 
@@ -140,6 +144,12 @@ final class Library {
 
 
     var showsFootprintMap = false
+
+    var showExport = false
+
+    var exportTargets: [Photo] = []
+
+    var showShortcutReference = false
 
     @ObservationIgnored var analyticsTask: Task<Void, Never>?
 
@@ -337,7 +347,7 @@ final class Library {
     var mode = Mode.preview {
         didSet {
             guard mode != oldValue else { return }
-            if mode != .dashboard { showsFootprintMap = false }
+            if mode == .dashboard || mode == .creation || mode == .export { showsFootprintMap = false }
             if mode == .dashboard && (analyticsDirty || analyticsSnapshot == nil) && analyticsTask == nil {
                 scheduleAnalytics()
             }
@@ -371,6 +381,7 @@ final class Library {
     /// Leaves the analytics board and opens the in-app recycle bin in the merged preview view.
     func showRecycleBin() {
         guard !busy, !exporting else { return }
+        showsFootprintMap = false
         mode = .preview
         if !inBin { toggleBin() }
     }
@@ -428,7 +439,7 @@ final class Library {
 
     /// Single photo normally, or every marked photo in the active multi-selection.
     var editTargets: [Photo] {
-        guard !inBin, !comparing, mode != .dashboard else { return [] }
+        guard !inBin, !comparing, mode != .dashboard, !showsFootprintMap else { return [] }
         return selecting ? exportPhotos : selected.map { [$0] } ?? []
     }
 
@@ -649,6 +660,10 @@ final class Library {
         self.analyticsSnapshot = Self.loadAnalyticsSnapshot(from: analyticsFile)
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
+        if let data = UserDefaults.standard.data(forKey: Self.pinnedSidebarKey),
+           let pins = try? JSONDecoder().decode([SidebarPin].self, from: data) {
+            pinnedSidebar = pins
+        }
     }
 
     var folders: [Workspace.Folder] { workspace.folders }
@@ -694,15 +709,24 @@ final class Library {
     var busy: Bool { moving || addressWriting || gpsWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
 
     var canExport: Bool {
-        !busy && !inBin && selected != nil && (!selecting || !marked.isEmpty)
+        !busy && !inBin && !showsFootprintMap && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
+    }
+
+    /// Opens the export sheet with the photos selected before invoking the command.
+    func presentExport() {
+        guard canExport, !showExport else { return }
+        let targets = exportPhotos
+        guard !targets.isEmpty else { return }
+        exportTargets = targets
+        showExport = true
     }
 
     // Importing runs in the background. Adding, browsing or removing can restart the scan.
     var canImport: Bool { !busy && !exporting }
 
     var canMove: Bool {
-        guard !comparing, mode != .dashboard, !quickFinished, let selected else { return false }
+        guard !comparing, mode != .dashboard, !showsFootprintMap, !quickFinished, let selected else { return false }
         return canDiscard(selected)
     }
 
@@ -765,7 +789,7 @@ final class Library {
     // MARK: - GPX matching and archived tracks
     var gpxMatchTargets: [Photo] {
         guard !inBin else { return [] }
-        return exportPhotos
+        return allPhotos
     }
 
     var canUndoGPX: Bool { gpxUndo != nil && !gpsWriting }
@@ -795,7 +819,7 @@ final class Library {
     }
 
     var copyTargets: [Photo] {
-        guard mode != .dashboard, mode != .creation else { return [] }
+        guard mode != .dashboard, mode != .creation, !showsFootprintMap else { return [] }
         if selecting { return currentResults.filter { marked.contains($0.id) } }
         return selected.map { [$0] } ?? []
     }
@@ -874,7 +898,7 @@ final class Library {
     }
 
     var canCleanupRAW: Bool {
-        !inBin && !comparing && mode != .dashboard && !busy && !importing && !photos.isEmpty
+        !inBin && !comparing && mode != .dashboard && !showsFootprintMap && !busy && !importing && !photos.isEmpty
     }
 
     /// Shows all photos participating in the comparison whenever more exist than fit above.

@@ -104,6 +104,7 @@ extension Library {
     /// Switches to the merged preview view with a filter, used by heat-map day and lens drill-downs.
     func applyQuickFilter(_ filter: PhotoFilter) {
         guard !busy, !exporting else { return }
+        showsFootprintMap = false
         if inBin { toggleBin() }
         mode = .preview
         searchQuery = ""

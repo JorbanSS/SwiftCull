@@ -264,17 +264,28 @@ struct Preferences: View {
             }
             Section {
                 ForEach(library.smartFolderIDs(in: .common)) { id in
-                    HStack(spacing: 8) {
-                        AppIconView(icon: library.smartFolderIcon(id), size: 16)
-                        Text(library.smartFolderTitle(id))
-                        Spacer(minLength: 8)
-                        smartFolderSwitch(id)
+                    if id == .longExposure || id == .wideAperture {
+                        thresholdSmartFolderRow(id)
+                    } else {
+                        HStack(spacing: 8) {
+                            AppIconView(icon: library.smartFolderIcon(id), size: 16)
+                            Text(library.smartFolderTitle(id))
+                            Spacer(minLength: 8)
+                            smartFolderSwitch(id)
+                        }
+                    }
+                }
+                if currentThresholds != .default {
+                    Button("恢复默认阈值（1 秒 / f/2.0）") {
+                        longExposureSeconds = SmartFolderThresholds.defaultLongExposureSeconds
+                        wideApertureMax = SmartFolderThresholds.defaultWideApertureMax
+                        library.smartFolderPreferencesChanged()
                     }
                 }
             } header: {
                 Text("常用")
             } footer: {
-                Text("打开右侧开关可在左侧栏显示。")
+                Text("打开右侧开关可在左侧栏显示。慢门按 EXIF 快门时间 ≥ 阈值判定；大光圈按光圈 ≥ f/阈值判定（f/2 就是 1/2，所以 f/1.8 大于 f/2）。")
             }
             Section {
                 ForEach(SmartFolderID.allCases.filter { $0.group == .category }) { id in
@@ -291,22 +302,6 @@ struct Preferences: View {
             } footer: {
                 Text("打开右侧开关可在左侧栏显示；点名称右侧 ⓘ 查看类别判定规则。")
             }
-            Section {
-                ForEach(library.smartFolderIDs(in: .maintenance)) { id in
-                    maintenanceSmartFolderRow(id)
-                }
-                if currentThresholds != .default {
-                    Button("恢复默认阈值（1 秒 / f/2.0）") {
-                        longExposureSeconds = SmartFolderThresholds.defaultLongExposureSeconds
-                        wideApertureMax = SmartFolderThresholds.defaultWideApertureMax
-                        library.smartFolderPreferencesChanged()
-                    }
-                }
-            } header: {
-                Text("拍摄与清理")
-            } footer: {
-                Text("打开右侧开关可在左侧栏显示。慢门按 EXIF 快门时间 ≥ 阈值判定；大光圈按光圈 ≥ f/阈值判定（f/2 就是 1/2，所以 f/1.8 大于 f/2）。")
-            }
         }
         .formStyle(.grouped)
     }
@@ -319,7 +314,7 @@ struct Preferences: View {
             .accessibilityLabel("在侧栏显示\(library.smartFolderTitle(id))")
     }
 
-    private func maintenanceSmartFolderRow(_ id: SmartFolderID) -> some View {
+    private func thresholdSmartFolderRow(_ id: SmartFolderID) -> some View {
         HStack(spacing: 6) {
             AppIconView(icon: library.smartFolderIcon(id), size: 16)
             Text(library.smartFolderTitle(id))

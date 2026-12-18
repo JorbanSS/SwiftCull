@@ -115,7 +115,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(library: library, snapshot: snapshot) { library.showsFootprintMap = true }
+                    FootprintCard(library: library, snapshot: snapshot) { library.browseFootprintMap() }
                         .frame(maxWidth: .infinity)
                     LensCard(snapshot: snapshot) { lens in
                         library.applyQuickFilter(PhotoFilter(lens: lens))
@@ -126,7 +126,7 @@ struct AnalyticsDashboard: View {
                 HStack(alignment: .top, spacing: 16) {
                     FocalViewfinderCard(snapshot: snapshot)
                         .frame(maxWidth: .infinity)
-                    FootprintCard(library: library, snapshot: snapshot) { library.showsFootprintMap = true }
+                    FootprintCard(library: library, snapshot: snapshot) { library.browseFootprintMap() }
                         .frame(maxWidth: .infinity)
                 }
                 LensCard(snapshot: snapshot) { lens in
@@ -134,7 +134,7 @@ struct AnalyticsDashboard: View {
                 }
             } else {
                 FocalViewfinderCard(snapshot: snapshot)
-                FootprintCard(library: library, snapshot: snapshot) { library.showsFootprintMap = true }
+                FootprintCard(library: library, snapshot: snapshot) { library.browseFootprintMap() }
                 LensCard(snapshot: snapshot) { lens in
                     library.applyQuickFilter(PhotoFilter(lens: lens))
                 }

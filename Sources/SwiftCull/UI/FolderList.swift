@@ -5,11 +5,15 @@ struct FolderList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var expanded: Set<URL> = []
     @ViewState private var hoveredCollection: String?
-    @ViewState private var hoveredSmartHeader = false
     @ViewState private var showSmartProgress = false
     @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
     @AppStorage("folderSortDescending") private var sortDescending = false
-    @AppStorage("sidebarSmartFoldersExpanded") private var smartExpanded = true
+    @AppStorage("sidebarPinnedExpanded") private var pinnedExpanded = true
+    @AppStorage("sidebarSmartFolderCommonExpanded") private var smartCommonExpanded = true
+    @AppStorage("sidebarSmartFolderCategoryExpanded") private var smartCategoryExpanded = true
+    @AppStorage("sidebarFavoritesExpanded") private var favoritesExpanded = true
+    @AppStorage("sidebarDevicesExpanded") private var devicesExpanded = true
+    @AppStorage("sidebarFoldersExpanded") private var foldersExpanded = true
     @AppStorage("hiddenSmartFolders") private var hiddenSmartFolders = ""
 
     private var sortOrder: FolderSortOrder {
@@ -21,30 +25,103 @@ struct FolderList: View {
         return library.allSmartFolderIDs.filter { !hidden.contains($0.rawValue) }
     }
 
+    private var pinnedItems: [SidebarPin] {
+        library.pinnedSidebar.filter { pin in
+            switch pin {
+            case .folder:
+                return true
+            case .collection(let id):
+                return library.collections.contains { $0.id == id }
+            case .smartFolder(let id):
+                return visibleSmartFolders.contains(id)
+            case .device:
+                return true
+            }
+        }
+    }
+
+    private var expansionMask: Int {
+        (pinnedExpanded ? 1 : 0) | (smartCommonExpanded ? 2 : 0) | (smartCategoryExpanded ? 4 : 0)
+            | (favoritesExpanded ? 8 : 0) | (devicesExpanded ? 16 : 0) | (foldersExpanded ? 32 : 0)
+    }
+
+    private func isSmartGroupExpanded(_ group: SmartFolderGroup) -> Bool {
+        switch group {
+        case .common: smartCommonExpanded
+        case .category: smartCategoryExpanded
+        }
+    }
+
+    private func smartGroupBinding(_ group: SmartFolderGroup) -> Binding<Bool> {
+        switch group {
+        case .common: $smartCommonExpanded
+        case .category: $smartCategoryExpanded
+        }
+    }
+
     var body: some View {
         List {
-            Section("图库") {
+            Section {
                 collection("全部照片", icon: "photo.stack", usage: library.storage.total,
-                           selected: library.currentSource == .allPhotos) { library.browse(nil) }
+                           selected: library.currentSource == .allPhotos && !library.showsFootprintMap) { library.browse(nil) }
+                footprintRow
                 collection("回收站", icon: "trash", usage: library.storage.bin,
-                           selected: library.currentSource == .trash,
+                           selected: library.currentSource == .trash && !library.showsFootprintMap,
                            action: library.browseBin)
             }
-            if !visibleSmartFolders.isEmpty {
-                Section {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                            smartExpanded.toggle()
+            Section {
+                if pinnedExpanded {
+                    if pinnedItems.isEmpty {
+                        Text("右键左侧项目可固定到顶部。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 2)
+                    } else {
+                        ForEach(pinnedItems) { pin in
+                            pinnedRow(pin)
                         }
-                    } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(smartExpanded ? 90 : 0))
-                                .accessibilityHidden(true)
-                            SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
-                            Spacer(minLength: 0)
+                    }
+                }
+            } header: {
+                SidebarSectionHeader(title: "固定", expanded: $pinnedExpanded)
+            }
+            Section {
+                if favoritesExpanded {
+                    if library.collections.isEmpty {
+                        Text("拖拽缩略图到此处，或选中照片后右键添加到收藏夹。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 2)
+                    } else {
+                        ForEach(library.collections) { item in
+                            CollectionSidebarRow(library: library, collection: item)
+                        }
+                    }
+                }
+            } header: {
+                SidebarSectionHeader(title: "收藏夹", expanded: $favoritesExpanded) {
+                    SidebarHeaderIconButton(title: "新建收藏夹", systemImage: "plus", help: "新建收藏夹") {
+                        library.requestNewCollection()
+                    }
+                }
+            }
+            ForEach(SmartFolderGroup.allCases) { group in
+                let ids = visibleSmartFolders.filter { $0.group == group }
+                if !ids.isEmpty {
+                    Section {
+                        if isSmartGroupExpanded(group) {
+                            VStack(spacing: 0) {
+                                ForEach(ids) { id in
+                                    SmartFolderGroupRow(library: library, id: id)
+                                }
+                            }
+                            .listRowInsets(EdgeInsets(top: 0, leading: 7, bottom: 0, trailing: 7))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .transition(.opacity)
+                        }
+                    } header: {
+                        SidebarSectionHeader(title: group.title, expanded: smartGroupBinding(group)) {
                             if showSmartProgress && library.smartFolderRefreshing {
                                 ProgressView()
                                     .controlSize(.small)
@@ -52,105 +129,64 @@ struct FolderList: View {
                                     .accessibilityLabel("正在计算智能文件夹")
                             }
                         }
-                        .padding(.leading, -10.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .onHover { hoveredSmartHeader = $0 }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(selectionBackground(false, hovered: hoveredSmartHeader))
-                    .accessibilityLabel("智能文件夹")
-                    .accessibilityValue(smartExpanded ? "已展开" : "已收起")
-                    if smartExpanded {
-                        ForEach(SmartFolderGroup.allCases) { group in
-                            let ids = visibleSmartFolders.filter { $0.group == group }
-                            if !ids.isEmpty {
-                                Text(group.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 4)
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                                    .accessibilityAddTraits(.isHeader)
-                                ForEach(ids) { id in
-                                    smartFolderRow(id)
-                                }
+                }
+            }
+            Section {
+                if devicesExpanded {
+                    Button {
+                        library.showCard = true
+                    } label: { SidebarRowLabel("拷卡…", icon: "sdcard") }
+                    ForEach(library.card.devices) { device in
+                        let pin = SidebarPin.Device(device)
+                        Button {
+                            if !library.card.copying { library.card.scan(device) }
+                            library.showCard = true
+                        } label: {
+                            SidebarRowLabel(device.name,
+                                            icon: device.kind == .camera ? "camera" : "externaldrive")
+                                .lineLimit(1)
+                        }
+                        .help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
+                        .contextMenu {
+                            if library.isPinned(.device(pin)) {
+                                Button("取消固定", systemImage: "pin.slash") { library.unpin(.device(pin)) }
+                            } else {
+                                Button("固定到顶部", systemImage: "pin") { library.togglePinned(.device(pin)) }
+                            }
+                        }
+                    }
+                }
+            } header: {
+                SidebarSectionHeader(title: "设备", expanded: $devicesExpanded)
+            }
+            Section {
+                if foldersExpanded {
+                    ForEach(library.storage.children(of: nil, sortedBy: sortOrder), id: \.self) { url in
+                        FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
+                    }
+                }
+            } header: {
+                SidebarSectionHeader(title: "文件夹", expanded: $foldersExpanded) {
+                    HStack(spacing: 2) {
+                        sortMenu
+                        SidebarHeaderIconButton(title: "重新读取", systemImage: "arrow.clockwise",
+                                                help: "重新读取文件夹", action: library.refresh)
+                        SidebarHeaderIconButton(title: "添加文件夹", systemImage: "folder.badge.plus",
+                                                help: "添加文件夹") {
+                            Task {
+                                while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
+                                library.chooseFolder()
                             }
                         }
                     }
                 }
             }
-            Section {
-                if library.collections.isEmpty {
-                    Text("拖拽缩略图到此处，或选中照片后右键添加到收藏夹。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 2)
-                } else {
-                    ForEach(library.collections) { item in
-                        CollectionSidebarRow(library: library, collection: item)
-                    }
-                }
-            } header: {
-                HStack(spacing: 8) {
-                    Text("收藏夹")
-                    Spacer()
-                    Button("新建收藏夹", systemImage: "plus") {
-                        library.requestNewCollection()
-                    }
-                    .help("新建收藏夹")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .font(.system(size: 13, weight: .medium))
-                .padding(.trailing, 12)
-                .padding(.vertical, 4)
-            }
-            Section {
-                Button {
-                    library.showCard = true
-                } label: { SidebarRowLabel("拷卡…", icon: "sdcard") }
-                ForEach(library.card.devices) { device in
-                    Button {
-                        if !library.card.copying { library.card.scan(device) }
-                        library.showCard = true
-                    } label: {
-                        SidebarRowLabel(device.name,
-                                        icon: device.kind == .camera ? "camera" : "externaldrive")
-                            .lineLimit(1)
-                    }.help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
-                }
-            } header: { Text("设备") }
-            Section {
-                ForEach(library.storage.children(of: nil, sortedBy: sortOrder), id: \.self) { url in
-                    FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
-                }
-            } header: {
-                HStack(spacing: 8) {
-                    Text("文件夹")
-                    Spacer()
-                    sortMenu
-                    Button("重新读取", systemImage: "arrow.clockwise", action: library.refresh)
-                        .help("重新读取文件夹")
-                    Button("添加文件夹", systemImage: "folder.badge.plus") {
-                        Task {
-                            while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
-                            library.chooseFolder()
-                        }
-                    }.help("添加文件夹")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .font(.system(size: 13, weight: .medium))
-                .padding(.trailing, 12)
-                .padding(.vertical, 4)
-            }
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden)
+        .contentMargins(.top, 0, for: .scrollContent)
         .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: expansionMask)
         .task(id: library.smartFolderRefreshing) {
             guard library.smartFolderRefreshing else { showSmartProgress = false; return }
             try? await Task.sleep(for: .milliseconds(250))
@@ -173,45 +209,80 @@ struct FolderList: View {
         }
     }
 
+    @ViewBuilder
+    private func pinnedRow(_ pin: SidebarPin) -> some View {
+        switch pin {
+        case .folder(let url):
+            PinnedFolderRow(library: library, url: url)
+        case .collection(let id):
+            if let collection = library.collections.first(where: { $0.id == id }) {
+                CollectionSidebarRow(library: library, collection: collection, pinned: true)
+            }
+        case .smartFolder(let id):
+            if visibleSmartFolders.contains(id) {
+                smartFolderRow(id, pinned: true)
+            }
+        case .device(let device):
+            PinnedDeviceRow(library: library, pin: device)
+        }
+    }
+
+    private var footprintRow: some View {
+        let selected = library.showsFootprintMap
+        let key = "照片地图"
+        return Button(action: library.browseFootprintMap) {
+            HStack {
+                SidebarRowLabel("照片地图", icon: "map")
+                Spacer()
+                Text(library.footprintLocatedCount.formatted())
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }.contentShape(.rect)
+        }
+        .help("在地图上查看已定位的 \(library.footprintLocatedCount) 张照片与轨迹")
+        .onHover { hovering in
+            if hovering { hoveredCollection = key }
+            else if hoveredCollection == key { hoveredCollection = nil }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == key))
+    }
+
     private var sortMenu: some View {
         Menu {
             ForEach(FolderSortField.allCases) { field in
-                Button {
-                    sortField = field.rawValue
-                } label: {
-                    if sortField == field.rawValue {
-                        Label(field.title, systemImage: "checkmark")
-                    } else {
-                        Text(field.title)
+                Toggle(field.title, isOn: Binding(
+                    get: { sortField == field.rawValue },
+                    set: { selected in
+                        if selected { sortField = field.rawValue }
                     }
-                }
+                ))
             }
             Divider()
-            Button {
-                sortDescending = false
-            } label: {
-                if !sortDescending {
-                    Label("升序", systemImage: "checkmark")
-                } else {
-                    Text("升序")
+            Toggle("升序", isOn: Binding(
+                get: { !sortDescending },
+                set: { selected in
+                    if selected { sortDescending = false }
                 }
-            }
-            Button {
-                sortDescending = true
-            } label: {
-                if sortDescending {
-                    Label("倒序", systemImage: "checkmark")
-                } else {
-                    Text("倒序")
+            ))
+            Toggle("倒序", isOn: Binding(
+                get: { sortDescending },
+                set: { selected in
+                    if selected { sortDescending = true }
                 }
-            }
+            ))
         } label: {
-            Label("文件夹排序", systemImage: "arrow.up.arrow.down")
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .tint(Color(nsColor: .secondaryLabelColor))
         .help("按名称或最后修改时间排序文件夹")
+        .accessibilityLabel("文件夹排序")
     }
 
     private func collection(_ title: String, icon: String, usage: StorageIndex.Usage,
@@ -235,8 +306,8 @@ struct FolderList: View {
         .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == title))
     }
 
-    private func smartFolderRow(_ id: SmartFolderID) -> some View {
-        let selected = library.currentSource == .smartFolder(id)
+    private func smartFolderRow(_ id: SmartFolderID, pinned: Bool = false) -> some View {
+        let selected = library.currentSource == .smartFolder(id) && !library.showsFootprintMap
         let title = library.smartFolderTitle(id)
         let key = "smart:\(id.rawValue)"
         return Button {
@@ -258,6 +329,17 @@ struct FolderList: View {
             if hovering { hoveredCollection = key }
             else if hoveredCollection == key { hoveredCollection = nil }
         }
+        .contextMenu {
+            if pinned || library.isPinned(.smartFolder(id)) {
+                Button("取消固定", systemImage: "pin.slash") {
+                    library.unpin(.smartFolder(id))
+                }
+            } else {
+                Button("固定到顶部", systemImage: "pin") {
+                    library.togglePinned(.smartFolder(id))
+                }
+            }
+        }
         .listRowSeparator(.hidden)
         .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == key))
     }
@@ -271,15 +353,137 @@ struct FolderList: View {
     }
 }
 
+private struct SidebarSectionHeader<Actions: View>: View {
+    let title: String
+    @Binding var expanded: Bool
+    @ViewBuilder let actions: () -> Actions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(title: String, expanded: Binding<Bool>, @ViewBuilder actions: @escaping () -> Actions) {
+        self.title = title
+        self._expanded = expanded
+        self.actions = actions
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button(action: toggle) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+
+            actions()
+
+            Button(action: toggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 18, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 12)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
+    }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+            expanded.toggle()
+        }
+    }
+}
+
+extension SidebarSectionHeader where Actions == EmptyView {
+    init(title: String, expanded: Binding<Bool>) {
+        self.init(title: title, expanded: expanded) { EmptyView() }
+    }
+}
+
+private struct SidebarHeaderIconButton: View {
+    let title: String
+    let systemImage: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(title)
+    }
+}
+
+private struct SmartFolderGroupRow: View {
+    let library: Library
+    let id: SmartFolderID
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let selected = library.currentSource == .smartFolder(id) && !library.showsFootprintMap
+        let title = library.smartFolderTitle(id)
+        Button {
+            library.browseSmartFolder(id)
+        } label: {
+            HStack {
+                SidebarRowLabel(title, icon: library.smartFolderIcon(id))
+                Spacer()
+                if library.importing && selected {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text((library.smartFolderCounts[id] ?? 0).formatted())
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 3.5)
+            .contentShape(.rect)
+        }
+        .help("\(title) · \(library.smartFolderCounts[id] ?? 0) 张")
+        .onHover { hovered = $0 }
+        .contextMenu {
+            if library.isPinned(.smartFolder(id)) {
+                Button("取消固定", systemImage: "pin.slash") { library.unpin(.smartFolder(id)) }
+            } else {
+                Button("固定到顶部", systemImage: "pin") { library.togglePinned(.smartFolder(id)) }
+            }
+        }
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+                      : (hovered ? Color.primary.opacity(0.06) : Color.clear))
+                .padding(.vertical, 2)
+        )
+    }
+}
+
 private struct CollectionSidebarRow: View {
     let library: Library
     let collection: PhotoCollection
+    var pinned = false
     @ViewState private var hovered = false
     @ViewState private var dropTargeted = false
     @ViewState private var showIconPicker = false
 
     var body: some View {
-        let selected = library.currentSource == .collection(collection.id)
+        let selected = library.currentSource == .collection(collection.id) && !library.showsFootprintMap
         Button {
             library.browseCollection(collection.id)
         } label: {
@@ -294,14 +498,30 @@ private struct CollectionSidebarRow: View {
         .help("\(collection.name) · \(library.collectionCount(collection.id)) 张")
         .onHover { hovered = $0 }
         .contextMenu {
-            Button("更换图标…", systemImage: "square.grid.2x2") {
-                showIconPicker = true
-            }
-            Button("重命名…", systemImage: "pencil") {
-                library.requestRenameCollection(collection.id)
-            }
-            Button("删除收藏夹（不删除照片）…", systemImage: "trash", role: .destructive) {
-                library.requestDeleteCollection(collection.id)
+            if pinned {
+                Button("取消固定", systemImage: "pin.slash") {
+                    library.unpin(.collection(collection.id))
+                }
+            } else {
+                Button("更换图标…", systemImage: "square.grid.2x2") {
+                    showIconPicker = true
+                }
+                Button("重命名…", systemImage: "pencil") {
+                    library.requestRenameCollection(collection.id)
+                }
+                Button("删除收藏夹（不删除照片）…", systemImage: "trash", role: .destructive) {
+                    library.requestDeleteCollection(collection.id)
+                }
+                Divider()
+                if library.isPinned(.collection(collection.id)) {
+                    Button("取消固定", systemImage: "pin.slash") {
+                        library.unpin(.collection(collection.id))
+                    }
+                } else {
+                    Button("固定到顶部", systemImage: "pin") {
+                        library.togglePinned(.collection(collection.id))
+                    }
+                }
             }
         }
         .sheet(isPresented: $showIconPicker) {
@@ -349,6 +569,83 @@ private struct SidebarRowLabel: View {
     }
 }
 
+private struct PinnedFolderRow: View {
+    let library: Library
+    let url: URL
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let selected = library.currentSource == .folder(url) && !library.showsFootprintMap
+        let offline = library.unavailable.contains(url)
+        let imported = library.folders.first { $0.id == url }
+        let usage = library.storage.folders[url] ?? .init()
+        Button {
+            let folder = imported ?? Workspace.Folder(url: url, recursive: true)
+            library.browse(folder)
+        } label: {
+            HStack {
+                SidebarRowLabel(url.lastPathComponent, icon: offline ? "exclamationmark.triangle" : "folder")
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if library.importing && selected {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(offline ? "不可用" : usage.count.formatted())
+                        .foregroundStyle(.secondary).monospacedDigit()
+                }
+            }.contentShape(.rect)
+        }
+        .help("\(url.path)\n\(usage.summary)")
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Button("取消固定", systemImage: "pin.slash") { library.unpin(.folder(url)) }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+                      : (hovered ? Color.primary.opacity(0.06) : Color.clear))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+        )
+    }
+}
+
+private struct PinnedDeviceRow: View {
+    let library: Library
+    let pin: SidebarPin.Device
+    @ViewState private var hovered = false
+
+    private var device: CardTransfer.Device? {
+        library.card.devices.first { $0.id == pin.id }
+    }
+
+    var body: some View {
+        let connected = device != nil
+        Button {
+            guard let device else { return }
+            if !library.card.copying { library.card.scan(device) }
+            library.showCard = true
+        } label: {
+            SidebarRowLabel(pin.name, icon: pin.isCamera ? "camera" : "externaldrive")
+                .lineLimit(1)
+                .opacity(connected ? 1 : 0.45)
+        }
+        .help(connected ? (pin.isCamera ? "USB 相机" : device?.volume?.path ?? "") : "设备未连接")
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Button("取消固定", systemImage: "pin.slash") { library.unpin(.device(pin)) }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(hovered ? Color.primary.opacity(0.06) : Color.clear)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+        )
+    }
+}
+
 private struct FolderBranch: View {
     let library: Library
     let url: URL
@@ -358,7 +655,7 @@ private struct FolderBranch: View {
 
     var body: some View {
         let children = library.storage.children(of: url, sortedBy: sortOrder)
-        let selected = library.currentSource == .folder(url)
+        let selected = library.currentSource == .folder(url) && !library.showsFootprintMap
         Group {
             if children.isEmpty { row } else {
                 DisclosureGroup(isExpanded: Binding(get: { expanded.contains(url) }, set: { open in
@@ -380,7 +677,7 @@ private struct FolderBranch: View {
     }
 
     private var row: some View {
-        let selected = library.currentSource == .folder(url)
+        let selected = library.currentSource == .folder(url) && !library.showsFootprintMap
         let offline = library.unavailable.contains(url)
         let imported = library.folders.first { $0.id == url }
         let folder = imported ?? Workspace.Folder(url: url, recursive: true)
@@ -407,6 +704,12 @@ private struct FolderBranch: View {
             }
             Button("在访达中打开", systemImage: "folder") {
                 NSWorkspace.shared.open(url)
+            }
+            Divider()
+            if library.isPinned(.folder(url)) {
+                Button("取消固定", systemImage: "pin.slash") { library.unpin(.folder(url)) }
+            } else {
+                Button("固定到顶部", systemImage: "pin") { library.togglePinned(.folder(url)) }
             }
             Divider()
             Button("从列表移除（保留原件）", systemImage: "minus.circle") { library.remove(folder) }

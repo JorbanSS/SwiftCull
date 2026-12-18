@@ -168,6 +168,7 @@ extension Library {
     /// Jumps to the given photo in preview, switching to the full library if needed.
     func revealPhoto(_ id: URL) {
         guard !busy, !exporting, !importing else { return }
+        showsFootprintMap = false
         if inBin { toggleBin() }
         if filter.active || searchActive {
             searchQuery = ""
