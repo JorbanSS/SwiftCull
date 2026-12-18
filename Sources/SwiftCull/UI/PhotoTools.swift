@@ -126,7 +126,7 @@ struct PhotoMarkingTools: View {
                 Label("颜色标签", systemImage: label == nil ? "circle.dashed" : "circle.fill")
                     .foregroundStyle(label?.swatch ?? Color.secondary)
             }
-            .help("设置颜色标签，按通用 xmp:Label 写入同名 XMP 侧车")
+            .help("设置颜色标签")
             .disabled(!library.canEditSelection)
 
             let flag = library.editFlag

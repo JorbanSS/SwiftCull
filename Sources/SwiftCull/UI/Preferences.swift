@@ -4,6 +4,7 @@ struct Preferences: View {
     let library: Library
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("recursive") private var recursive = false
+    @AppStorage("hiddenSmartFolders") private var hiddenSmartFolders = ""
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
     @AppStorage(ReviewAssistKeys.sensitivity) private var peakingSensitivity = PeakingSensitivity.medium.rawValue
     @AppStorage(ReviewAssistKeys.peakColor) private var peakingColor = PeakingColor.cyan.rawValue
@@ -101,8 +102,47 @@ struct Preferences: View {
                 Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组。点击「重新计算连拍分组」会忽略旧的分组特征缓存，按当前算法重新提取并计算。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            Section("侧栏智能文件夹") {
+                Text("勾选要在左侧栏显示的项目。列表中的数量按跨目录去重后实时计算，并排除回收站照片。")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(SmartFolderGroup.allCases) { group in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(group.title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                        ForEach(SmartFolderID.allCases.filter { $0.group == group }) { id in
+                            Toggle(id.title, isOn: smartFolderVisibilityBinding(id))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
             Section("元数据") {
-                Text("星级、旗标、颜色标签和地址始终写入与原片同名的标准 .xmp 侧车文件，不修改 RAW 或 JPEG 原件的任何字节；使用 Lightroom / Capture One 通用的 xmp:Rating、xmpDM:pick、xmp:Label、exif:GPSLatitude/GPSLongitude 与 Iptc4xmpCore:Location 字段。")
+                Toggle("与 Lightroom Classic 双向同步", isOn: Binding(
+                    get: { library.lightroomEnabled }, set: { library.lightroomEnabled = $0 }))
+                if library.lightroomEnabled {
+                    HStack(spacing: 8) {
+                        Image(systemName: library.lightroomStatus.hasPrefix("已连接") ? "checkmark.circle.fill" : "circle.dashed")
+                            .foregroundStyle(library.lightroomStatus.hasPrefix("已连接") ? .green : .secondary)
+                            .accessibilityLabel(library.lightroomStatus.hasPrefix("已连接") ? "已连接" : "未连接")
+                        Text(library.lightroomStatus).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("显示插件位置…") {
+                            if let url = Bundle.main.url(forResource: "SwiftCull", withExtension: "lrplugin") {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                    }
+                    Text("在 Lightroom Classic 的「工具 → 增效工具管理器」中查看 SwiftCull 插件，确认已启用。若列表中还没有该插件，点「显示插件位置…」，在管理器中点「添加」，选择 SwiftCull.lrplugin。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Toggle("同步 Lightroom 中的文件夹", isOn: Binding(
+                        get: { library.lightroomFoldersEnabled }, set: { library.lightroomFoldersEnabled = $0 }))
+                    Text("自动把 Lightroom 目录中新增的文件夹加入 SwiftCull，不改变已在 SwiftCull 中手动移除的文件夹，也不会删除磁盘上的目录。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("两款应用同时运行时，同步同路径照片的星级、旗标、颜色标签、文字地址、GPS 和海拔。修改 Lightroom 目录后会自动带回 SwiftCull，无需导出或重新导入。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("删除不会跨应用执行：Lightroom 删除原片后，SwiftCull 重新读取时才会移除缺失照片；SwiftCull 删除只移入自己的回收站，Lightroom 中的对应照片会显示为缺失。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Text("编辑保存在本机图库中。SwiftCull 不修改原片，也不生成 XMP。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -208,7 +248,7 @@ struct Preferences: View {
                         .font(.headline.monospacedDigit())
                         .foregroundStyle(.orange)
                 }
-                LabeledContent("废片彻底删除") {
+                LabeledContent("废片移入系统回收站") {
                     Text("\(summary.deletedCount) 张 · \(summary.deletedBytes.formatted(.byteCount(style: .file)))")
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
@@ -224,11 +264,11 @@ struct Preferences: View {
             Section {
                 Button("重置账本…", role: .destructive) { confirmResetLedger = true }
             } footer: {
-                Text("「累计释放空间」= 彻底删除释放 + 导出压缩节省。账本保存在 Application Support/SwiftCull/StatsLedger.json。")
+                Text("「累计释放空间」= 移入系统回收站释放 + 导出压缩节省。账本保存在 Application Support/SwiftCull/StatsLedger.json。")
             }
             Section("最近记录") {
                 if recent.isEmpty {
-                    Text("还没有记录。在回收站彻底删除照片，或导出压缩尺寸后，这里会自动累积战果。")
+                    Text("还没有记录。在回收站将照片移到系统回收站，或导出压缩尺寸后，这里会自动累积战果。")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     ForEach(recent.prefix(10)) { entry in
@@ -238,7 +278,7 @@ struct Preferences: View {
                                 .frame(width: 18)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.kind == .deletion
-                                     ? "彻底删除 \(entry.count) 张 · 释放 \(entry.bytes.formatted(.byteCount(style: .file)))"
+                                     ? "移到系统回收站 \(entry.count) 张 · 释放 \(entry.bytes.formatted(.byteCount(style: .file)))"
                                      : "导出 \(entry.count) 张 · 节省 \(entry.bytes.formatted(.byteCount(style: .file)))")
                                     .font(.callout)
                                 Text("\(entry.date.formatted(date: .abbreviated, time: .shortened))\(entry.location.isEmpty ? "" : " · \(entry.location)")")
@@ -289,6 +329,20 @@ struct Preferences: View {
     }
 
     // MARK: - Helpers
+
+    private func smartFolderVisibilityBinding(_ id: SmartFolderID) -> Binding<Bool> {
+        Binding {
+            !hiddenSmartFolderSet.contains(id.rawValue)
+        } set: { visible in
+            var hidden = hiddenSmartFolderSet
+            if visible { hidden.remove(id.rawValue) } else { hidden.insert(id.rawValue) }
+            hiddenSmartFolders = hidden.sorted().joined(separator: ",")
+        }
+    }
+
+    private var hiddenSmartFolderSet: Set<String> {
+        Set(hiddenSmartFolders.split(separator: ",").map(String.init))
+    }
 
     private var versionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""

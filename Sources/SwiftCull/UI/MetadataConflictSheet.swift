@@ -52,7 +52,7 @@ struct MetadataConflictSheet: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Text("选择只写入同名 .xmp 侧车，不修改原始照片。")
+                Text("选择保存在图库中，原片和已有 XMP 保持不变。")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button("稍后处理") { dismiss() }

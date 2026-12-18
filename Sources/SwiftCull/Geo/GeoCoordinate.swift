@@ -1,7 +1,7 @@
 import CoreLocation
 import Foundation
 
-/// A validated WGS-84 coordinate stored in Library.json, sidecar previews and GPX archives.
+/// A validated WGS-84 coordinate stored in Edits.sqlite, sidecar previews and GPX archives.
 struct PhotoCoordinate: Codable, Equatable, Hashable, Sendable {
     var latitude: Double
     var longitude: Double

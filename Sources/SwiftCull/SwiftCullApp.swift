@@ -130,13 +130,27 @@ struct SwiftCullApp: App {
                         Button("保留并查看下一张") { library.requestDecision(.keep, animate: true) }
                             .keyboardShortcut(.space, modifiers: []).disabled(!library.canMove)
                     }
-                    Button("移入回收站") { library.requestDecision(.discard, animate: false) }
-                        .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || library.comparing || !library.canMove)
+                    if library.isCollectionSource && !library.inBin {
+                        let targets = library.collectionActionTargets
+                        Button("从收藏夹移除", systemImage: "minus.circle") {
+                            library.removeSelectionFromCollection()
+                        }
+                        .keyboardShortcut(.delete, modifiers: [])
+                        .disabled(targets.isEmpty || library.busy || library.importing || library.exporting)
+                        Button("移入回收站", systemImage: "trash") {
+                            library.discardActionTargets()
+                        }
+                        .keyboardShortcut(.delete, modifiers: [.option])
+                        .disabled(targets.isEmpty || library.comparing || !targets.allSatisfy(library.canDiscard))
+                    } else {
+                        Button("移入回收站") { library.requestDecision(.discard, animate: false) }
+                            .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || library.comparing || !library.canMove)
+                    }
                     if library.inBin {
                         Button("恢复所选照片") { library.restoreSelection() }
                             .disabled(!library.canDeletePermanently)
                     }
-                    Button("彻底删除…", role: .destructive) { library.requestDeletePermanently() }
+                    Button("移到系统回收站…", systemImage: "trash", role: .destructive) { library.requestDeletePermanently() }
                         .disabled(!library.canDeletePermanently)
                     Button(library.inBin ? "返回照片" : "查看回收站", action: library.toggleBin)
                         .keyboardShortcut("b").disabled(library.folders.isEmpty || library.busy || library.importing)

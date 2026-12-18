@@ -47,6 +47,7 @@ struct Filmstrip: View {
                 .frame(width: side, height: side)
         } else {
             tile.frame(width: side, height: side)
+            .draggable(PhotoDragPayload(paths: library.dragPaths(for: item)))
             .contextMenu {
                 photoMenu(item)
             }
@@ -80,6 +81,9 @@ struct Filmstrip: View {
             NSWorkspace.shared.activateFileViewerSelecting(item.files)
         }
         EditorMenu(photo: item, library: library)
+        if !library.inBin {
+            collectionMenu(item)
+        }
         if hasCompare {
             Divider()
             if !library.inBin {
@@ -138,17 +142,46 @@ struct Filmstrip: View {
             Button("恢复到原文件夹", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
                 .disabled(library.busy || library.importing)
         }
+        if library.isCollectionSource {
+            Button {
+                library.removeFromCurrentCollection([item])
+            } label: {
+                Label("从收藏夹移除", systemImage: "minus.circle")
+            }
+            .keyboardShortcut(.delete, modifiers: [])
+            .disabled(library.moving || library.importing || library.exporting)
+        }
         Button(role: .destructive) {
             guard let index = library.items.firstIndex(of: item) else { return }
             library.select(index)
             if library.inBin { library.requestDeletePermanently(item) }
-            else { library.requestDecision(.discard, animate: false) }
+            else { library.discardTargets([item]) }
         } label: {
-            Label(library.inBin ? "彻底删除…" : "移入回收站",
+            Label(library.inBin ? "移到系统回收站…" : "移入回收站",
                   systemImage: library.inBin ? "trash.fill" : "trash")
         }
+        .keyboardShortcut(library.isCollectionSource ? KeyEquivalent.delete : KeyEquivalent.delete,
+                          modifiers: library.isCollectionSource && !library.inBin ? [.option] : [])
         .foregroundStyle(.red)
         .disabled(library.inBin ? library.busy || library.importing : !library.canDiscard(item))
+    }
+
+    private func collectionMenu(_ item: Photo) -> some View {
+        let targets = library.contextTargets(for: item)
+        return Menu {
+            ForEach(library.collections) { collection in
+                Button(collection.name) {
+                    library.addToCollection(collection.id, photos: targets)
+                }
+            }
+            if !library.collections.isEmpty { Divider() }
+            Button("新建收藏夹…") {
+                library.requestNewCollection(adding: targets)
+            }
+        } label: {
+            Label("添加到收藏夹", systemImage: "folder.badge.plus")
+        }
+        .disabled(library.moving || library.importing || library.exporting)
     }
 
     private func colorLabelMenu(_ item: Photo) -> some View {

@@ -54,6 +54,8 @@ enum ShortcutCatalog {
         ShortcutGroup(title: "筛选与标记", items: [
             keep,
             trash,
+            ShortcutItem(title: "从收藏夹移除（收藏夹内）", keys: "⌫"),
+            ShortcutItem(title: "移入回收站（收藏夹内）", keys: "⌥⌫"),
             rate,
             unrate,
             ShortcutItem(title: "标为选取", keys: "P"),

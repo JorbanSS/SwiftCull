@@ -44,7 +44,7 @@ struct Thumbnail: View {
                     .padding(5)
             }
             .overlay(alignment: .bottomLeading) {
-                if similarity != nil || rating > 0 || flag != nil || colorLabel != nil {
+                if similarity != nil || rating > 0 || flag != nil {
                     HStack(spacing: 4) {
                         if let similarity {
                             Text(String(format: "%.2f", similarity))
@@ -66,12 +66,6 @@ struct Thumbnail: View {
                             Text("\(rating) ★").font(.caption2.bold()).foregroundStyle(.white)
                                 .padding(.horizontal, 5).padding(.vertical, 2)
                                 .background(.black.opacity(0.78), in: .capsule)
-                        }
-                        if let colorLabel {
-                            Circle().fill(colorLabel.swatch).frame(width: 9, height: 9)
-                                .overlay { Circle().stroke(.white.opacity(0.95), lineWidth: 1.2) }
-                                .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
-                                .accessibilityLabel(colorLabel.title)
                         }
                     }.padding(4)
                 }

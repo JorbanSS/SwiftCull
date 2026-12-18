@@ -55,6 +55,7 @@ struct Controls: View {
     @ViewBuilder
     private var selection: some View {
         if library.selecting {
+            let targets = library.collectionActionTargets
             HStack(spacing: 6) {
                 Button("取消", action: library.endSelection)
                 Button("全选") { library.beginSelection(all: true) }
@@ -65,18 +66,66 @@ struct Controls: View {
                     Button("GPX 匹配…", systemImage: "map") {
                         library.chooseGPXFiles()
                     }.disabled(library.marked.isEmpty)
+                    collectionMenu(targets)
+                    if library.isCollectionSource {
+                        Button("从收藏夹移除", systemImage: "minus.circle") {
+                            library.removeSelectionFromCollection()
+                        }
+                        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+                        Button("移入回收站", systemImage: "trash", role: .destructive) {
+                            library.discardActionTargets()
+                        }
+                        .disabled(targets.isEmpty || !targets.allSatisfy(library.canDiscard))
+                    }
                 }
                 Text("\(library.marked.count) 张").foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         } else if !library.items.isEmpty {
-            Button("多选", systemImage: "checklist") {
-                library.beginSelection()
+            let targets = library.collectionActionTargets
+            HStack(spacing: 6) {
+                Button("多选", systemImage: "checklist") {
+                    library.beginSelection()
+                }
+                .controlSize(.small)
+                .help("进入多选模式，选择照片后顶部编辑操作会应用到全部所选照片")
+                if !library.inBin {
+                    collectionMenu(targets)
+                    if library.isCollectionSource {
+                        Button("从收藏夹移除", systemImage: "minus.circle") {
+                            library.removeSelectionFromCollection()
+                        }
+                        .controlSize(.small)
+                        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+                        .help("仅移除收藏夹引用，保留原片（⌫）")
+                        Button("移入回收站", systemImage: "trash", role: .destructive) {
+                            library.discardActionTargets()
+                        }
+                        .controlSize(.small)
+                        .disabled(targets.isEmpty || !targets.allSatisfy(library.canDiscard))
+                        .help("将原片移入 SwiftCull 回收站（⌥⌫）")
+                    }
+                }
             }
-            .controlSize(.small)
-            .help("进入多选模式，选择照片后顶部编辑操作会应用到全部所选照片")
         }
+    }
+
+    private func collectionMenu(_ targets: [Photo]) -> some View {
+        Menu("添加到收藏夹", systemImage: "folder.badge.plus") {
+            ForEach(library.collections) { collection in
+                Button(collection.name) {
+                    library.addToCollection(collection.id, photos: targets)
+                }
+            }
+            if !library.collections.isEmpty { Divider() }
+            Button("新建收藏夹…") {
+                library.requestNewCollection(adding: targets)
+            }
+        }
+        .controlSize(.small)
+        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+        .help("将所选照片添加到收藏夹")
     }
 
     @ViewBuilder

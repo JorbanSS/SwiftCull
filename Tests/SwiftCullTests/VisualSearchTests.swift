@@ -159,7 +159,7 @@ private func waitForVisualLibrary(_ library: Library) async throws {
         try #require(ContinuousClock.now < deadlineForWrites)
         try await Task.sleep(for: .milliseconds(10))
     }
-    let metadata = try SidecarStore.read(at: SidecarStore.url(for: photoB))
+    let metadata = try library.editStore.read(photoB).applying()
     #expect(metadata.flag == .picked)
     #expect(metadata.colorLabel == .red)
     library.endSelection()

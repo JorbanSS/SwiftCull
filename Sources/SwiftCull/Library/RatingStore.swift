@@ -3,11 +3,7 @@ import Foundation
 enum RatingStore {
     static var executable: URL { PhotoMetadata.executable }
 
-    static func read(_ files: [URL], verify expected: Int? = nil) throws -> [URL: Int] {
-        try readBatch(files, verify: expected).ratings
-    }
-
-    static func readBatch(_ files: [URL], verify expected: Int? = nil) throws
+    static func readBatch(_ files: [URL]) throws
         -> (ratings: [URL: Int], captures: [URL: PhotoFilter.Capture], labels: [URL: PhotoColorLabel],
             addresses: [URL: PhotoAddressStore.Metadata], flags: [URL: PhotoFlag], sidecars: Set<URL>,
             embedded: [URL: SidecarMetadata], sidecarMetadata: [URL: SidecarMetadata]) {
@@ -25,9 +21,9 @@ enum RatingStore {
             "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude", "-XMP-iptcCore:Location"
         ]
         let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields, files: query,
-                                         allowPartial: expected == nil)
+                                         allowPartial: true)
         // The entire batch may have moved to the recycle bin during a background read.
-        if data.isEmpty && expected == nil && files.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) {
+        if data.isEmpty && files.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) {
             return ([:], [:], [:], [:], [:], [], [:], [:])
         }
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
@@ -57,29 +53,30 @@ enum RatingStore {
             let sidecarRow = sidecarByFile[file].flatMap { rowByPath[$0.path] }.flatMap { $0["Error"] == nil ? $0 : nil }
             var rating: Int
             if let sidecarRow {
-                let meta = SidecarStore.parse(row: sidecarRow)
+                var meta = SidecarStore.parse(row: sidecarRow)
                 sidecarMetadata[file] = meta
+                if meta.flag == nil { meta.pick = embeddedMeta.flag?.rawValue }
+                if meta.rating == nil { meta.rating = embeddedMeta.rating }
+                if meta.label == nil { meta.label = embeddedMeta.label }
+                if meta.location == nil { meta.location = embeddedMeta.location }
+                if meta.latitude == nil || meta.longitude == nil {
+                    meta.latitude = embeddedMeta.latitude
+                    meta.longitude = embeddedMeta.longitude
+                }
                 rating = min(5, max(0, meta.rating ?? 0))
                 if let label = meta.colorLabel { labels[file] = label }
                 if let flag = meta.flag, flag != .unflagged { flags[file] = flag }
                 addresses[file] = PhotoAddressStore.Metadata(location: meta.location,
                                                               latitude: meta.latitude, longitude: meta.longitude)
                 sidecars.insert(file)
-                if let expected, rating != expected {
-                    throw FileIssue("\(file.lastPathComponent) 未通过星级校验。")
-                }
             } else {
                 rating = min(5, max(0, exif ?? xmp ?? 0))
-                if let expected, exif != expected || xmp != expected {
-                    throw FileIssue("\(file.lastPathComponent) 未通过星级校验。")
-                }
                 if let label = PhotoColorLabel(label: row["XMP-xmp:Label"] as? String) { labels[file] = label }
                 if let flag = embeddedMeta.flag, flag != .unflagged { flags[file] = flag }
                 addresses[file] = Self.address(from: row)
             }
             ratings[file] = rating
         }
-        if expected != nil, ratings.count != files.count { throw FileIssue("无法验证所有文件，已取消写入。") }
         return (ratings, captures, labels, addresses, flags, sidecars, embedded, sidecarMetadata)
     }
 
@@ -105,17 +102,4 @@ enum RatingStore {
                                           latitude: latitude, longitude: longitude)
     }
 
-    static func write(_ stars: Int, to photo: Photo) throws {
-        guard (0...5).contains(stars) else { throw FileIssue("无效的星级。") }
-        try edit(stars, to: photo).write()
-    }
-
-    static func edit(_ stars: Int, to photo: Photo) -> SidecarStore.BatchEdit {
-        SidecarStore.BatchEdit(photo: photo, field: .rating,
-                               arguments: ["-XMP-xmp:Rating=\(stars)"]) { metadata in
-            guard metadata.rating == stars else {
-                throw FileIssue("\(photo.preview.lastPathComponent) 未通过星级校验。")
-            }
-        }
-    }
 }

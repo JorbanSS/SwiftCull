@@ -110,19 +110,31 @@ struct Browser: View {
             get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
         ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
         .background {
-            Color.clear.alert("彻底删除选中的 \(library.deleteCandidates.count) 张照片？", isPresented: Binding(
+            Color.clear.alert("将选中的 \(library.deleteCandidates.count) 张照片移到系统回收站？", isPresented: Binding(
                 get: { !library.deleteCandidates.isEmpty },
                 set: { if !$0 { library.deleteCandidates = [] } }
             ), presenting: library.deleteCandidates) { photos in
-                Button("彻底删除", role: .destructive) { library.deletePermanently(photos) }
+                Button("移到系统回收站", role: .destructive) { library.deletePermanently(photos) }
                 Button("取消", role: .cancel) {}
             } message: { photos in
                 if photos.count == 1, let photo = photos.first {
-                    Text("“\(photo.name)”及其配对文件将从磁盘永久删除，且无法恢复。")
+                    Text("“\(photo.name)”及其配对文件会从 SwiftCull 回收站移到 macOS 系统回收站（访达废纸篓），之后可在系统回收站中恢复。")
                 } else {
-                    Text("所选照片、配对文件和关联的 XMP 文件将从磁盘永久删除，且无法恢复。")
+                    Text("所选照片、配对文件和关联的 XMP 文件会从 SwiftCull 回收站移到 macOS 系统回收站（访达废纸篓），之后可在系统回收站中恢复。")
                 }
             }
+        }
+        .alert("删除收藏夹？", isPresented: Binding(
+            get: { library.deleteCollectionCandidate != nil },
+            set: { if !$0 { library.deleteCollectionCandidate = nil } }
+        )) {
+            Button("删除收藏夹", role: .destructive) { library.confirmDeleteCollection() }
+            Button("取消", role: .cancel) { library.deleteCollectionCandidate = nil }
+        } message: {
+            Text("只删除收藏夹本身，不会删除原片，也不会修改原片或 XMP。")
+        }
+        .sheet(item: $library.collectionPrompt) { prompt in
+            CollectionNameSheet(library: library, prompt: prompt)
         }
         .sheet(isPresented: $library.showCard) { CardPanel(card: library.card, cache: library.cache) }
         .sheet(isPresented: $library.showMetadataConflicts) {
@@ -382,11 +394,11 @@ struct Browser: View {
                     Button("恢复", systemImage: "arrow.uturn.backward") {
                         library.restoreSelection()
                     }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
-                    Button("彻底删除…", systemImage: "trash", role: .destructive) {
+                    Button("移到系统回收站…", systemImage: "trash", role: .destructive) {
                         library.requestDeletePermanently()
                     }
                     .tint(.red)
-                    .disabled(!library.canDeletePermanently).help("从磁盘永久删除，无法恢复")
+                    .disabled(!library.canDeletePermanently).help("移到 macOS 系统回收站，可在访达废纸篓中恢复")
                 } else if library.quick {
                     ActivityStatus(library: library)
                 }

@@ -147,6 +147,65 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
     print("\(count) JPEGs, cached startup \(opened), 200 filtered selections and mode changes \(navigating)")
 }
 
+@Test func workspacePositionSaveIsIncrementalAndKeepsOtherSections() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = root.appending(path: "Library.json")
+    let folder = root.appending(path: "photos", directoryHint: .isDirectory)
+    let photo = folder.appending(path: "a.jpg")
+    var workspace = Workspace()
+    workspace.add([folder], recursive: false)
+    workspace.addresses = [photo.path: PhotoAddress(name: "A", formatted: "B", latitude: 1, longitude: 2)]
+    workspace.coordinates = [photo.path: try #require(PhotoCoordinate(latitude: 1, longitude: 2))]
+    workspace.position = Workspace.Position(photo: photo, index: 3, inBin: false, discarded: nil, binIndex: 0)
+    let database = WorkspaceDatabase(file: Workspace.databaseFile(for: session))
+    try database.overwrite(workspace)
+
+    let position = Workspace.Position(photo: photo, index: 7, inBin: true, discarded: photo, binIndex: 2)
+    try database.savePosition(position, scope: workspace.positionScope)
+    let restored = try Workspace.read(from: session)
+    #expect(restored.position == position)
+    #expect(restored.addresses == workspace.addresses)
+    #expect(restored.coordinates == workspace.coordinates)
+
+    var updated = restored
+    let changed = PhotoAddress(name: "C", formatted: "D", latitude: 3, longitude: 4)
+    updated.addresses?[photo.path] = changed
+    try database.save(updated)
+    let reopened = try Workspace.read(from: session)
+    #expect(reopened.addresses?[photo.path] == changed)
+    #expect(reopened.position == position)
+}
+
+@Test func workspaceBackupIsDailyAndRolling() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let databaseURL = root.appending(path: "Edits.sqlite")
+    let folder = root.appending(path: "photos", directoryHint: .isDirectory)
+    var workspace = Workspace()
+    workspace.add([folder], recursive: false)
+    let database = WorkspaceDatabase(file: databaseURL)
+    try database.overwrite(workspace)
+
+    let day = Date(timeIntervalSince1970: 1_767_225_600)
+    try WorkspaceBackup.backupIfNeeded(database: databaseURL, now: day)
+    try WorkspaceBackup.backupIfNeeded(database: databaseURL, now: day.addingTimeInterval(3600))
+    let directory = WorkspaceBackup.directory(for: databaseURL)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
+
+    for offset in 1...3 {
+        try WorkspaceBackup.backupIfNeeded(database: databaseURL, now: day.addingTimeInterval(Double(offset) * 86_400))
+    }
+    let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "sqlite" }
+    #expect(backups.count == WorkspaceBackup.keep)
+    for backup in backups {
+        #expect(try Workspace.read(from: backup).folders == workspace.folders)
+    }
+}
+
 // Opt in on a Mac with a window server. Never order the test window on screen.
 @MainActor private func checkBrowserLayout(_ library: Library) async throws {
     _ = NSApplication.shared
