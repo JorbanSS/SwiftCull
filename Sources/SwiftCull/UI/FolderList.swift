@@ -30,23 +30,18 @@ struct FolderList: View {
             }
             if !visibleSmartFolders.isEmpty {
                 Section {
-                    DisclosureGroup(isExpanded: $smartExpanded) {
-                        ForEach(SmartFolderGroup.allCases) { group in
-                            let ids = visibleSmartFolders.filter { $0.group == group }
-                            if !ids.isEmpty {
-                                Text(group.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 4)
-                                    .listRowSeparator(.hidden)
-                                    .accessibilityAddTraits(.isHeader)
-                                ForEach(ids) { id in
-                                    smartFolderRow(id)
-                                }
-                            }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            smartExpanded.toggle()
                         }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(smartExpanded ? 90 : 0))
+                                .frame(width: 12)
+                                .accessibilityHidden(true)
                             SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
                             Spacer(minLength: 0)
                             if library.smartFolderRefreshing {
@@ -56,11 +51,32 @@ struct FolderList: View {
                                     .accessibilityLabel("正在计算智能文件夹")
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                        .onHover { hoveredSmartHeader = $0 }
                     }
+                    .buttonStyle(.plain)
+                    .onHover { hoveredSmartHeader = $0 }
                     .listRowSeparator(.hidden)
                     .listRowBackground(selectionBackground(false, hovered: hoveredSmartHeader))
+                    .accessibilityLabel("智能文件夹")
+                    .accessibilityValue(smartExpanded ? "已展开" : "已收起")
+                    if smartExpanded {
+                        ForEach(SmartFolderGroup.allCases) { group in
+                            let ids = visibleSmartFolders.filter { $0.group == group }
+                            if !ids.isEmpty {
+                                Text(group.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 16)
+                                    .listRowSeparator(.hidden)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(ids) { id in
+                                    smartFolderRow(id)
+                                        .padding(.leading, 12)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Section {
