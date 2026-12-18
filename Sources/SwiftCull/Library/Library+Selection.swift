@@ -108,19 +108,36 @@ extension Library {
     }
 
     func select(_ position: Int, remember: Bool = true) {
-        quickFinished = false
-        decision = nil
-        let previous = selected?.id
-        index = max(0, min(items.count - 1, position))
-        if previous != selected?.id { quickHintPhoto = nil }
+        if quickFinished { quickFinished = false }
+        if decision != nil { decision = nil }
         let visible = items
-        let nearby: [URL] = [0, 1, -1, 2, -2].compactMap { distance in
-            let i = index + distance
-            return visible.indices.contains(i) ? visible[i].id : nil
+        let previous = visible.indices.contains(index) ? visible[index].id : nil
+        let target = max(0, min(visible.count - 1, position))
+        if index != target { index = target }
+        let current = visible.indices.contains(index) ? visible[index] : nil
+        if previous != current?.id, quickHintPhoto != nil { quickHintPhoto = nil }
+        if !grid && !comparing && (browsing || mode == .export) {
+            // The next card is already visible during a swipe. Decode its successor too.
+            let offsets = quick ? [0, 1, 2, -1] : [0, 1, -1]
+            cache.focus(offsets.compactMap { distance in
+                let i = index + distance
+                return visible.indices.contains(i) ? visible[i].id : nil
+            }, prepareCards: quick)
         }
-        if !grid && !comparing && (browsing || mode == .export) { cache.focus(nearby) }
         if remember && !importing { rememberSelection() }
         if browsing { activateQuickHintIfNeeded() }
+    }
+
+    /// A swipe may finish after navigation, a mode change or a failed file move.
+    func commitQuickDecision(_ action: Decision, for photoID: URL) {
+        guard quick, !grid, canMove, selected?.id == photoID else { return }
+        switch action {
+        case .discard:
+            discard(animate: false)
+        case .keep:
+            if items.indices.contains(index + 1) { select(index + 1) }
+            else { quickFinished = true }
+        }
     }
 
     func toggleBin() {
@@ -181,8 +198,12 @@ extension Library {
         select(position)
     }
 
+    var canSelectAll: Bool {
+        !items.isEmpty && !comparing && mode != .dashboard && mode != .creation && !exclusiveMove
+    }
+
     func beginSelection(all: Bool = false) {
-        guard !items.isEmpty else { return }
+        guard canSelectAll else { return }
         selecting = true
         anchor = index
         marked = all ? Set(currentResults.map(\.id)) : []

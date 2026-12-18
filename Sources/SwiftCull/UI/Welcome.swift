@@ -58,7 +58,7 @@ struct Welcome: View {
     }
 
     private var message: String {
-        if library.inBin { return "移入这里的照片可以恢复到原文件夹。" }
+        if library.inBin { return "移入这里的照片仍保存在原文件夹中。" }
         if library.currentOffline { return "检查硬盘连接与访问权限，在「文件夹」中点「重新读取」。" }
         if !library.folders.isEmpty { return "添加其他文件夹，或勾选「包括子文件夹」后重新导入。" }
         return "拖入一个或多个文件夹。同名的 RAW 与 JPEG 会自动配对。"

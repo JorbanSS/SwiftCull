@@ -105,29 +105,25 @@ struct LocationCard: View {
                     .textSelection(.enabled)
             }
             Spacer(minLength: 8)
-            Menu {
-                Button(address.coordinate != nil ? "在地图中查看地址" : "在苹果地图中查找地址",
-                       systemImage: "map") {
-                    openAddress(address)
-                }
-                if editable {
+            if editable {
+                Menu {
                     Button("更改地址…", systemImage: "pencil", action: onAdd)
                     Divider()
                     Button("移除地址", systemImage: "trash", role: .destructive) {
                         confirmRemove = true
                     }
                     .foregroundStyle(.red)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(.rect)
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(.rect)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("地址操作")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("地址操作")
         }
         .padding(13)
     }

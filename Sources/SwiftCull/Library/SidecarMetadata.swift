@@ -82,8 +82,7 @@ struct SidecarMetadata: Equatable, Sendable {
     }
 }
 
-/// Existing sidecar files still travel with their photo group in the recycle bin,
-/// but SwiftCull does not read or write metadata from them.
+/// Only a confirmed move to the system Trash includes a matching sidecar.
 enum SidecarStore {
     static func existingURL(for source: URL) -> URL? {
         let base = source.deletingPathExtension()

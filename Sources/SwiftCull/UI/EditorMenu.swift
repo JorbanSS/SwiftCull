@@ -44,7 +44,7 @@ struct EditorMenu: View {
                     open(app)
                 }
             }
-        }.disabled(library.inBin || library.moving || library.pending[photo.id] != nil || library.addressWriting)
+        }.disabled(library.inBin || library.exclusiveMove || library.addressWriting)
     }
 
     @ViewBuilder

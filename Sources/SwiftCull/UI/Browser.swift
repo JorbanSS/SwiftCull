@@ -87,15 +87,17 @@ struct Browser: View {
                 studio.receive(urls, library: library)
                 return
             }
-            let gpx = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "gpx" }
-            if !gpx.isEmpty {
-                library.presentGPXMatch(urls: gpx)
+            let tracks = urls.filter {
+                $0.isFileURL && ["gpx", "csv", "tsv"].contains($0.pathExtension.lowercased())
+            }
+            if !tracks.isEmpty {
+                library.presentGPXMatch(urls: tracks)
                 return
             }
             let folders = urls.filter {
                 $0.isFileURL && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
-            if folders.isEmpty { library.issue = "请拖入照片文件夹或 .gpx 轨迹文件。" }
+            if folders.isEmpty { library.issue = "请拖入照片文件夹、.gpx 轨迹或 .csv 足迹文件。" }
             else { library.open(folders, recursive: recursive) }
         }
         .onDropSessionUpdated { session in
@@ -140,9 +142,9 @@ struct Browser: View {
                 Button("取消", role: .cancel) {}
             } message: { photos in
                 if photos.count == 1, let photo = photos.first {
-                    Text("“\(photo.name)”及其配对文件会从 SwiftCull 回收站移到 macOS 系统回收站（访达废纸篓），之后可在系统回收站中恢复。")
+                    Text("“\(photo.name)”及其配对文件和关联的 XMP 会从原文件夹移到访达废纸篓。可在访达中恢复。")
                 } else {
-                    Text("所选照片、配对文件和关联的 XMP 文件会从 SwiftCull 回收站移到 macOS 系统回收站（访达废纸篓），之后可在系统回收站中恢复。")
+                    Text("所选照片、配对文件和关联的 XMP 会从原文件夹移到访达废纸篓。可在访达中恢复。")
                 }
             }
         }
@@ -196,7 +198,7 @@ struct Browser: View {
         if library.mode == .creation {
             return studio.editing && !studio.project.photos.isEmpty ? "\(studio.project.photos.count) 张" : ""
         }
-        if !library.pending.isEmpty { return "正在写入 \(library.pending.count) 组星级…" }
+        if library.inBin && library.selecting { return "已选 \(library.exportPhotos.count) 张" }
         guard library.selected != nil else {
             return library.filter.active || library.searchActive ? "0 张" : ""
         }
@@ -288,7 +290,7 @@ struct Browser: View {
                     Divider()
                     CompareFilmstrip(library: library)
                 }
-            } else if showsWorkspace && !library.comparing && (library.grid || library.showFilmstrip) {
+            } else if showsWorkspace && !library.comparing && (library.inBin || library.grid || library.showFilmstrip) {
                 Divider()
                 Controls(library: library, grid: library.grid, gridWidth: remaining)
                     .frame(maxWidth: .infinity)
@@ -412,7 +414,7 @@ struct Browser: View {
                     ActivityStatus(activity: library.activity)
                     Button("恢复", systemImage: "arrow.uturn.backward") {
                         library.restoreSelection()
-                    }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
+                    }.disabled(!library.canDeletePermanently).help("将所选照片恢复到图库")
                     Button("移到系统回收站…", systemImage: "trash", role: .destructive) {
                         library.requestDeletePermanently()
                     }

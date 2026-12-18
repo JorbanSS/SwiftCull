@@ -1,6 +1,11 @@
 import AppKit
 import Foundation
 
+struct CollectionCacheKey: Equatable {
+    let revision: Int
+    let collections: [PhotoCollection]
+}
+
 extension Library {
     func collectionCount(_ id: UUID) -> Int {
         collectionCounts[id] ?? 0
@@ -10,8 +15,13 @@ extension Library {
         guard !collections.isEmpty else {
             collectionPhotosCache = [:]
             collectionCounts = [:]
+            collectionCacheKey = nil
             return
         }
+        // Ratings, labels, flags and addresses call refreshDerivedSources often;
+        // collection membership only changes with the catalog or the collections.
+        let key = CollectionCacheKey(revision: catalogRevision, collections: collections)
+        guard collectionCacheKey != key else { return }
         var byPath: [String: Photo] = [:]
         byPath.reserveCapacity(allPhotos.count)
         for photo in allPhotos {
@@ -31,6 +41,7 @@ extension Library {
         }
         collectionPhotosCache = cache
         collectionCounts = counts
+        collectionCacheKey = key
     }
 
     func refreshDerivedSources(sync: Bool = true) {
@@ -48,10 +59,12 @@ extension Library {
 
     func syncDynamicScope() {
         guard !inBin else { return }
+        needsDynamicScopeSync = drainingTrash
+        guard !drainingTrash else { return }
         switch currentSource {
         case .smartFolder, .collection:
             let next = photos(for: currentSource)
-            guard next.map(\.id) != photos.map(\.id) else { return }
+            guard next != photos else { return }
             let keep = selected?.id
             let oldIndex = index
             photos = next
@@ -195,7 +208,7 @@ extension Library {
         guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
         var existing = Set(collections[index].paths.map(PhotoPath.canonical))
         var added: [String] = []
-        for photo in photos where storage.kept[photo.id] != nil {
+        for photo in photos where !removingIDs.contains(photo.id) && storage.kept[photo.id] != nil {
             let path = PhotoPath.canonicalPath(for: photo)
             if existing.insert(path).inserted { added.append(path) }
         }
@@ -263,18 +276,71 @@ extension Library {
         contextTargets(for: photo).map(PhotoPath.canonicalPath)
     }
 
-    func removePhotoFromCollections(_ photo: Photo) {
-        let path = PhotoPath.canonicalPath(for: photo)
-        var changed = false
-        for index in collections.indices where collections[index].paths.contains(where: { PhotoPath.canonical($0) == path }) {
-            collections[index].paths.removeAll { PhotoPath.canonical($0) == path }
-            changed = true
+    /// Updates derived caches after photos move to the recycle bin. Smart folder
+    /// membership is per-photo, so removing entries avoids re-running the whole
+    /// engine and prevents the sidebar spinner from flashing after every swipe.
+    func removePhotosFromDerivedSources(_ photos: [Photo]) {
+        guard !photos.isEmpty else { return }
+        let ids = Set(photos.map(\.id))
+        let interruptedRefresh = smartFolderTask != nil
+        if interruptedRefresh {
+            smartFolderTask?.cancel()
+            smartFolderTask = nil
+            smartFolderGeneration &+= 1
+            if smartFolderRefreshing { smartFolderRefreshing = false }
         }
-        guard changed else { return }
-        do {
-            try collectionDatabase.removePathsFromAll([path])
-        } catch {
-            reportCollectionError(error)
+        if photos.count == 1, let photo = photos.first {
+            for id in smartFolderSets.keys {
+                updateSmartFolder(id, photo: photo, included: false)
+            }
+        } else {
+            for id in smartFolderSets.keys {
+                smartFolderSets[id]?.removeAll { ids.contains($0.id) }
+                smartFolderCounts[id] = smartFolderSets[id]?.count
+            }
+        }
+        for id in ids { smartFolderOrder[id] = nil }
+        if collections.isEmpty {
+            collectionCacheKey = nil
+        } else if collectionPhotosCache.count == collections.count {
+            collectionCacheKey = CollectionCacheKey(revision: catalogRevision, collections: collections)
+        }
+        // An edit that started a full recompute may no longer match the patched sets.
+        if interruptedRefresh { refreshSmartFolderSets() }
+    }
+
+    func removeDiscardedFromCollections(_ photos: [Photo]) async {
+        guard !collections.isEmpty else { return }
+        let ids = Set(photos.map(\.id))
+        let pathsToRemove = Set(photos.map(PhotoPath.canonicalPath))
+        let database = collectionDatabase
+        // Collection edits may arrive while disk I/O is in flight. Only patch the
+        // snapshot we examined, and retry against the latest membership if needed.
+        while true {
+            let snapshot = collections
+            let changes = await BackgroundTask.perform {
+                snapshot.compactMap { collection -> (UUID, Set<String>)? in
+                    let matches = Set(collection.paths.filter { pathsToRemove.contains(PhotoPath.canonical($0)) })
+                    return matches.isEmpty ? nil : (collection.id, matches)
+                }
+            }
+            guard snapshot == collections else { continue }
+            guard !changes.isEmpty else { return }
+            var removed = Set<String>()
+            for (id, paths) in changes {
+                guard let index = collections.firstIndex(where: { $0.id == id }) else { continue }
+                collections[index].paths.removeAll { paths.contains($0) }
+                collectionPhotosCache[id]?.removeAll { ids.contains($0.id) }
+                collectionCounts[id] = collectionPhotosCache[id]?.count
+                removed.formUnion(paths)
+            }
+            let paths = removed
+            do {
+                try await BackgroundTask.run { try database.removePathsFromAll(paths) }
+            } catch {
+                reportCollectionError(error)
+            }
+            return
         }
     }
 

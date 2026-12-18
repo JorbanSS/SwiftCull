@@ -40,6 +40,20 @@
 
 所有页面共用一条窗口顶栏，常驻全部页面 Tab，并在同一栏显示当前页面或正在编辑的作品名称、返回按钮（有上一级时）和当前页面的关键操作。窄窗口优先保留 Tab、名称、返回和主操作，把次要操作收进更多菜单。页面内容区不再重复放置标题栏或导航栏。
 
+## 开发技能（Skills）
+
+技能目录：`/Users/jorbans/.agents/skills/`。按任务分支读取对应 `SKILL.md`，遵循其流程与输出要求；技能与本仓库约定冲突时以本仓库为准（SwiftPM 工程、macOS 27 目标、视图使用 `@ViewState`、中文界面文案、交付前运行 `swift test` 与 `Scripts/build.sh`）。
+
+- 写或改 SwiftUI 视图、拆分长 `body`、调整状态归属：`swiftui-pro`、`swiftui-view-refactor`、`swiftui-ui-patterns`。
+- 排查掉帧、频繁刷新、主线程耗时或布局抖动：`swiftui-performance-audit`。
+- 审查 VoiceOver、键盘导航、焦点与读屏顺序：SwiftUI 视图用 `swiftui-accessibility-auditor`，AppKit / `NSViewRepresentable` 用 `appkit-accessibility-auditor`。
+- 添加或审查 Liquid Glass 按钮、表面、工具栏与底部栏：`swiftui-liquid-glass`。
+- 修改架构、跨页面状态或模块边界：`swift-architecture-skill`。
+- 编写或审查 `async`/`await`、actor、取消与后台任务：`swift-concurrency-pro`。
+- 编写或审查 Swift Testing 测试：`swift-testing-pro`。
+- 设计 macOS 界面、文案、配色与可访问性：`apple-design`。
+- 整理当前改动、检查复用与简化：`review-and-simplify-changes`。
+
 ## 环境注意
 
 - 本机是 CommandLineTools SDK，独立 SwiftUI 宏插件缺失：SwiftUI 视图中**不要用 `@State`**，统一用项目自定义的 `@ViewState`（`Sources/SwiftCull/UI/ViewState.swift`）。

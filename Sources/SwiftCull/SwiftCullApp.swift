@@ -22,7 +22,7 @@ struct SwiftCullApp: App {
     }
 
     var body: some Scene {
-        Window("SwiftCull", id: "browser") {
+        Window("SwiftCull", id: AppDelegate.browserWindowID) {
             Browser(library: library, compact: $compact, inspector: inspector)
                 .appAppearance()
                 .onAppear {
@@ -44,7 +44,7 @@ struct SwiftCullApp: App {
                     Button("添加照片地址…") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(!library.hasEditTargets)
-                    Button("匹配 GPX 轨迹…") {
+                    Button("匹配轨迹…") {
                         library.chooseGPXFiles()
                     }.disabled(library.gpxMatchTargets.isEmpty || library.busy || library.inBin || library.importing)
                 }
@@ -72,19 +72,17 @@ struct SwiftCullApp: App {
             }
             if library.mode != .creation && !library.exporting && !library.editingExport {
                 CommandGroup(replacing: .undoRedo) {
-                    Button("撤销移入回收站") {
-                        if let last = library.discarded.first { library.restore(last) }
-                    }
-                    .keyboardShortcut("z")
-                    .disabled(library.discarded.isEmpty || library.busy || library.importing)
-                    Button("撤销上次 GPX 匹配写入") {
+                    Button(library.inBin ? "恢复所选照片" : "撤销移入回收站", action: library.undoDiscard)
+                        .keyboardShortcut("z")
+                        .disabled(!library.canUndoDiscard || textFocus.isActive)
+                    Button("撤销上次轨迹匹配写入") {
                         library.undoGPXMatch()
                     }
                     .disabled(!library.canUndoGPX)
                 }
                 CommandMenu("照片") {
                     Button("选择全部照片") { library.beginSelection(all: true) }
-                        .keyboardShortcut("a").disabled(library.items.isEmpty || library.comparing || library.mode == .dashboard)
+                        .keyboardShortcut("a").disabled(!library.canSelectAll || textFocus.isActive)
                     Button("取消多选", action: library.endSelection).disabled(!library.selecting)
                     Divider()
                     Button("复制", systemImage: "doc.on.doc") { library.copySelection() }
@@ -140,7 +138,7 @@ struct SwiftCullApp: App {
                             library.removeSelectionFromCollection()
                         }
                         .keyboardShortcut(.delete, modifiers: [])
-                        .disabled(targets.isEmpty || library.busy || library.importing || library.exporting)
+                        .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
                         Button("移入回收站", systemImage: "trash") {
                             library.discardActionTargets()
                         }
@@ -149,10 +147,6 @@ struct SwiftCullApp: App {
                     } else {
                         Button("移入回收站") { library.requestDecision(.discard, animate: false) }
                             .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || library.comparing || !library.canMove)
-                    }
-                    if library.inBin {
-                        Button("恢复所选照片") { library.restoreSelection() }
-                            .disabled(!library.canDeletePermanently)
                     }
                     Button("移到系统回收站…", systemImage: "trash", role: .destructive) { library.requestDeletePermanently() }
                         .disabled(!library.canDeletePermanently)

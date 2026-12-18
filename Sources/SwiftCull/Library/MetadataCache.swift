@@ -7,7 +7,7 @@ struct FileFingerprint: Codable, Equatable, Sendable {
     let modifiedNanoseconds: Int64
 
     func cacheKey(for url: URL, version: String) -> String {
-        FileHash.digest("\(version)|\(inode)|\(size)|\(modifiedSeconds)|\(modifiedNanoseconds)|\(RecycleBin.cachePath(for: url))")
+        FileHash.digest("\(version)|\(inode)|\(size)|\(modifiedSeconds)|\(modifiedNanoseconds)|\(url.path)")
     }
 
     @concurrent

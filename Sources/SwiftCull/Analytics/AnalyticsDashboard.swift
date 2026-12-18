@@ -56,6 +56,7 @@ func percentText(_ value: Double) -> String {
 struct AnalyticsDashboard: View {
     @Bindable var library: Library
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         statsContent
@@ -155,7 +156,7 @@ struct AnalyticsDashboard: View {
                 library.applyQuickFilter(PhotoFilter(day: day))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: snapshot)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: snapshot)
     }
 }
 

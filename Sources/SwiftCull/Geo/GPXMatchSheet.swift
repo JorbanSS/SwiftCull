@@ -144,7 +144,7 @@ private struct GPXMatchSheetContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("匹配 GPX 轨迹")
+                Text("匹配轨迹")
                     .font(.title2.bold())
                 Text("\(request.targets.count) 张照片 · \(request.files.map(\.lastPathComponent).joined(separator: "、"))")
                     .font(.callout)
@@ -162,7 +162,7 @@ private struct GPXMatchSheetContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = model.error {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("无法读取 GPX 轨迹").font(.headline)
+                    Text("无法读取轨迹文件").font(.headline)
                     Text(error).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -235,7 +235,7 @@ private struct GPXMatchSheetContent: View {
                 .overlay {
                     RoundedRectangle(cornerRadius: 10).strokeBorder(.separator.opacity(0.6), lineWidth: 1)
                 }
-                .accessibilityLabel("GPX 轨迹与命中照片预览")
+                .accessibilityLabel("轨迹与命中照片预览")
 
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
                 GridRow {

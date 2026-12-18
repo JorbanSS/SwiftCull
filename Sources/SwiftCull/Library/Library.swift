@@ -78,11 +78,15 @@ final class Library {
 
     @ObservationIgnored var smartFolderSets: [SmartFolderID: [Photo]] = [:]
 
+    @ObservationIgnored var smartFolderOrder: [URL: Int] = [:]
+
     var customSmartCategories: [CustomSmartCategory] = []
 
     @ObservationIgnored let customSmartCategoryDatabase: CustomSmartCategoryDatabase
 
     @ObservationIgnored var collectionPhotosCache: [UUID: [Photo]] = [:]
+
+    @ObservationIgnored var collectionCacheKey: CollectionCacheKey?
 
     @ObservationIgnored var collectionCounts: [UUID: Int] = [:]
 
@@ -133,6 +137,7 @@ final class Library {
     }
 
     var showReport = false
+
 
     var showsFootprintMap = false
 
@@ -284,10 +289,11 @@ final class Library {
 
     @ObservationIgnored var fileRevision = 0
 
-    // Import tasks retain their original URLs. Follow successful moves until those tasks finish.
-    @ObservationIgnored var importMoves: [URL: Photo] = [:]
 
-    var moving = false
+    // Restores and RAW cleanup need exclusive access. Queued discards only own their targets.
+    var exclusiveMove = false
+
+    var moving: Bool { exclusiveMove || drainingTrash }
 
     var addressWriting = false
 
@@ -591,8 +597,6 @@ final class Library {
 
     @ObservationIgnored var readTask: Task<Void, Never>?
 
-    @ObservationIgnored var savedIndices: [URL: Int] = [:]
-
     @ObservationIgnored var writer: Task<Void, Never>?
 
     @ObservationIgnored var written: Set<URL> = []
@@ -703,23 +707,23 @@ final class Library {
     }
 
     func canDiscard(_ photo: Photo) -> Bool {
-        (!moving || drainingTrash) && !addressWriting && !gpsWriting && !exporting && pending[photo.id] == nil
+        !exclusiveMove && !addressWriting && !gpsWriting && !exporting && !removingIDs.contains(photo.id)
             && pendingLabels[photo.id] == nil && pendingFlags[photo.id] == nil
     }
 
     var canDeletePermanently: Bool {
-        inBin && mode != .dashboard && selected != nil && (!selecting || !marked.isEmpty) && !busy && !importing
+        inBin && mode != .dashboard && selected != nil && (!selecting || !exportPhotos.isEmpty) && !busy && !importing
     }
 
     func canRate(_ photo: Photo?) -> Bool {
-        guard photo != nil else { return false }
-        return !quickFinished && !inBin && !moving && !addressWriting && !exporting
+        guard let photo else { return false }
+        return canApplyPhotoEdits && !removingIDs.contains(photo.id)
     }
 
     var canRate: Bool { canEditSelection }
 
     var canApplyPhotoEdits: Bool {
-        !quickFinished && !inBin && !moving && !addressWriting && !exporting
+        !quickFinished && !inBin && !exclusiveMove && !addressWriting && !exporting
     }
 
     var canEditSelection: Bool {
@@ -806,12 +810,6 @@ final class Library {
 
     @ObservationIgnored let optionsRefresh = DebouncedTask()
 
-    func deferOptionsRefresh() {
-        optionsRefresh.schedule(after: .milliseconds(250)) { [weak self] in
-            self?.refreshOptions()
-        }
-    }
-
     struct Removal {
         let photo: Photo
         let slot: Int?
@@ -822,7 +820,11 @@ final class Library {
 
     @ObservationIgnored var removals: [Removal] = []
 
+    @ObservationIgnored var removingIDs = Set<URL>()
+
     var drainingTrash = false
+
+    @ObservationIgnored var needsDynamicScopeSync = false
 
     @ObservationIgnored var pairedPhotos: [Photo]?
 

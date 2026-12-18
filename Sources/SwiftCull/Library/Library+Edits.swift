@@ -37,8 +37,10 @@ extension Library {
 
     func enqueueRatings(_ stars: Int, for targets: [Photo]) {
         guard (0...5).contains(stars) else { return }
-        for photo in targets where storage.kept[photo.id] != nil { pending[photo.id] = stars }
-        refreshDerivedSources()
+        for photo in targets where storage.kept[photo.id] != nil && !removingIDs.contains(photo.id) {
+            pending[photo.id] = stars
+        }
+        refreshRatingFolders(for: targets)
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
         writer = Task {
@@ -66,9 +68,11 @@ extension Library {
                 if failures.count < batch.count {
                     footprintRevision += 1
                 }
-                refreshDerivedSources()
                 analyticsDirty = true
-                if rolledBack && (filter.rating != nil || searchActive) { updateMatches() }
+                if rolledBack {
+                    refreshRatingFolders(for: batch.map(\.photo))
+                    if filter.rating != nil || searchActive { updateMatches() }
+                }
             }
             writer = nil
         }
@@ -87,8 +91,8 @@ extension Library {
     }
 
     func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
-        guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              storage.kept[photo.id] != nil else { return }
+        guard !inBin, !exclusiveMove, !addressWriting, !importing, !exporting,
+              !removingIDs.contains(photo.id), storage.kept[photo.id] != nil else { return }
         let committed = pendingLabels[photo.id].map { $0.committed } ?? labels[photo.id]
         pendingLabels[photo.id] = LabelChange(value: label, committed: committed)
         labels[photo.id] = label
@@ -124,8 +128,8 @@ extension Library {
     }
 
     func setFlag(_ flag: PhotoFlag, for photo: Photo) {
-        guard !inBin, !moving, !addressWriting, !importing, !exporting,
-              storage.kept[photo.id] != nil else { return }
+        guard !inBin, !exclusiveMove, !addressWriting, !importing, !exporting,
+              !removingIDs.contains(photo.id), storage.kept[photo.id] != nil else { return }
         let committed = pendingFlags[photo.id].map { $0.committed } ?? flags[photo.id]
         pendingFlags[photo.id] = FlagChange(value: flag, committed: committed)
         flags[photo.id] = flag == .unflagged ? nil : flag

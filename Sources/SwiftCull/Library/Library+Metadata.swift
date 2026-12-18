@@ -2,15 +2,43 @@ import AppKit
 import Foundation
 
 extension Library {
+    private typealias FilterOptions = (cameras: Set<String>, lenses: Set<String>, days: Set<String>)
+
+    private nonisolated static func filterOptions(_ photos: [Photo], metadata: [URL: PhotoFilter.Capture]) -> FilterOptions {
+        var cameras = Set<String>(), lenses = Set<String>(), days = Set<String>()
+        for (index, photo) in photos.enumerated() {
+            if index.isMultiple(of: 128), Task.isCancelled { break }
+            guard let capture = metadata[photo.id] else { continue }
+            cameras.insert(capture.camera)
+            lenses.insert(capture.lens)
+            days.insert(capture.day)
+        }
+        return (cameras, lenses, days)
+    }
+
     func refreshOptions() {
-        let metadata = captures
-        let values = source.compactMap { metadata[$0.id] }
-        cameras = Set(values.map(\.camera))
-        lenses = Set(values.map(\.lens))
-        days = Set(values.map(\.day))
-        if let camera = filter.camera { cameras.insert(camera) }
-        if let lens = filter.lens { lenses.insert(lens) }
-        days.formUnion(filter.dates)
+        optionsRefresh.cancel()
+        applyOptions(Self.filterOptions(source, metadata: captures))
+    }
+
+    func deferOptionsRefresh() {
+        optionsRefresh.schedule(after: .milliseconds(250)) { [weak self] in
+            guard let self else { return }
+            let photos = source, metadata = captures
+            let values = await BackgroundTask.perform { Self.filterOptions(photos, metadata: metadata) }
+            guard !Task.isCancelled else { return }
+            applyOptions(values)
+        }
+    }
+
+    private func applyOptions(_ values: FilterOptions) {
+        var (newCameras, newLenses, newDays) = values
+        if let camera = filter.camera { newCameras.insert(camera) }
+        if let lens = filter.lens { newLenses.insert(lens) }
+        newDays.formUnion(filter.dates)
+        if cameras != newCameras { cameras = newCameras }
+        if lenses != newLenses { lenses = newLenses }
+        if days != newDays { days = newDays }
     }
 
     func loadRatings(_ all: [Photo]) {
@@ -124,12 +152,10 @@ extension Library {
             if !cachedGroups.isEmpty {
                 var active: [BurstGroup] = []
                 for (id, group) in cachedGroups {
-                    let members = group.filter { RecycleBin.cachePath(for: $0.id) == $0.id.path }
+                    let members = group.filter { storage.kept[$0.id] != nil && !removingIDs.contains($0.id) }
                     active.append(BurstGroup(id: id, members: members))
-                    for moved in group where RecycleBin.cachePath(for: moved.id) != moved.id.path {
-                        let original = Photo(preview: URL(filePath: RecycleBin.cachePath(for: moved.id)),
-                                             raw: moved.raw.map { URL(filePath: RecycleBin.cachePath(for: $0)) })
-                        removedGroups[moved.id] = BurstGroup(id: id, members: members + [original])
+                    for moved in group where storage.kept[moved.id] == nil {
+                        removedGroups[moved.id] = BurstGroup(id: id, members: group)
                     }
                 }
                 setBursts(active, persist: false)
@@ -250,12 +276,5 @@ extension Library {
         if metadataRecords.removeValue(forKey: photo.preview.path) != nil {
             saveMetadataCache()
         }
-    }
-
-    func moveMetadataRecord(from old: Photo, to new: Photo) {
-        guard metadataLoaded else { return }
-        guard let record = metadataRecords.removeValue(forKey: old.preview.path) else { return }
-        metadataRecords[new.preview.path] = record
-        saveMetadataCache()
     }
 }

@@ -123,7 +123,7 @@ struct Filmstrip: View {
                 Button("取消旗标", systemImage: "flag") { library.setFlag(.unflagged, for: [item]) }
                     .keyboardShortcut("u", modifiers: [])
             }
-            .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+            .disabled(library.exclusiveMove || library.addressWriting || library.importing || library.exporting)
             colorLabelMenu(item)
         }
         if !library.inBin && item.raw != nil {
@@ -136,7 +136,7 @@ struct Filmstrip: View {
         }
         Divider()
         if library.inBin {
-            Button("恢复到原文件夹", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
+            Button("恢复到图库", systemImage: "arrow.uturn.backward") { library.restoreSelection(item) }
                 .disabled(library.busy || library.importing)
         }
         if library.isCollectionSource {
@@ -146,7 +146,7 @@ struct Filmstrip: View {
                 Label("从收藏夹移除", systemImage: "minus.circle")
             }
             .keyboardShortcut(.delete, modifiers: [])
-            .disabled(library.moving || library.importing || library.exporting)
+            .disabled(library.exclusiveMove || library.importing || library.exporting)
         }
         Button(role: .destructive) {
             guard let index = library.items.firstIndex(of: item) else { return }
@@ -178,7 +178,7 @@ struct Filmstrip: View {
         } label: {
             Label("添加到收藏夹", systemImage: "folder.badge.plus")
         }
-        .disabled(library.moving || library.importing || library.exporting)
+        .disabled(library.exclusiveMove || library.importing || library.exporting)
     }
 
     private func colorLabelMenu(_ item: Photo) -> some View {
@@ -197,7 +197,7 @@ struct Filmstrip: View {
                     .foregroundStyle(current?.swatch ?? Color.secondary)
             }
         }
-        .disabled(library.moving || library.addressWriting || library.importing || library.exporting)
+        .disabled(library.exclusiveMove || library.addressWriting || library.importing || library.exporting)
     }
 
     @ViewBuilder

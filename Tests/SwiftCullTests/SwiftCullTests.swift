@@ -313,38 +313,30 @@ private final class ExportJobHolder {
     defer { f.remove() }
     let photo = try Photo(preview: f.jpeg("a.jpg"), raw: f.copy("DNG.dng", as: "a.dng"))
     let bytes = try photo.files.map { try Data(contentsOf: $0) }
-    let moved = try RecycleBin.discard(photo)
-    let reopened = try Catalog.scan(f.root, recursive: true)
-    #expect(reopened.photos.isEmpty)
-    #expect(reopened.discarded == [moved])
+    _ = try f.store.markDiscarded([photo])
+    let roots = [Workspace.Folder(url: f.root, recursive: true)]
+    let reopened = try Catalog.scan(roots, store: f.store)
+    #expect(reopened.photos.isEmpty && reopened.discarded == [photo])
+    #expect(try photo.files.map { try Data(contentsOf: $0) } == bytes)
     let conflict = try #require(photo.raw)
-    try Data("different".utf8).write(to: conflict)
-    #expect(throws: FileIssue.self) { try RecycleBin.restore(moved) }
+    try Data("different".utf8).write(to: conflict, options: .atomic)
+    let result = try f.store.processTrash([photo], restoring: true, storage: reopened.storage)
+    #expect(result.completed.isEmpty && result.failures.count == 1)
     #expect(try Data(contentsOf: conflict) == Data("different".utf8))
-    #expect(try moved.files.map { try Data(contentsOf: $0) } == bytes)
-    try FileManager.default.removeItem(at: conflict)
-    let restored = try RecycleBin.restore(moved)
-    #expect(restored == photo)
-    #expect(try restored.files.map { try Data(contentsOf: $0) } == bytes)
+    #expect(try Catalog.scan(roots, store: f.store).photos == [photo])
 }
 
 @Test func permanentDeleteGroup() throws {
     let f = try Fixture()
     defer { f.remove() }
     let photo = try Photo(preview: f.jpeg("a.jpg"), raw: f.copy("DNG.dng", as: "a.dng"))
-    let moved = try RecycleBin.discard(photo)
-    let entry = moved.preview.deletingLastPathComponent()
-    #expect(FileManager.default.fileExists(atPath: moved.preview.path))
-    #expect(FileManager.default.fileExists(atPath: try #require(moved.raw).path))
-
-    try RecycleBin.delete(moved)
-    #expect(!FileManager.default.fileExists(atPath: moved.preview.path))
-    #expect(!FileManager.default.fileExists(atPath: try #require(moved.raw).path))
-    #expect(!FileManager.default.fileExists(atPath: entry.path))
-    #expect(try Catalog.scan(f.root, recursive: false).discarded.isEmpty)
-
     let normal = try Photo(preview: f.jpeg("normal.jpg"))
-    #expect(throws: FileIssue.self) { try RecycleBin.delete(normal) }
+    _ = try f.store.markDiscarded([photo])
+    let catalog = try Catalog.scan([Workspace.Folder(url: f.root, recursive: false)], store: f.store)
+    let result = try f.store.processTrash([photo, normal], restoring: false, storage: catalog.storage)
+    #expect(result.completed == [photo] && result.failures.count == 1)
+    #expect(try f.store.trashIndex().isEmpty)
+    #expect(photo.files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
     #expect(FileManager.default.fileExists(atPath: normal.preview.path))
 }
 
@@ -375,6 +367,34 @@ private final class ExportJobHolder {
     try f.store.write(["rating": "5"], to: photo)
     #expect(try photo.files.map { try Data(contentsOf: $0) } == bytes)
     #expect(try f.store.read(photo).applying().rating == 5)
+}
+
+@Test func quickCardColorConversionPreservesOriginalPreviewAndCache() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let url = f.root.appending(path: "adobe.jpg")
+    let adobe = try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998))
+    let context = try #require(CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8,
+        bytesPerRow: 0, space: adobe, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    context.setFillColor(red: 0.7, green: 0.4, blue: 0.3, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+    let output = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+    CGImageDestinationAddImage(output, try #require(context.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(output))
+    let preview = Preview(url: url, small: false)
+    let card = preview.preparingCard()
+    let image = try #require(card.cardImage)
+    #expect(image.width == 320 && image.height == 180)
+    #expect(image.colorSpace?.name == CGColorSpace.displayP3)
+    #expect(card.image === preview.image)
+    #expect(card.histogram?.channels == preview.histogram?.channels)
+    #expect(card.preparingCard() === card)
+    let smaller = preview.preparingCard(pixelLimit: 160)
+    #expect(smaller.cardImage?.width == 160 && smaller.cardImage?.height == 90)
+    #expect(smaller.image === preview.image)
+    let bytes = try #require(card.encoded(small: false))
+    let cached = try #require(Preview(record: bytes))
+    #expect(cached.image?.colorSpace?.name == adobe.name)
 }
 
 @Test func histogramAndExif() throws {
@@ -1430,6 +1450,115 @@ private func settle(_ library: Library) async throws {
     #expect(failed.files == 0 && failed.failures.count == 1)
 }
 
+@Test @MainActor func virtualBinPreservesStateAcrossRestarts() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let pair = try Photo(preview: f.jpeg("old.jpg"), raw: f.copy("DNG.dng", as: "old.dng"))
+    let xmp = SidecarStore.url(for: pair)
+    let bytes = Data("old sidecar".utf8)
+    try bytes.write(to: xmp)
+    let fingerprints = pair.files.map(FileFingerprint.read)
+    try f.store.write(["rating": "4"], to: pair)
+    _ = try f.store.markDiscarded([pair])
+    var workspace = Workspace()
+    workspace.add([f.root], recursive: false)
+    workspace.position.inBin = true
+    workspace.position.discarded = pair.id
+    var transform = PhotoTransform()
+    transform.apply(.rotate)
+    workspace.transforms = [pair.id.path: transform]
+    try workspace.save(to: f.session)
+    let library = f.library()
+    library.start(arguments: [])
+    try await settle(library)
+    while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(library.inBin && library.allPhotos.isEmpty)
+    #expect(library.allDiscarded == [pair] && library.selected == pair)
+    #expect(library.transform(for: pair) == transform && library.ratings[pair.id] == 4)
+    #expect(library.workspace.position.discarded == pair.id)
+    #expect(pair.files.map(FileFingerprint.read) == fingerprints)
+    #expect(try Data(contentsOf: xmp) == bytes)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: ".SwiftCull-Trash").path))
+    library.finish()
+    let next = f.library()
+    defer { next.finish() }
+    next.start(arguments: [])
+    try await settle(next)
+    #expect(next.allDiscarded == [pair] && next.allPhotos.isEmpty)
+    next.beginSelection(all: true)
+    next.undoDiscard()
+    try await settle(next)
+    #expect(next.allPhotos == [pair] && next.allDiscarded.isEmpty)
+    #expect(try f.store.trashIndex().isEmpty)
+    #expect(pair.files.map(FileFingerprint.read) == fingerprints)
+    next.toggleBin()
+    next.discard(animate: false)
+    try await settle(next)
+    #expect(next.allDiscarded == [pair])
+    #expect(pair.files.map(FileFingerprint.read) == fingerprints)
+    #expect(try Data(contentsOf: xmp) == bytes)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: ".SwiftCull-Trash").path))
+}
+
+@Test func scanningIgnoresHiddenTrashDirectories() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let folder = f.root.appending(path: ".SwiftCull-Trash/123-\(UUID())", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let hidden = folder.appending(path: "old.jpg")
+    let bytes = Data("untouched".utf8)
+    try bytes.write(to: hidden)
+    let visible = try Photo(preview: f.jpeg("a.jpg"))
+    let raw = try Photo(preview: f.copy("DNG.dng", as: "a.dng"))
+    _ = try f.store.markDiscarded([raw], rawOnly: true)
+    let catalog = try Catalog.scan([Workspace.Folder(url: f.root, recursive: true)], store: f.store)
+    #expect(catalog.photos == [visible] && catalog.discarded == [raw])
+    #expect(catalog.warnings.isEmpty && catalog.unavailable.isEmpty)
+    #expect(try Data(contentsOf: hidden) == bytes)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: "old.jpg").path))
+    let result = try f.store.processTrash([raw], restoring: true, storage: catalog.storage)
+    #expect(result.restored == [Photo(preview: visible.id, raw: raw.id)])
+    #expect(try f.store.trashIndex().isEmpty)
+}
+
+@Test func virtualBinProtectsReplacementsAndSharedSidecars() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let original = try Photo(preview: f.jpeg("a.jpg"))
+    let jpeg = try f.jpeg("b.jpg")
+    let raw = try Photo(preview: f.copy("DNG.dng", as: "b.dng"))
+    let xmp = SidecarStore.url(for: raw)
+    try Data("shared".utf8).write(to: xmp)
+    _ = try f.store.markDiscarded([original])
+    _ = try f.store.markDiscarded([raw], rawOnly: true)
+    let roots = [Workspace.Folder(url: f.root, recursive: false)]
+    let catalog = try Catalog.scan(roots, store: f.store)
+    #expect(catalog.photos == [Photo(preview: jpeg)])
+    try Data("replacement".utf8).write(to: original.id, options: .atomic)
+    let result = try f.store.processTrash(catalog.discarded, restoring: false, storage: catalog.storage)
+    #expect(result.completed == [raw] && result.failures.count == 1)
+    #expect(FileManager.default.fileExists(atPath: jpeg.path))
+    #expect(try Data(contentsOf: xmp) == Data("shared".utf8))
+    #expect(try Data(contentsOf: original.id) == Data("replacement".utf8))
+    let refreshed = try Catalog.scan(roots, store: f.store)
+    #expect(refreshed.photos.map(\.id) == [original.id, jpeg] && refreshed.discarded.isEmpty)
+}
+
+@Test func bulkVirtualRestoreKeepsOriginalOrderAndFolderCounts() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let roots = [Workspace.Folder(url: f.root, recursive: false)]
+    for n in 0..<500 { try Data([1]).write(to: f.root.appending(path: "\(n).jpg")) }
+    let original = try Catalog.scan(roots).photos
+    _ = try f.store.markDiscarded(original)
+    let hidden = try Catalog.scan(roots, store: f.store)
+    #expect(hidden.allPhotos.isEmpty && hidden.discarded == original.reversed())
+    let result = try f.store.processTrash(hidden.discarded, restoring: true, storage: hidden.storage)
+    #expect(result.failures.isEmpty && result.restored == original)
+    #expect(result.storage.total.count == 500 && result.storage.folders[f.root]?.bytes == 500)
+    #expect(try f.store.trashIndex().isEmpty)
+}
+
 @Test @MainActor func recycleBinSelectionAndConfirmedTargets() async throws {
     let f = try Fixture()
     defer { f.remove() }
@@ -1666,6 +1795,127 @@ private func settle(_ library: Library) async throws {
     model.requestDecision(.discard, animate: true)
     #expect(model.deletion == 0 && model.photos.count == 5)
     try await settle(model)
+}
+
+@Test @MainActor func quickSwipesCommitOnceAndOnlyForTheVisiblePhoto() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<6 { _ = try f.jpeg("\(n).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    let original = model.items
+    try #require(original.count == 6)
+
+    // A new swipe takes over while earlier file moves and animation callbacks are pending.
+    for (i, action) in [Library.Decision.discard, .discard, .keep, .discard, .keep].enumerated() {
+        #expect(model.selected == original[i])
+        model.commitQuickDecision(action, for: original[i].id)
+        model.commitQuickDecision(action, for: original[i].id)
+        #expect(model.selected == original[i + 1])
+    }
+    model.commitQuickDecision(.keep, for: original[5].id)
+    #expect(model.quickFinished)
+    model.commitQuickDecision(.discard, for: original[5].id)
+    try await settle(model)
+    #expect(model.items == [original[2], original[4], original[5]])
+    #expect(model.discarded.map(\.name) == ["3.jpg", "1.jpg", "0.jpg"])
+
+    model.select(0)
+    model.commitQuickDecision(.discard, for: original[5].id)
+    model.grid = true
+    model.commitQuickDecision(.discard, for: original[2].id)
+    model.grid = false
+    model.startComparison(model.items)
+    model.commitQuickDecision(.discard, for: original[2].id)
+    #expect(!model.moving)
+    #expect(model.items == [original[2], original[4], original[5]])
+}
+
+@Test @MainActor func quickRatingsAndRemovalKeepTheNextPhotoEditable() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<6 { _ = try f.jpeg("\(n).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while model.readingRatings || model.searchIndexing || model.smartFolderRefreshing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let original = model.items
+    let generation = model.smartFolderGeneration
+    model.rate(5, for: original[4])
+    model.rate(5, for: original[2])
+    model.rate(5)
+    #expect(model.smartFolderSets[.fiveStar] == [original[0], original[2], original[4]])
+    #expect(model.smartFolderGeneration == generation)
+    #expect(model.canMove)
+    model.commitQuickDecision(.discard, for: original[0].id)
+    #expect(model.moving && model.canEditSelection && model.canMove)
+    #expect(!model.canRate(original[0]) && !model.canDiscard(original[0]))
+    model.rate(4)
+    model.commitQuickDecision(.discard, for: original[1].id)
+    model.rate(3)
+    #expect(model.selected == original[2] && model.editRating == 3)
+    try await settle(model)
+    #expect(model.smartFolderSets[.fourPlus] == [original[4]])
+    #expect(model.smartFolderSets[.unrated] == [original[3], original[5]])
+    #expect(model.discarded.map { model.ratings[$0.id] } == [4, 5])
+    model.undoDiscard()
+    try await settle(model)
+    #expect(model.discarded.count == 1 && model.ratings[original[1].id] == 4)
+    model.toggleBin()
+    model.beginSelection(all: true)
+    model.undoDiscard()
+    try await settle(model)
+    #expect(model.allPhotos == original && model.storage.bin.count == 0)
+    #expect(try f.store.read(original[0]).applying().rating == 5)
+}
+
+@Test @MainActor func binUndoUsesOnlyMarkedResultsAndIgnoresRepeatedCommands() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    for n in 0..<4 { _ = try f.jpeg("\(n).jpg") }
+    let model = f.library()
+    defer { model.finish() }
+    model.open(f.root, recursive: false)
+    try await settle(model)
+    let original = model.items
+    model.rate(5, for: original[1])
+    for _ in original { model.discard(animate: false) }
+    try await settle(model)
+    model.toggleBin()
+    model.showFilmstrip = false
+    model.grid = false
+    model.beginSelection()
+    #expect(!model.canUndoDiscard)
+    model.undoDiscard()
+    #expect(!model.moving)
+    let bin = model.discarded
+    model.filter = PhotoFilter(rating: 5)
+    try await settle(model)
+    try #require(model.items.count == 1)
+    model.beginSelection(all: true)
+    #expect(model.marked == [bin[2].id])
+    model.marked.insert(bin[0].id)
+    model.undoDiscard()
+    #expect(!model.canUndoDiscard && !model.canSelectAll)
+    model.undoDiscard()
+    try await settle(model)
+    #expect(model.allPhotos == [original[1]])
+    model.filter = PhotoFilter()
+    model.grid = true
+    model.beginSelection(all: true)
+    #expect(model.marked.count == 3)
+    model.undoDiscard()
+    try await settle(model)
+    #expect(model.discarded.isEmpty && model.allDiscarded.isEmpty && !model.selecting)
+    #expect(Set(model.allPhotos) == Set(original))
+    #expect(original.allSatisfy { FileManager.default.fileExists(atPath: $0.id.path) })
 }
 
 @Test @MainActor func rapidRemovalAndRollback() async throws {
@@ -2017,14 +2267,15 @@ private func settle(_ library: Library) async throws {
     library.cleanupRAW([paired, paired])
     try await settle(library)
     #expect(FileManager.default.fileExists(atPath: jpeg.path))
-    #expect(!FileManager.default.fileExists(atPath: raw.path))
+    #expect(FileManager.default.fileExists(atPath: raw.path))
     #expect(library.photos.count == 2)
     #expect(library.photos.first { $0.id == jpeg }?.raw == nil)
     #expect(library.storage.kept[jpeg]?.raw == nil)
     #expect(library.lowStarRAWTargets(0).isEmpty)
     #expect(library.discarded.count == 1)
     let discarded = try #require(library.discarded.first)
-    #expect(discarded.id.path.contains(".SwiftCull-Trash"))
+    #expect(discarded.id == raw)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: ".SwiftCull-Trash").path))
     #expect(library.storage.bin.count == 1)
     #expect(library.allPhotos == library.photos)
     #expect(library.allDiscarded == library.discarded)
@@ -2720,13 +2971,13 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     let f = try Fixture()
     defer { f.remove() }
     let photo = try Photo(preview: f.jpeg("trash.jpg"), raw: f.copy("DNG.dng", as: "trash.dng"))
-    let moved = try RecycleBin.discard(photo)
-    let trashed = try RecycleBin.delete(moved)
+    let mark = try #require(f.store.markDiscarded([photo]).first)
+    let trashed = try mark.sendToSystemTrash(photo)
     defer { for url in trashed { try? FileManager.default.removeItem(at: url) } }
     #expect(trashed.count == 2)
     #expect(trashed.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
-    #expect(trashed.allSatisfy { !$0.path.hasPrefix(f.root.path) && !$0.path.contains(RecycleBin.name) })
-    #expect(!FileManager.default.fileExists(atPath: moved.preview.path))
+    #expect(trashed.allSatisfy { !$0.path.hasPrefix(f.root.path) })
+    #expect(!FileManager.default.fileExists(atPath: photo.preview.path))
 }
 
 @Test @MainActor func legacyFilesAreIgnored() async throws {

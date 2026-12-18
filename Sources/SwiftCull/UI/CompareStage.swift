@@ -255,6 +255,7 @@ private struct CompareCell: View {
                                 .buttonStyle(ComparePressButtonStyle(shape: Circle()))
                                 .disabled(!library.canRate(photo))
                                 .accessibilityLabel("\(n) 星")
+                                .accessibilityAddTraits(rating == n ? .isSelected : [])
                             }
                         }
                     } else {

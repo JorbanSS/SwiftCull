@@ -86,7 +86,7 @@ struct ActivityMoreMenu: View {
             rawCleanupSection
             if library.gpxUndo != nil {
                 Divider()
-                Button("撤销上次 GPX 匹配写入", systemImage: "arrow.uturn.backward") {
+                Button("撤销上次轨迹匹配写入", systemImage: "arrow.uturn.backward") {
                     library.undoGPXMatch()
                 }
                 .disabled(!library.canUndoGPX || library.busy)

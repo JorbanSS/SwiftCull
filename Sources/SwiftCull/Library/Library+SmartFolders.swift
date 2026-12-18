@@ -105,6 +105,37 @@ extension Library {
                                   customCategories: customSmartCategories)
     }
 
+    // Folder results follow catalog order. A single rating affects only four rules,
+    // so there's no need to scan the catalog or rerun the semantic classifiers.
+    func refreshRatingFolders(for targets: [Photo]) {
+        guard targets.count == 1, let photo = targets.first, smartFolderTask == nil,
+              smartFolderOrder[photo.id] != nil else {
+            refreshSmartFolderSets()
+            return
+        }
+        let rating = pending[photo.id] ?? ratings[photo.id] ?? 0
+        let context = SmartFolderContext(ratings: [photo.id: rating], flags: flags)
+        for id: SmartFolderID in [.fiveStar, .fourPlus, .unrated, .rawCleanup] {
+            updateSmartFolder(id, photo: photo, included: SmartFolderEngine.matches(id, photo: photo, context: context))
+        }
+        syncDynamicScope()
+    }
+
+    func updateSmartFolder(_ id: SmartFolderID, photo: Photo, included: Bool) {
+        guard let rank = smartFolderOrder[photo.id], let count = smartFolderSets[id]?.count else { return }
+        var low = 0, high = count
+        while low < high {
+            let mid = (low + high) / 2
+            guard let item = smartFolderSets[id]?[mid], let order = smartFolderOrder[item.id] else { return }
+            if order < rank { low = mid + 1 } else { high = mid }
+        }
+        let present = low < count && smartFolderSets[id]?[low].id == photo.id
+        guard present != included else { return }
+        if included { smartFolderSets[id]?.insert(photo, at: low) }
+        else { smartFolderSets[id]?.remove(at: low) }
+        smartFolderCounts[id] = smartFolderSets[id]?.count
+    }
+
     func refreshSmartFolderSets() {
         smartFolderTask?.cancel()
         smartFolderGeneration &+= 1
@@ -113,12 +144,20 @@ extension Library {
         let photos = allPhotos
         let context = makeSmartFolderContext()
         smartFolderTask = Task { [weak self] in
-            let sets = await BackgroundTask.perform(priority: .utility) {
-                SmartFolderEngine.evaluateAll(photos, context: context)
+            let (sets, order) = await BackgroundTask.perform(priority: .utility) {
+                let sets = SmartFolderEngine.evaluateAll(photos, context: context)
+                var order: [URL: Int] = [:]
+                order.reserveCapacity(photos.count)
+                for (index, photo) in photos.enumerated() {
+                    if index.isMultiple(of: 128), Task.isCancelled { break }
+                    order[photo.id] = index
+                }
+                return (sets, order)
             }
             guard let self, !Task.isCancelled, generation == self.smartFolderGeneration else { return }
             self.smartFolderTask = nil
             self.smartFolderRefreshing = false
+            self.smartFolderOrder = order
             self.smartFolderSets = sets
             self.smartFolderCounts = Dictionary(uniqueKeysWithValues: sets.map { ($0.key, $0.value.count) })
             self.syncDynamicScope()

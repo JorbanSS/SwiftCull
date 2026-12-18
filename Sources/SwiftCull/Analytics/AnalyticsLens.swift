@@ -474,6 +474,7 @@ struct AnnualActivityCard: View {
 struct YearHeatmapView: View {
     let days: [AnalyticsSnapshot.DayStat]
     let onPick: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var showOlderYears = false
 
     private struct YearData: Identifiable {
@@ -506,7 +507,7 @@ struct YearHeatmapView: View {
                     legend
                     if years.count > 1 {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) { showOlderYears.toggle() }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showOlderYears.toggle() }
                         } label: {
                             Label(showOlderYears ? "收起往年" : "往年（\(years.count - 1)）",
                                   systemImage: showOlderYears ? "chevron.up" : "chevron.down")

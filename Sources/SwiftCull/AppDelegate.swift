@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let browserWindowID = "browser"
     weak var library: Library?
     private var keyMonitor: Any?
 
@@ -18,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(textFocusChanged(_:)),
                            name: NSWindow.didResignKeyNotification, object: nil)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleKeyDown(event) ?? event
+            guard let self else { return event }
+            return self.handleKeyDown(event)
         }
     }
 
@@ -34,8 +36,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             command: flags.contains(.command), control: flags.contains(.control),
             option: flags.contains(.option), shift: flags.contains(.shift),
             isRepeat: event.isARepeat)
-        let editing = TextInputFocus.isEditing(NSApp.keyWindow?.firstResponder)
-        let modal = NSApp.modalWindow != nil || event.window?.attachedSheet != nil
+        let window = event.window ?? NSApp.keyWindow
+        let editing = TextInputFocus.isEditing(window?.firstResponder)
+        let modal = NSApp.modalWindow != nil || window?.attachedSheet != nil || window?.sheetParent != nil
+        // AppKit assigns ⌘A to its own Select All before SwiftUI's photo menu.
+        // Keep text editing and sheets on the standard responder chain.
+        if !editing, !modal, window?.identifier?.rawValue == Self.browserWindowID,
+           flags.intersection([.command, .control, .option, .shift]) == .command,
+           let library, !library.exporting, !library.editingExport, library.mode != .creation {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "a" where library.canSelectAll:
+                if !event.isARepeat { library.beginSelection(all: true) }
+                return nil
+            case "z" where library.inBin:
+                if !event.isARepeat { library.undoDiscard() }
+                return nil
+            default: break
+            }
+        }
         guard let command = ReviewAssistShortcut.command(for: key, isTextInput: editing, isModal: modal) else {
             return event
         }

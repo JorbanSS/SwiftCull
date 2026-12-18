@@ -58,12 +58,12 @@ struct Controls: View {
             let targets = library.collectionActionTargets
             HStack(spacing: 6) {
                 Button("取消", action: library.endSelection)
-                Button("全选") { library.beginSelection(all: true) }
+                Button("全选") { library.beginSelection(all: true) }.disabled(!library.canSelectAll)
                 if !library.inBin {
                     Button("添加地址…", systemImage: "mappin.and.ellipse") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(library.marked.isEmpty)
-                    Button("GPX 匹配…", systemImage: "map") {
+                    Button("匹配轨迹…", systemImage: "map") {
                         library.chooseGPXFiles()
                     }.disabled(library.marked.isEmpty)
                     collectionMenu(targets)
@@ -71,7 +71,7 @@ struct Controls: View {
                         Button("从收藏夹移除", systemImage: "minus.circle") {
                             library.removeSelectionFromCollection()
                         }
-                        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+                        .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
                         Button("移入回收站", systemImage: "trash", role: .destructive) {
                             library.discardActionTargets()
                         }
@@ -97,14 +97,14 @@ struct Controls: View {
                             library.removeSelectionFromCollection()
                         }
                         .controlSize(.small)
-                        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+                        .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
                         .help("仅移除收藏夹引用，保留原片（⌫）")
                         Button("移入回收站", systemImage: "trash", role: .destructive) {
                             library.discardActionTargets()
                         }
                         .controlSize(.small)
                         .disabled(targets.isEmpty || !targets.allSatisfy(library.canDiscard))
-                        .help("将原片移入 SwiftCull 回收站（⌥⌫）")
+                        .help("在图库中隐藏所选照片，原片保留在原文件夹中")
                     }
                 }
             }
@@ -124,7 +124,7 @@ struct Controls: View {
             }
         }
         .controlSize(.small)
-        .disabled(targets.isEmpty || library.moving || library.importing || library.exporting)
+        .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
         .help("将所选照片添加到收藏夹")
     }
 
@@ -141,11 +141,11 @@ struct Controls: View {
                 .help(library.isBurstExpanded(group.id) ? "折叠这组连拍" : "展开查看全部 \(group.count) 张连拍")
             }
             if !library.inBin, !library.items.isEmpty {
-                Button("GPX 匹配…", systemImage: "map") {
+                Button("匹配轨迹…", systemImage: "map") {
                     library.chooseGPXFiles()
                 }
                 .controlSize(.small)
-                .help("为当前筛选或目录结果匹配 GPX 轨迹")
+                .help("为当前筛选或目录结果匹配 GPX 或 CSV 轨迹")
                 .disabled(library.busy || library.importing)
             }
         }

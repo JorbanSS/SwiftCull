@@ -417,17 +417,11 @@ extension Library {
                                     features: [URL: [Float]] = [:],
                                     generation: Int, done: Int, total: Int) async {
         guard generation == indexGeneration else { return }
-        func relocated<Value>(_ values: [URL: Value]) -> [URL: Value] {
-            guard !importMoves.isEmpty else { return values }
-            var result: [URL: Value] = [:]
-            for (url, value) in values {
-                if let current = currentImportPhoto(Photo(preview: url)) { result[current.id] = value }
-            }
-            return result
-        }
-        let batch = relocated(batch)
-        let vectors = relocated(vectors)
-        let features = relocated(features)
+        // Virtual bin entries keep their URLs. Skip only files sent to Finder
+        // while the indexer was running.
+        let batch = batch.filter { storage.sizes[$0.key] != nil }
+        let vectors = vectors.filter { storage.sizes[$0.key] != nil }
+        let features = features.filter { storage.sizes[$0.key] != nil }
         if !batch.isEmpty {
             annotations.merge(batch) { _, new in new }
             analyticsDirty = true
@@ -470,7 +464,6 @@ extension Library {
 
     func finishImportReads() {
         guard !readingRatings, !searchIndexing else { return }
-        importMoves = [:]
         guard needsBurstAnalysis else { return }
         needsBurstAnalysis = false
         scheduleBurstUpdate()

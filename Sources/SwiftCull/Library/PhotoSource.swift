@@ -24,7 +24,15 @@ enum PhotoPath {
     }
 
     static func canonical(_ path: String) -> String {
-        var value = URL(fileURLWithPath: path).standardizedFileURL.path
+        var value: String
+        if path.hasPrefix("/"), path.count > 1, !path.hasSuffix("/"),
+           !path.contains("//"),
+           !path.contains("/./"), !path.hasSuffix("/."),
+           !path.contains("/../"), !path.hasSuffix("/..") {
+            value = path
+        } else {
+            value = URL(fileURLWithPath: path).standardizedFileURL.path
+        }
         for prefix in ["/private/tmp", "/private/var", "/private/etc"] {
             if value == prefix || value.hasPrefix(prefix + "/") {
                 value.removeFirst("/private".count)

@@ -74,7 +74,8 @@ enum ShortcutCatalog {
             copy,
             ShortcutItem(title: "导入文件夹…", keys: "⌘O"),
             ShortcutItem(title: "导出", keys: "⌘E"),
-            ShortcutItem(title: "撤销移入回收站", keys: "⌘Z")
+            ShortcutItem(title: "撤销移入回收站", keys: "⌘Z"),
+            ShortcutItem(title: "恢复所选照片（回收站内）", keys: "⌘Z")
         ])
     ]
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 extension Library {
     func address(for photo: Photo) -> PhotoAddress? {
@@ -118,7 +119,10 @@ extension Library {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedFileTypes = ["gpx"]
+        var types: [UTType] = [.commaSeparatedText, .tabSeparatedText]
+        if let gpx = UTType(filenameExtension: "gpx") { types.append(gpx) }
+        panel.allowedContentTypes = types
+        panel.message = "选择 GPX 轨迹或 CSV 足迹文件"
         panel.prompt = "匹配"
         guard panel.runModal() == .OK else { return }
         presentGPXMatch(urls: panel.urls)
@@ -130,9 +134,10 @@ extension Library {
             issue = "正在处理其他操作，请稍后再试。"
             return
         }
-        let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "gpx" }
+        let supported: Set<String> = ["gpx", "csv", "tsv"]
+        let files = urls.filter { $0.isFileURL && supported.contains($0.pathExtension.lowercased()) }
         guard !files.isEmpty else {
-            issue = "请选择 .gpx 轨迹文件。"
+            issue = "请选择 .gpx 轨迹或 .csv 足迹文件。"
             return
         }
         let targets = gpxMatchTargets

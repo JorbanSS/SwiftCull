@@ -30,7 +30,9 @@ final class PreviewCache {
         return nearby[url] ?? frames.object(forKey: url as NSURL)
     }
 
-    func focus(_ urls: [URL]) {
+    var cardPixelLimit: Int?
+
+    func focus(_ urls: [URL], prepareCards: Bool = false) {
         let wanted = Set(urls)
         nearby = nearby.filter { wanted.contains($0.key) }
         for (url, task) in loading where !wanted.contains(url) {
@@ -41,7 +43,10 @@ final class PreviewCache {
             let task = Task(priority: offset == 0 ? .userInitiated : .utility) { [disk] () -> Preview? in
                 if offset > 0 { try? await Task.sleep(for: .milliseconds(12 * offset)) }
                 guard !Task.isCancelled else { return nil }
-                return await disk.load(url, kind: .previews)
+                guard let preview = await disk.load(url, kind: .previews), !Task.isCancelled else { return nil }
+                guard prepareCards else { return preview }
+                let limit = self.cardPixelLimit
+                return await BackgroundTask.perform(priority: Task.currentPriority) { preview.preparingCard(pixelLimit: limit) }
             }
             loading[url] = task
             Task {
@@ -56,14 +61,6 @@ final class PreviewCache {
     func load(_ url: URL) async -> Preview? {
         if let ready = cached(url) { return ready }
         return await loading[url]?.value
-    }
-
-    func moved(from old: URL, to new: URL) {
-        if let thumb = small.object(forKey: old as NSURL) {
-            small.removeObject(forKey: old as NSURL)
-            small.setObject(thumb, forKey: new as NSURL, cost: thumb.image.map { $0.bytesPerRow * $0.height } ?? 0)
-        }
-        invalidatePreview(old)
     }
 
     /// Comparison and export may request a frame outside the navigation window.

@@ -140,7 +140,11 @@ struct CreationPage: View {
             if studio.savedToPhotos {
                 Label("实况照片已存入「照片」", systemImage: "checkmark.circle.fill")
                     .padding(12).background(.regularMaterial, in: Capsule()).padding()
-                    .task { try? await Task.sleep(for: .seconds(3)); studio.savedToPhotos = false }
+                    .task {
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        guard !Task.isCancelled else { return }
+                        studio.savedToPhotos = false
+                    }
             }
         }
         .alert("创作未完成", isPresented: Binding(get: { studio.issue != nil }, set: { if !$0 { studio.issue = nil } })) {
@@ -258,7 +262,7 @@ private struct GalleryButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(reduceMotion ? 1 : configuration.isPressed ? 0.99 : hovered ? 1.012 : 1)
-            .animation(.smooth(duration: 0.2), value: hovered)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: hovered)
             .onHover { hovered = $0 }
     }
 }

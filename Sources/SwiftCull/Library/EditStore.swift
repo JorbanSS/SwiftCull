@@ -65,7 +65,7 @@ struct EditStore: Sendable {
         let inode: UInt64
 
         init(_ photo: Photo, inode: UInt64) {
-            path = RecycleBin.cachePath(for: photo.preview).precomposedStringWithCanonicalMapping
+            path = photo.preview.path.precomposedStringWithCanonicalMapping
             self.inode = inode
         }
 
@@ -151,6 +151,7 @@ struct EditStore: Sendable {
             do {
                 SQLiteSupport.configure(raw, busyTimeout: 5000, durable: true)
                 try Self.exec(raw, "CREATE TABLE IF NOT EXISTS edits(path TEXT NOT NULL, inode INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(path, inode)) WITHOUT ROWID")
+                try Self.exec(raw, "CREATE TABLE IF NOT EXISTS virtual_trash(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, record TEXT NOT NULL)")
                 if SQLiteSupport.userVersion(raw) < 1 {
                     SQLiteSupport.setUserVersion(raw, 1)
                 }
@@ -191,15 +192,19 @@ struct EditStore: Sendable {
             }
         }
 
+        func bindText(_ value: String, to statement: OpaquePointer, at index: Int32) throws {
+            guard sqlite3_bind_text(statement, index, value, -1, transient) == SQLITE_OK else { throw failure }
+        }
+
         private func bind(_ key: Key, to statement: OpaquePointer) throws {
             sqlite3_reset(statement)
             guard sqlite3_bind_text(statement, 1, key.path, -1, transient) == SQLITE_OK,
                   sqlite3_bind_int64(statement, 2, Int64(bitPattern: key.inode)) == SQLITE_OK else { throw failure }
         }
 
-        func decode(_ statement: OpaquePointer, _ column: Int32) throws -> CatalogEdit {
+        func decode<Value: Decodable>(_ statement: OpaquePointer, _ column: Int32) throws -> Value {
             let json = String(cString: sqlite3_column_text(statement, column))
-            return try JSONDecoder().decode(CatalogEdit.self, from: Data(json.utf8))
+            return try JSONDecoder().decode(Value.self, from: Data(json.utf8))
         }
 
         func get(_ key: Key) throws -> CatalogEdit {

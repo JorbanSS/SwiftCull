@@ -140,7 +140,7 @@ struct Preferences: View {
             } header: {
                 Text("浏览")
             } footer: {
-                Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组；重新计算会忽略旧缓存并按当前算法提取特征。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
+                Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组；重新计算会忽略旧缓存并按当前算法提取特征。移入 SwiftCull 回收站后，原片仍在原文件夹中，访达和其他应用仍可访问。只有确认移到系统回收站才会移动文件。")
             }
             Section {
                 Toggle("与 Lightroom Classic 双向同步", isOn: Binding(
@@ -681,7 +681,7 @@ struct Preferences: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "arrow.up.right.square")
+                Image(systemName: "arrow.up.right")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }

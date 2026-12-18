@@ -218,8 +218,8 @@ struct FootprintView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .background(.regularMaterial, in: Circle())
-        .help("管理 GPX 轨迹")
-        .accessibilityLabel("管理 GPX 轨迹")
+        .help("管理轨迹")
+        .accessibilityLabel("管理轨迹")
     }
 }
 
@@ -365,7 +365,9 @@ private struct FootprintClusterThumb: View {
             Button("在网格中查看", action: onGrid)
         }
         .task(id: entry.id) {
-            image = await cache.thumbnail(entry.id)
+            let result = await cache.thumbnail(entry.id)
+            guard !Task.isCancelled else { return }
+            image = result
         }
     }
 }
@@ -400,7 +402,9 @@ struct FootprintPhotoPopover: View {
         .padding(14)
         .frame(width: 272, alignment: .leading)
         .task(id: entry.id) {
-            image = await cache?.thumbnail(entry.id)
+            let result = await cache?.thumbnail(entry.id)
+            guard !Task.isCancelled else { return }
+            image = result
         }
     }
 }

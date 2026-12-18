@@ -38,7 +38,7 @@ extension Library {
         var map: [URL: BurstGroup] = [:]
         var membership: [URL: URL] = [:]
         for source in groups where source.members.count >= BurstDetector.minimumFrames {
-            let members = coverOrdered(source.members.filter { storage.sizes[$0.id] != nil })
+            let members = coverOrdered(source.members.filter { storage.kept[$0.id] != nil && !removingIDs.contains($0.id) })
             guard members.count >= BurstDetector.minimumFrames else { continue }
             let group = BurstGroup(id: members[0].id, members: members)
             map[group.id] = group
@@ -155,7 +155,7 @@ extension Library {
 
     // Reuse group membership on undo. Only touch the affected group, never rerun Vision.
     func reattach(_ previous: BurstGroup) {
-        let members = previous.members.filter { storage.sizes[$0.id] != nil }
+        let members = previous.members.filter { storage.kept[$0.id] != nil }
         guard members.count >= BurstDetector.minimumFrames else { return }
         let oldIDs = Set(members.compactMap { burstMembership[$0.id] })
         let expanded = !oldIDs.isDisjoint(with: expandedBursts)

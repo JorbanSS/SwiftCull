@@ -2,9 +2,11 @@ import SwiftUI
 
 struct FolderList: View {
     let library: Library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var expanded: Set<URL> = []
     @ViewState private var hoveredCollection: String?
     @ViewState private var hoveredSmartHeader = false
+    @ViewState private var showSmartProgress = false
     @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
     @AppStorage("folderSortDescending") private var sortDescending = false
     @AppStorage("sidebarSmartFoldersExpanded") private var smartExpanded = true
@@ -31,7 +33,7 @@ struct FolderList: View {
             if !visibleSmartFolders.isEmpty {
                 Section {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                             smartExpanded.toggle()
                         }
                     } label: {
@@ -43,7 +45,7 @@ struct FolderList: View {
                                 .accessibilityHidden(true)
                             SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
                             Spacer(minLength: 0)
-                            if library.smartFolderRefreshing {
+                            if showSmartProgress && library.smartFolderRefreshing {
                                 ProgressView()
                                     .controlSize(.small)
                                     .help("正在计算智能文件夹")
@@ -149,6 +151,12 @@ struct FolderList: View {
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden)
         .buttonStyle(.plain)
+        .task(id: library.smartFolderRefreshing) {
+            guard library.smartFolderRefreshing else { showSmartProgress = false; return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, library.smartFolderRefreshing else { return }
+            showSmartProgress = true
+        }
         .task { await library.card.refreshDevices() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             Task { await library.card.refreshDevices() }

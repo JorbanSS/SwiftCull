@@ -14,7 +14,6 @@ struct Catalog: Sendable {
     private struct Directory {
         let url: URL
         var photos: [Photo] = []
-        var discarded: [Photo] = []
         var children: [URL] = []
     }
 
@@ -25,7 +24,7 @@ struct Catalog: Sendable {
     }
 
     static func scan(_ folders: [Workspace.Folder], active: URL? = nil, excluded: Set<URL> = [],
-                     progress: @Sendable (Int) -> Void = { _ in }) throws -> Self {
+                     store: EditStore? = nil, progress: @Sendable (Int) -> Void = { _ in }) throws -> Self {
         var result = Catalog()
         var directories: [URL: Directory] = [:]
         var order: [URL] = []
@@ -51,29 +50,62 @@ struct Catalog: Sendable {
                 }
             }
         }
+        let trash = try store?.trashIndex() ?? [:]
         result.storage.buildTree(roots: folders)
+        var trashOrder: [URL: Int64] = [:]
         for key in order {
             guard let entry = directories[key] else { continue }
             for photo in entry.photos {
-                let size = photo.files.reduce(Int64(0)) {
-                    $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                try Task.checkCancellation()
+                result.storage.scanOrder.append(photo)
+                // A RAW companion and JPEG can have independent marks. Match a
+                // whole group first, then check its separate files if necessary.
+                if !trash.isEmpty, let raw = photo.raw, trash[TrashMark.path(raw)] != nil ||
+                    (trash[TrashMark.path(photo.id)].map { $0.mark.raw == nil } ?? false) {
+                    let jpeg = Photo(preview: photo.id), companion = Photo(preview: raw)
+                    let jpegOrder = Self.markOrder(jpeg, in: trash)
+                    let rawOrder = Self.markOrder(companion, in: trash)
+                    if jpegOrder != nil || rawOrder != nil {
+                        result.include(jpeg, active: active, order: jpegOrder, trashOrder: &trashOrder)
+                        result.include(companion, active: active, order: rawOrder, trashOrder: &trashOrder)
+                        continue
+                    }
                 }
-                result.storage.add(photo, bytes: size, discarded: false)
-                result.allPhotos.append(photo)
-                if result.storage.includes(photo, root: active) { result.photos.append(photo) }
-            }
-            for photo in entry.discarded {
-                result.storage.add(photo, bytes: StorageIndex.size(of: photo), discarded: true)
-                result.allDiscarded.append(photo)
-                if result.storage.includes(photo, root: active, discarded: true) { result.discarded.append(photo) }
+                result.include(photo, active: active, order: Self.markOrder(photo, in: trash), trashOrder: &trashOrder)
             }
         }
+        var timestamps: [URL: Int64] = [:]
+        for photo in result.allDiscarded {
+            guard let mark = trash[TrashMark.path(photo.id)]?.mark else { continue }
+            timestamps[photo.id] = mark.discardedAt
+        }
         let newestFirst: (Photo, Photo) -> Bool = {
-            $0.id.deletingLastPathComponent().lastPathComponent > $1.id.deletingLastPathComponent().lastPathComponent
+            if timestamps[$0.id] != timestamps[$1.id] { return (timestamps[$0.id] ?? 0) > (timestamps[$1.id] ?? 0) }
+            return (trashOrder[$0.id] ?? 0) > (trashOrder[$1.id] ?? 0)
         }
         result.discarded.sort(by: newestFirst)
         result.allDiscarded.sort(by: newestFirst)
         return result
+    }
+
+    private static func markOrder(_ photo: Photo, in trash: EditStore.TrashIndex) -> Int64? {
+        guard !trash.isEmpty, let entry = trash[TrashMark.path(photo.id)], entry.mark.matches(photo) else { return nil }
+        return entry.order
+    }
+
+    private mutating func include(_ photo: Photo, active: URL?, order: Int64?, trashOrder: inout [URL: Int64]) {
+        let bytes = photo.files.reduce(Int64(0)) {
+            $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        storage.add(photo, bytes: bytes, discarded: order != nil)
+        if let order {
+            trashOrder[photo.id] = order
+            allDiscarded.append(photo)
+            if storage.includes(photo, root: active) { discarded.append(photo) }
+        } else {
+            allPhotos.append(photo)
+            if storage.includes(photo, root: active) { photos.append(photo) }
+        }
     }
 
     private mutating func readDirectory(_ folder: URL) throws -> Directory {
@@ -85,9 +117,7 @@ struct Catalog: Sendable {
             do {
                 let values = try url.resourceValues(forKeys: keys)
                 guard values.isSymbolicLink != true else { continue }
-                if url.lastPathComponent == RecycleBin.name, values.isDirectory == true {
-                    entry.discarded += try RecycleBin.contents(of: url)
-                } else if values.isHidden != true {
+                if values.isHidden != true {
                     if values.isRegularFile == true { files.append(url) }
                     if values.isDirectory == true, values.isPackage != true { entry.children.append(url) }
                 }

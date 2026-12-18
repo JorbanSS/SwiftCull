@@ -211,7 +211,11 @@ private struct CardLocalThumbnail: View {
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         }
         .help(photo.name)
-        .task(id: photo.id) { image = await cache.thumbnail(photo.id) }
+        .task(id: photo.id) {
+            let result = await cache.thumbnail(photo.id)
+            guard !Task.isCancelled else { return }
+            image = result
+        }
     }
 }
 
@@ -237,7 +241,9 @@ struct CardCameraThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .help(entry.name)
         .task(id: entry.id) {
-            image = await card.cameraThumbnail(for: entry)
+            let result = await card.cameraThumbnail(for: entry)
+            guard !Task.isCancelled else { return }
+            image = result
             attempted = true
         }
     }

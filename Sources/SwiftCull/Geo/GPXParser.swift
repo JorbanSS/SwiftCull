@@ -64,6 +64,10 @@ enum GPXParser {
         } catch {
             throw FileIssue("无法读取 \(url.lastPathComponent)：\(error.localizedDescription)")
         }
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" {
+            return try FootprintCSVParser.parse(data: data, sourceName: url.lastPathComponent)
+        }
         return try parse(data: data, sourceName: url.lastPathComponent)
     }
 

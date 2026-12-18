@@ -5,6 +5,7 @@ struct Inspector: View {
     let photo: Photo
     let preview: Preview?
     @AppStorage("expandExif") private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var locationCard: some View {
         let coordinate = library.coordinate(for: photo)
@@ -44,7 +45,7 @@ struct Inspector: View {
     private func detailsCard(_ details: [String: String]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right")

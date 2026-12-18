@@ -1,10 +1,41 @@
 import Foundation
 import ImageIO
+import CoreImage
 
 final class Preview: Sendable {
     let image: CGImage?
     let info: PhotoInfo?
     let histogram: Histogram?
+
+    // Core Animation waits for non-native ICC conversions when a new card first
+    // reaches the screen. Prepare just the nearby cards, never the disk cache.
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private let preparedCard: CGImage?
+    var cardImage: CGImage? { preparedCard ?? image }
+
+    private init(source: Preview, card: CGImage) {
+        image = source.image
+        info = source.info
+        histogram = source.histogram
+        preparedCard = card
+    }
+
+    func preparingCard(pixelLimit: Int? = nil) -> Preview {
+        guard !Task.isCancelled, preparedCard == nil, let image, image.bitsPerComponent == 8,
+              let space = image.colorSpace, space.model == .rgb,
+              let display = CGColorSpace(name: CGColorSpace.displayP3) else { return self }
+        let edge = max(image.width, image.height)
+        let target = min(edge, max(1, pixelLimit ?? edge))
+        guard target < edge || (space.name != CGColorSpace.sRGB && space.name != CGColorSpace.displayP3) else { return self }
+        var input = CIImage(cgImage: image)
+        if target < edge {
+            let scale = CGFloat(target) / CGFloat(edge)
+            input = input.transformed(by: .init(scaleX: scale, y: scale), highQualityDownsample: true)
+        }
+        guard let card = Self.context.createCGImage(input, from: input.extent, format: .BGRA8,
+                                                    colorSpace: space.name == CGColorSpace.sRGB ? space : display, deferred: false) else { return self }
+        return Preview(source: self, card: card)
+    }
 
     // Keep original EXIF and histogram values alongside the compressed preview.
     private struct Record: Codable {
@@ -27,6 +58,7 @@ final class Preview: Sendable {
     }
 
     init?(record: Data) {
+        preparedCard = nil
         guard let entry = try? PropertyListDecoder().decode(Record.self, from: record),
               let source = CGImageSourceCreateWithData(entry.jpeg as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0,
@@ -38,6 +70,7 @@ final class Preview: Sendable {
     }
 
     init(url: URL, small: Bool) {
+        preparedCard = nil
         guard let source = CGImageSourceCreateWithURL(url as CFURL,
             [kCGImageSourceShouldCache: false] as CFDictionary) else {
             image = nil

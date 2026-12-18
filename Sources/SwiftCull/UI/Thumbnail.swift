@@ -120,6 +120,10 @@ struct Thumbnail: View {
                 }
             }
         }
-        .task(id: photo.id) { thumbnail = await cache.thumbnail(photo.id) }
+        .task(id: photo.id) {
+            let image = await cache.thumbnail(photo.id)
+            guard !Task.isCancelled else { return }
+            thumbnail = image
+        }
     }
 }

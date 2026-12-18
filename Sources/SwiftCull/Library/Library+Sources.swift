@@ -16,10 +16,17 @@ extension Library {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let catalog = try await BackgroundTask.run(priority: .utility) {
-                    try Catalog.scan(sources)
+                let store = editStore
+                let excluded = workspace.excluded ?? []
+                var catalog: Catalog
+                while true {
+                    let revision = fileRevision
+                    catalog = try await BackgroundTask.run(priority: .utility) {
+                        try Catalog.scan(sources, excluded: excluded, store: store)
+                    }
+                    while importing || busy { try await Task.sleep(for: .milliseconds(40)) }
+                    if revision == fileRevision { break }
                 }
-                while self.importing { try? await Task.sleep(for: .milliseconds(40)) }
                 guard generation == self.scanGeneration,
                       self.folders.contains(where: { $0.id == folder }) else { return }
                 let existing = Set(self.photos.map(\.id))
@@ -28,6 +35,7 @@ extension Library {
                 let addedAll = catalog.allPhotos.filter { !existingAll.contains($0.id) }
                 let existingDiscarded = Set(self.allDiscarded.map(\.id))
                 self.storage = catalog.storage
+                if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
                 self.discarded = catalog.discarded
                 self.allDiscarded.append(contentsOf: catalog.allDiscarded.filter { !existingDiscarded.contains($0.id) })
                 self.unavailable = catalog.unavailable
@@ -163,7 +171,7 @@ extension Library {
             discarded = allDiscarded
         case .folder(let root):
             photos = allPhotos.filter { catalog.includes($0, root: root) }
-            discarded = allDiscarded.filter { catalog.includes($0, root: root, discarded: true) }
+            discarded = allDiscarded.filter { catalog.includes($0, root: root) }
         case .smartFolder, .collection:
             photos = photos(for: currentSource)
             discarded = allDiscarded
@@ -230,8 +238,9 @@ extension Library {
                 while true {
                     try Task.checkCancellation()
                     let revision = fileRevision
+                    let store = editStore
                     catalog = try await BackgroundTask.run(priority: .utility) { [self] in
-                        try Catalog.scan(sources, excluded: excluded) { count in
+                        try Catalog.scan(sources, excluded: excluded, store: store) { count in
                             Task { @MainActor in
                                 if self.importing && self.scanGeneration == generation {
                                     self.scanProgress = JobProgress(title: "扫描文件夹", detail: "已扫描 \(count) 个目录")
@@ -281,9 +290,7 @@ extension Library {
                 allDiscarded = catalog.allDiscarded
                 analyticsDirty = true
                 footprintRevision += 1
-                savedIndices = [:]
                 removedGroups = [:]
-                importMoves = [:]
                 ratings = [:]
                 labels = [:]
                 flags = [:]

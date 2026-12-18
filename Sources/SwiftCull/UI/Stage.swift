@@ -71,6 +71,9 @@ struct Stage: View {
     @ViewState private var dragStart: CGSize?
     @ViewState private var pinch: PinchSession?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.displayScale) private var displayScale
 
     private var canvas: Color {
         colorScheme == .dark
@@ -78,59 +81,77 @@ struct Stage: View {
             : Color(red: 240/255, green: 240/255, blue: 242/255)
     }
 
+    private func photoContent(_ image: CGImage?) -> some View {
+        ZStack {
+            if !card { canvas } else { Color.clear }
+            if let image {
+                OrientedPhoto(image: image, transform: transform)
+                    .reviewAssist(image: preview?.image ?? image, transform: transform)
+                    .overlay {
+                        if card {
+                            (displacement < 0 ? Color.red : Color.green)
+                                .opacity(min(0.66, abs(displacement) * 1.15))
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if card && showOverlay {
+                            PhotoOverlay(name: photo.name, info: preview?.info)
+                                .padding(16).allowsHitTesting(false)
+                        }
+                    }
+                    .overlay {
+                        if card && swipeHints {
+                            QuickSwipeHints(progress: displacement)
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: card ? 16 : 0))
+                    .padding(card ? 22 : 0)
+                    .scaleEffect(zoom.scale)
+                    .offset(zoom.offset)
+                    .accessibilityLabel(photo.name)
+            } else if preview == nil {
+                ProgressView().controlSize(.small)
+            } else {
+                ContentUnavailableView("无法预览照片", systemImage: "photo.badge.exclamationmark",
+                    description: Text("文件可能损坏，或当前系统不支持此 RAW 格式。"))
+            }
+        }
+        .clipped()
+        .overlay(alignment: .topLeading) {
+            if !card, showOverlay, image != nil {
+                PhotoOverlay(name: photo.name, info: preview?.info)
+                    .padding(20)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func displayedImage(in size: CGSize) -> CGImage? {
+        guard let full = preview?.image else { return cache.cached(photo.id, thumbnail: true)?.image }
+        guard card, !zoom.isZoomed, let prepared = preview?.cardImage else { return full }
+        let required = Int(ceil(max(size.width, size.height) * displayScale))
+        // A resize can outgrow a prefetched card. Never stretch it in place of the full preview.
+        return max(prepared.width, prepared.height) >= min(required, max(full.width, full.height)) ? prepared : full
+    }
+
     var body: some View {
         GeometryReader { proxy in
-            let image = preview?.image ?? cache.cached(photo.id, thumbnail: true)?.image
+            let image = displayedImage(in: proxy.size)
             let center = CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
+            // The next photo gets a fresh transform. Keep the gesture recognizers
+            // on a stable container so a new drag can interrupt the previous exit.
             ZStack {
-                if !card { canvas } else { Color.clear }
-                if let image {
-                    OrientedPhoto(image: image, transform: transform)
-                        .reviewAssist(image: image, transform: transform)
-                        .overlay {
-                            if card {
-                                (displacement < 0 ? Color.red : Color.green)
-                                    .opacity(min(0.66, abs(displacement) * 1.15))
-                            }
-                        }
-                        .overlay(alignment: .topLeading) {
-                            if card && showOverlay {
-                                PhotoOverlay(name: photo.name, info: preview?.info)
-                                    .padding(16).allowsHitTesting(false)
-                            }
-                        }
-                        .overlay {
-                            if card && swipeHints {
-                                QuickSwipeHints(progress: displacement)
-                            }
-                        }
-                        .clipShape(.rect(cornerRadius: card ? 16 : 0))
-                        .padding(card ? 22 : 0)
-                        .scaleEffect(zoom.scale)
-                        .offset(zoom.offset)
-                        .accessibilityLabel(photo.name)
-                } else if preview == nil {
-                    ProgressView().controlSize(.small)
-                } else {
-                    ContentUnavailableView("无法预览照片", systemImage: "photo.badge.exclamationmark",
-                        description: Text("文件可能损坏，或当前系统不支持此 RAW 格式。"))
-                }
+                photoContent(image)
+                    .rotationEffect(.degrees(12 * displacement))
+                    .offset(x: displacement * proxy.size.width * 1.12,
+                            y: displacement * displacement * proxy.size.height * 0.74)
+                    .id(card ? photo.id : nil)
+                    .transition(.identity)
             }
-            .clipped()
-            .overlay(alignment: .topLeading) {
-                if !card, showOverlay, image != nil {
-                    PhotoOverlay(name: photo.name, info: preview?.info)
-                        .padding(20)
-                        .allowsHitTesting(false)
-                }
-            }
-            .rotationEffect(.degrees(12 * displacement))
-            .offset(x: displacement * proxy.size.width * 1.12,
-                    y: displacement * displacement * proxy.size.height * 0.74)
             .contentShape(.rect)
             .onTapGesture(count: 2) { point in
                 pinch = nil
-                withAnimation(.easeInOut(duration: 0.18)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                     zoom.toggle(at: point, center: center)
                 }
             }

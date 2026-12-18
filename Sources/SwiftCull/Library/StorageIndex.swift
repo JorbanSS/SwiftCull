@@ -16,6 +16,8 @@ struct StorageIndex: Sendable {
     var bin = Usage()
     var folders: [URL: Usage] = [:]
     var sizes: [URL: Int64] = [:]
+    // Includes hidden files, allowing batch restore in scan order without repeated array insertions.
+    var scanOrder: [Photo] = []
     /// Indexed during the catalog walk so edits can resolve the current JPEG/RAW pair by ID.
     private(set) var kept: [URL: Photo] = [:]
     private var owners: [URL: Set<URL>] = [:]
@@ -75,14 +77,9 @@ struct StorageIndex: Sendable {
         owners[directory, default: []].insert(root)
     }
 
-    func includes(_ photo: Photo, root: URL?, discarded: Bool = false) -> Bool {
+    func includes(_ photo: Photo, root: URL?) -> Bool {
         guard let root else { return true }
-        return owners[Self.parent(photo, discarded)]?.contains(root) == true
-    }
-
-    static func parent(_ photo: Photo, _ discarded: Bool) -> URL {
-        let directory = photo.preview.deletingLastPathComponent()
-        return discarded ? directory.deletingLastPathComponent().deletingLastPathComponent() : directory
+        return owners[photo.preview.deletingLastPathComponent()]?.contains(root) == true
     }
 
     static func size(of photo: Photo) -> Int64 {
@@ -99,12 +96,11 @@ struct StorageIndex: Sendable {
         else { update(photo, count: 1, bytes: bytes) }
     }
 
-    mutating func move(_ photo: Photo, to result: Photo, restoring: Bool) {
-        let size = sizes.removeValue(forKey: photo.id) ?? 0
-        sizes[result.id] = size
-        let delta = restoring ? 1 : -1
+    mutating func setDiscarded(_ discarded: Bool, for photo: Photo) {
+        let size = sizes[photo.id] ?? 0
+        let delta = discarded ? -1 : 1
         bin.change(-delta, Int64(-delta) * size)
-        update(restoring ? result : photo, count: delta, bytes: Int64(delta) * size)
+        update(photo, count: delta, bytes: Int64(delta) * size)
     }
 
     mutating func resize(_ photo: Photo, bytes: Int64) {
@@ -122,34 +118,42 @@ struct StorageIndex: Sendable {
     }
 
     /// Remove only the RAW companion of a paired photo, keeping the JPEG in place.
-    mutating func detachRAW(from original: Photo, remaining: Photo, discarded: Photo) {
+    mutating func detachRAW(from original: Photo, remaining: Photo, discarded: Photo, rawSize: Int64) {
         kept[remaining.id] = remaining
         let previous = sizes[original.id] ?? 0
-        let rawSize = StorageIndex.size(of: discarded)
-        let remainingSize = StorageIndex.size(of: remaining)
+        let remainingSize = max(0, previous - rawSize)
         sizes[remaining.id] = remainingSize
         sizes[discarded.id] = rawSize
         update(remaining, count: 0, bytes: remainingSize - previous)
         bin.change(1, rawSize)
     }
 
-    /// Re-attach a RAW restored from the bin to its surviving JPEG companion.
-    mutating func mergeRestoredRAW(_ merged: Photo, previous: Photo, discarded: Photo) {
-        kept[merged.id] = merged
-        let previousSize = sizes[previous.id] ?? 0
-        let rawSize = sizes[discarded.id] ?? merged.raw.map { StorageIndex.size(of: Photo(preview: $0)) } ?? 0
-        let mergedSize = StorageIndex.size(of: merged)
-        sizes[merged.id] = mergedSize
-        sizes.removeValue(forKey: discarded.id)
-        update(merged, count: 0, bytes: mergedSize - previousSize)
-        bin.change(-1, -rawSize)
+    /// Rebuild in one pass even if the user restores a selection in reverse order.
+    /// Only re-pair files that the scanner actually recognized as a JPEG/RAW pair.
+    mutating func restore(_ batch: [Photo]) -> (photos: [Photo], merged: [Photo]) {
+        for photo in batch { setDiscarded(false, for: photo) }
+        var photos: [Photo] = []
+        var merged: [Photo] = []
+        photos.reserveCapacity(kept.count)
+        for group in scanOrder {
+            if let raw = group.raw, let companion = kept[raw] {
+                guard let jpeg = kept[group.id] else { photos.append(companion); continue }
+                let size = (sizes[jpeg.id] ?? 0) + (sizes[raw] ?? 0)
+                remove(companion, discarded: false)
+                resize(group, bytes: size)
+                kept[group.id] = group
+                merged.append(group)
+            }
+            if let photo = kept[group.id] { photos.append(photo) }
+        }
+        return (photos, merged)
     }
 
     private mutating func update(_ photo: Photo, count: Int, bytes: Int64) {
         if count > 0 { kept[photo.id] = photo }
         if count < 0 { kept.removeValue(forKey: photo.id) }
         total.change(count, bytes)
-        for root in owners[Self.parent(photo, false)] ?? [] {
+        for root in owners[photo.preview.deletingLastPathComponent()] ?? [] {
             folders[root, default: Usage()].change(count, bytes)
         }
     }
