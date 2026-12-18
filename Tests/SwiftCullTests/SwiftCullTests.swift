@@ -2703,6 +2703,19 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(library.allPhotos.count == 1)
 }
 
+@Test @MainActor func newCollectionPromptSupportsCustomIcon() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let library = f.library()
+    defer { library.finish() }
+    library.requestNewCollection()
+    let prompt = try #require(library.collectionPrompt)
+    library.completeCollectionPrompt(prompt, name: "图标收藏夹", icon: "emoji:⭐")
+    let collection = try #require(library.collections.first)
+    #expect(collection.name == "图标收藏夹")
+    #expect(collection.icon == "emoji:⭐")
+}
+
 @Test func binDeleteHandsFilesToSystemTrash() throws {
     let f = try Fixture()
     defer { f.remove() }

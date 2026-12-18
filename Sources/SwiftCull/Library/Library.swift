@@ -1619,12 +1619,14 @@ final class Library {
         collectionPrompt = CollectionPrompt(kind: .rename(id), initialName: collection.name)
     }
 
-    func completeCollectionPrompt(_ prompt: CollectionPrompt, name: String) {
+    func completeCollectionPrompt(_ prompt: CollectionPrompt, name: String, icon: String? = nil) {
         switch prompt.kind {
         case .create(let paths, let selectAfter):
-            _ = createCollection(name: name, paths: paths, selectAfter: selectAfter)
+            _ = createCollection(name: name, icon: icon ?? PhotoCollection.defaultIcon,
+                                 paths: paths, selectAfter: selectAfter)
         case .rename(let id):
             renameCollection(id, name: name)
+            if let icon { _ = setCollectionIcon(id, symbol: icon) }
         }
     }
 

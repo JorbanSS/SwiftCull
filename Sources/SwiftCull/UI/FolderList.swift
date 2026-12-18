@@ -4,6 +4,7 @@ struct FolderList: View {
     let library: Library
     @ViewState private var expanded: Set<URL> = []
     @ViewState private var hoveredCollection: String?
+    @ViewState private var hoveredSmartHeader = false
     @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
     @AppStorage("folderSortDescending") private var sortDescending = false
     @AppStorage("sidebarSmartFoldersExpanded") private var smartExpanded = true
@@ -29,34 +30,7 @@ struct FolderList: View {
             }
             if !visibleSmartFolders.isEmpty {
                 Section {
-                    Button {
-                        withAnimation(.smooth(duration: 0.18)) { smartExpanded.toggle() }
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(smartExpanded ? 90 : 0))
-                                .frame(width: 12, height: 18)
-                            SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
-                            Spacer(minLength: 0)
-                            if library.smartFolderRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .help("正在计算智能文件夹")
-                                    .accessibilityLabel("正在计算智能文件夹")
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(smartExpanded ? "折叠智能文件夹" : "展开智能文件夹")
-                    .accessibilityLabel("智能文件夹")
-                    .accessibilityValue(smartExpanded ? "已展开" : "已折叠")
-                    .listRowSeparator(.hidden)
-                    if smartExpanded {
+                    DisclosureGroup(isExpanded: $smartExpanded) {
                         ForEach(SmartFolderGroup.allCases) { group in
                             let ids = visibleSmartFolders.filter { $0.group == group }
                             if !ids.isEmpty {
@@ -71,7 +45,22 @@ struct FolderList: View {
                                 }
                             }
                         }
+                    } label: {
+                        HStack(spacing: 8) {
+                            SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
+                            Spacer(minLength: 0)
+                            if library.smartFolderRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .help("正在计算智能文件夹")
+                                    .accessibilityLabel("正在计算智能文件夹")
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onHover { hoveredSmartHeader = $0 }
                     }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(selectionBackground(false, hovered: hoveredSmartHeader))
                 }
             }
             Section {
