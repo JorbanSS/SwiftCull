@@ -137,11 +137,11 @@ struct Controls: View {
                 .help(library.isBurstExpanded(group.id) ? "折叠这组连拍" : "展开查看全部 \(group.count) 张连拍")
             }
             if !library.inBin, !library.items.isEmpty {
-                Button("匹配轨迹…", systemImage: "map") {
+                Button("按轨迹补充位置…", systemImage: "map") {
                     library.chooseGPXFiles()
                 }
                 .controlSize(.small)
-                .help("为图库全部照片匹配 GPX 或 CSV 轨迹")
+                .help("根据 GPX 轨迹或 CSV 足迹文件为照片补充拍摄位置")
                 .disabled(library.busy || library.importing)
             }
         }

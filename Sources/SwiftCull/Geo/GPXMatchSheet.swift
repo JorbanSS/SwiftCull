@@ -8,6 +8,7 @@ final class GPXMatchModel {
     let targets: [Photo]
 
     var loading = true
+    var errorTitle = "无法读取轨迹文件"
     var error: String?
     var warning: String?
     var tracks: [GPXTrack] = []
@@ -75,6 +76,7 @@ final class GPXMatchModel {
 
         if outcome.parsed.isEmpty {
             loading = false
+            errorTitle = "无法读取轨迹文件"
             error = outcome.failures.isEmpty ? "没有可用的轨迹点。" : outcome.failures.joined(separator: "\n")
             return
         }
@@ -99,6 +101,7 @@ final class GPXMatchModel {
             scheduleRecompute()
         } catch {
             loading = false
+            errorTitle = "无法读取照片的拍摄时间与位置"
             self.error = error.localizedDescription
         }
     }
@@ -144,7 +147,7 @@ private struct GPXMatchSheetContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("匹配轨迹")
+                Text("按轨迹补充位置")
                     .font(.title2.bold())
                 Text("\(request.targets.count) 张照片 · \(request.files.map(\.lastPathComponent).joined(separator: "、"))")
                     .font(.callout)
@@ -162,7 +165,7 @@ private struct GPXMatchSheetContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = model.error {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("无法读取轨迹文件").font(.headline)
+                    Text(model.errorTitle).font(.headline)
                     Text(error).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -193,7 +196,7 @@ private struct GPXMatchSheetContent: View {
 
     private var confirmTitle: String {
         let count = model.plan?.writeCount ?? 0
-        return count > 0 ? "写入 \(count) 张" : "写入"
+        return count > 0 ? "写入位置（\(count) 张）" : "写入位置"
     }
 
     private func binding<T>(_ keyPath: ReferenceWritableKeyPath<GPXMatchModel, T>) -> Binding<T> {
@@ -220,7 +223,7 @@ private struct GPXMatchSheetContent: View {
                 Spacer(minLength: 12)
                 stat("待写入", value: plan?.writeCount ?? 0, color: .primary)
                 stat("已有跳过", value: plan?.skippedCount ?? 0, color: .secondary)
-                stat("未匹配", value: plan?.unmatchedCount ?? 0, color: .secondary)
+                stat("未定位", value: plan?.unmatchedCount ?? 0, color: .secondary)
             }
             if let warning = model.warning {
                 Text(warning).font(.caption).foregroundStyle(.secondary)

@@ -21,10 +21,12 @@ find "$dest/lib" -name '*.pod' -delete
 rm -f "$et/BuildTagLookup.pm" "$et/TagInfoXML.pm" "$et/HtmlDump.pm" \
       "$et/Validate.pm" "$et/Plot.pm"
 
-# Unused optional features: localization, legacy charsets, geotagging tools
+# Unused optional features: localization, legacy charsets, geotagging tools.
+# Keep XMP2.pl: reading JPEG/RAW files with embedded XMP loads it dynamically,
+# and removing it makes ExifTool abort on those files.
 rm -rf "$et/Lang" "$et/Charset"
 rm -f "$et/Geolocation.dat" "$et/Geolocation.pm" "$et/Geotag.pm" \
-      "$et/Shift.pl" "$et/XMP2.pl"
+      "$et/Shift.pl"
 
 # Metadata writing plugins (the app only reads metadata; Writer.pl itself is
 # still required by the reader path).

@@ -43,7 +43,7 @@ struct SwiftCullApp: App {
                     Button("添加照片地址…") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(!library.hasEditTargets)
-                    Button("匹配轨迹…") {
+                    Button("按轨迹补充位置…") {
                         library.chooseGPXFiles()
                     }.disabled(library.gpxMatchTargets.isEmpty || library.busy || library.inBin || library.importing)
                 }
@@ -62,7 +62,7 @@ struct SwiftCullApp: App {
                     Button(library.inBin ? "恢复所选照片" : "撤销移入回收站", action: library.undoDiscard)
                         .keyboardShortcut("z")
                         .disabled(!library.canUndoDiscard || textFocus.isActive)
-                    Button("撤销上次轨迹匹配写入") {
+                    Button("撤销上次位置写入") {
                         library.undoGPXMatch()
                     }
                     .disabled(!library.canUndoGPX || library.busy)

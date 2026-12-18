@@ -110,3 +110,19 @@ private func localDate(_ year: Int, _ month: Int, _ day: Int,
     #expect(tracks[0].points.count == 1)
     #expect(tracks[0].points[0].time == utcDate(2026, 1, 1, 10, 0, 0))
 }
+
+@Test func footprintCSVParsesDoLAppExportWithReversedLonLatAndExtraColumns() throws {
+    let csv = """
+    timestamp,longitude,latitude,heading,accuracy,verticalAccuracy,speed,distance,altitude,course,param1,param2,param3
+    1775899205,118.536246,31.696524,0.000,0,0,39.835,0.000,0.000,0.000,1,0,
+    1775899210,118.536234,31.698319,0.000,0,0,39.807,199.598,17.293,0.000,1,0,
+    """
+    let tracks = try FootprintCSVParser.parse(data: Data(csv.utf8), sourceName: "DoL_261218_2pt.csv")
+    let track = try #require(tracks.first)
+    #expect(track.points.count == 2)
+    #expect(track.points[0].latitude == 31.696524)
+    #expect(track.points[0].longitude == 118.536246)
+    #expect(track.points[0].time == Date(timeIntervalSince1970: 1_775_899_205))
+    #expect(track.points[0].elevation == 0)
+    #expect(track.points[1].elevation == 17.293)
+}

@@ -123,7 +123,7 @@ extension Library {
         if let gpx = UTType(filenameExtension: "gpx") { types.append(gpx) }
         panel.allowedContentTypes = types
         panel.message = "选择 GPX 轨迹或 CSV 足迹文件"
-        panel.prompt = "匹配"
+        panel.prompt = "继续"
         guard panel.runModal() == .OK else { return }
         presentGPXMatch(urls: panel.urls)
     }
@@ -142,7 +142,7 @@ extension Library {
         }
         let targets = gpxMatchTargets
         guard !targets.isEmpty else {
-            issue = "没有可匹配的照片。"
+            issue = "没有可补充位置的照片。"
             return
         }
         gpxMatchRequest = GPXMatchRequest(files: files, targets: targets)
@@ -208,14 +208,14 @@ extension Library {
         let options = plan.options
         let store = editStore
         gpsWriting = true
-        gpsProgress = JobProgress(title: "写入 GPS", total: entries.count)
+        gpsProgress = JobProgress(title: "写入位置", total: entries.count)
         gpsTask = Task { [weak self] in
             guard let self else { return }
             var written: [GPXWriteItem] = []
             var failures: [String] = []
             for (index, entry) in entries.enumerated() {
                 if Task.isCancelled { break }
-                self.gpsProgress = JobProgress(title: "写入 GPS", done: index, total: entries.count)
+                self.gpsProgress = JobProgress(title: "写入位置", done: index, total: entries.count)
                 do {
                     let saved = try await BackgroundTask.run(priority: .userInitiated) { () -> GPXWriteItem in
                         let previous = GPXLocationSnapshot(metadata: try store.read(entry.photo).applying())
@@ -305,7 +305,7 @@ extension Library {
                 else { self.select(self.index, remember: false) }
             }
             if !failures.isEmpty {
-                let prefix = failures.count == entries.count ? "GPS 写入失败。" : "部分 GPS 未能写入。"
+                let prefix = failures.count == entries.count ? "位置写入失败。" : "部分位置未能写入。"
                 self.issue = prefix + "\n" + failures.prefix(4).joined(separator: "\n")
             }
         }
@@ -328,7 +328,7 @@ extension Library {
         let changes = undo.changes
         let store = editStore
         gpsWriting = true
-        gpsProgress = JobProgress(title: "撤销 GPS 匹配", total: changes.count)
+        gpsProgress = JobProgress(title: "撤销位置写入", total: changes.count)
         gpsTask = Task { [weak self] in
             guard let self else { return }
             var queue = changes
@@ -338,7 +338,7 @@ extension Library {
             while !queue.isEmpty {
                 if Task.isCancelled { break }
                 let change = queue.removeFirst()
-                self.gpsProgress = JobProgress(title: "撤销 GPS 匹配",
+                self.gpsProgress = JobProgress(title: "撤销位置写入",
                                                done: changes.count - queue.count - 1,
                                                total: changes.count)
                 do {
@@ -388,7 +388,7 @@ extension Library {
                 else { self.select(self.index, remember: false) }
             }
             if !failures.isEmpty {
-                self.issue = "部分 GPS 未能撤销。\n" + failures.prefix(4).joined(separator: "\n")
+                self.issue = "部分位置未能撤销。\n" + failures.prefix(4).joined(separator: "\n")
             }
         }
     }
