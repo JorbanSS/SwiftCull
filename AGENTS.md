@@ -13,7 +13,7 @@
 
 ## 文档与打包约定
 
-- `README.md` 只写项目定位、功能梗概、环境与文档入口，不写详细操作步骤和快捷键表。详细使用说明放在 `docs/USER_GUIDE.md`。
+- `README.md` 只写项目定位和覆盖全部功能的概览，不写详细操作步骤和快捷键表；不保留 `docs/` 目录。
 - 应用内「设置 → 关于」的文档只保留 Markdown：打包时复制 `CHANGELOG.md`、`PRIVACY.md`、`THIRD_PARTY_NOTICES.md`、`LICENSE`（作为 `LICENSE.md`），不再生成 PDF 或 txt。
 - 文档预览使用应用内系统 Quick Look 面板（`Sources/SwiftCull/UI/DocumentPreview.swift` + `Preferences.swift`），不要改回预览.app 打开 `.md`。
 - ExifTool 完整分发保留在 `.build/vendor/Image-ExifTool-13.68/`，不要修改该目录；测试使用完整版。打包时由 `Scripts/stage-exiftool.sh` 复制到临时目录并剔除文档、语言包、字符集、未使用的地理和写入插件；修改裁剪规则后必须跑完整测试并验证代表性格式读取。
