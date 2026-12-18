@@ -514,7 +514,7 @@ func nikonRaw() async throws {
 @MainActor
 private func settle(_ library: Library) async throws {
     let deadline = ContinuousClock.now + .seconds(8)
-    while library.importing || library.busy {
+    while library.importing || library.busy || library.smartFolderRefreshing {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -576,6 +576,9 @@ private func settle(_ library: Library) async throws {
     #expect(library.items.map(\.id) == [a1])
     library.browse(library.folders[1])
     try await settle(library)
+    // Folder selection must reach SQLite without waiting for a later full workspace save.
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(try Workspace.read(from: f.session).active == b)
     library.finish()
 
     let reopened = f.library()
@@ -2376,6 +2379,160 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(transfer.canEject)
 }
 
+@Test func smartFolderThresholdsAndCustomCategoryRules() throws {
+    let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        .appending(path: "SwiftCullCustom-\(UUID())", directoryHint: .isDirectory)
+    let jpg = { (name: String) in root.appending(path: name, directoryHint: .notDirectory) }
+    let cat = Photo(preview: jpg("cat.jpg"))
+    let streetCat = Photo(preview: jpg("street.jpg"))
+    let long = Photo(preview: jpg("night.jpg"))
+    let context = SmartFolderContext(
+        captures: [
+            cat.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-18",
+                                        taken: "2026:12:18 10:00:00", aperture: 1.4, exposureTime: 2.5, iso: 100),
+            streetCat.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-18",
+                                              taken: "2026:12:18 10:00:00", aperture: 2.8, exposureTime: 0.5, iso: 100),
+            long.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-18",
+                                         taken: "2026:12:18 10:00:00", aperture: 8.0, exposureTime: 4.0, iso: 100)
+        ],
+        annotations: [
+            cat.id: SearchAnnotation(labels: ["cat": 0.9]),
+            streetCat.id: SearchAnnotation(labels: ["cat": 0.9, "street": 0.8])
+        ],
+        thresholds: SmartFolderThresholds(longExposureSeconds: 2.0, wideApertureMax: 1.8),
+        customCategories: [
+            CustomSmartCategory(name: "猫咪", includes: ["猫"], excludes: ["street"]),
+            CustomSmartCategory(name: "夜景长曝光", includes: ["night.jpg"], excludes: [])
+        ])
+
+    let sets = SmartFolderEngine.evaluateAll([cat, streetCat, long], context: context)
+    #expect(sets[.longExposure]?.map(\.id) == [cat.id, long.id])
+    #expect(sets[.wideAperture]?.map(\.id) == [cat.id])
+    let catID = SmartFolderID.custom(context.customCategories[0].id)
+    let longID = SmartFolderID.custom(context.customCategories[1].id)
+    #expect(sets[catID]?.map(\.id) == [cat.id])
+    #expect(sets[longID]?.map(\.id) == [long.id])
+
+    // Multiple include terms are OR; exclusion always wins over inclusion.
+    let multi = SmartFolderContext(
+        annotations: [cat.id: SearchAnnotation(labels: ["cat": 0.9])],
+        customCategories: [
+            CustomSmartCategory(name: "猫狗", includes: ["猫", "dog"], excludes: ["street"])
+        ])
+    let multiID = SmartFolderID.custom(multi.customCategories[0].id)
+    #expect(SmartFolderEngine.matches(multiID, photo: cat, context: multi))
+    #expect(!SmartFolderEngine.matches(SmartFolderID.custom(context.customCategories[0].id),
+                                       photo: streetCat, context: context))
+
+    // Custom categories also use the optional downloaded semantic model as a supplement.
+    let semanticCategory = CustomSmartCategory(name: "抽象概念", includes: ["不存在的词"], excludes: [])
+    let semanticID = SmartFolderID.custom(semanticCategory.id)
+    let semanticContext = SmartFolderContext(
+        semanticVectors: [cat.id: [1, 0, 0]],
+        semanticPrototypes: [semanticID: [1, 0, 0]],
+        customCategories: [semanticCategory])
+    #expect(SmartFolderEngine.matches(semanticID, photo: cat, context: semanticContext))
+    let noVectorContext = SmartFolderContext(customCategories: [semanticCategory])
+    #expect(!SmartFolderEngine.matches(semanticID, photo: cat, context: noVectorContext))
+}
+
+@Test @MainActor func customSmartCategoriesPersistUpdateAndDelete() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let aURL = try f.jpeg("a.jpg")
+    let bURL = try f.jpeg("b.jpg")
+    let library = f.library()
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.importing || library.readingRatings || library.searchIndexing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let a = try #require(library.allPhotos.first { $0.id == aURL })
+    let b = try #require(library.allPhotos.first { $0.id == bURL })
+
+    #expect(library.saveCustomSmartCategory(id: nil, name: "A 文件", includes: ["a.jpg"],
+                                            excludes: []) == nil)
+    #expect(library.saveCustomSmartCategory(id: nil, name: "A 文件", includes: ["b.jpg"],
+                                            excludes: []) == "已有同名类别。")
+    let category = try #require(library.customSmartCategories.first)
+    let smartID = SmartFolderID.custom(category.id)
+    while library.smartFolderRefreshing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.smartFolderIDs(in: .category).contains(smartID))
+    #expect(library.smartFolderTitle(smartID) == "A 文件")
+    #expect(library.smartFolderIcon(smartID) == CustomSmartCategory.defaultIcon)
+    #expect(library.smartFolderCounts[smartID] == 1)
+
+    library.browseSmartFolder(smartID)
+    #expect(library.currentSource == .smartFolder(smartID))
+    #expect(library.items.map(\.id) == [a.id])
+
+    // Editing rules and the icon refreshes the active custom category immediately.
+    #expect(library.saveCustomSmartCategory(id: category.id, name: "B 文件",
+                                            includes: ["b.jpg"], excludes: [],
+                                            icon: "emoji:🐱") == nil)
+    while library.smartFolderRefreshing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.smartFolderTitle(smartID) == "B 文件")
+    #expect(library.smartFolderIcon(smartID) == "emoji:🐱")
+    #expect(library.items.map(\.id) == [b.id])
+    library.finish()
+
+    let reopened = f.library()
+    defer { reopened.finish() }
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    #expect(reopened.customSmartCategories.map(\.name) == ["B 文件"])
+    #expect(reopened.customSmartCategories.first?.includes == ["b.jpg"])
+    #expect(reopened.customSmartCategories.first?.icon == "emoji:🐱")
+    #expect(reopened.smartFolderCounts[smartID] == 1)
+
+    reopened.deleteCustomSmartCategory(category.id)
+    #expect(reopened.customSmartCategories.isEmpty)
+    #expect(reopened.currentSource == .allPhotos)
+    #expect(reopened.smartFolderCounts[smartID] == nil)
+    #expect(try CustomSmartCategoryDatabase(file: f.session).load().isEmpty)
+}
+
+@Test func smartFolderPreferencesRoundTripCustomDefaults() throws {
+    let suite = UserDefaults(suiteName: "SwiftCullSmartPreferences-\(UUID())")!
+    defer { suite.removePersistentDomain(forName: suite.description) }
+    let defaults = SmartFolderPreferences.load(defaults: suite)
+    #expect(defaults == .default)
+    suite.set(2.5, forKey: SmartFolderPreferences.longExposureKey)
+    suite.set(1.8, forKey: SmartFolderPreferences.wideApertureKey)
+    let loaded = SmartFolderPreferences.load(defaults: suite)
+    #expect(loaded.longExposureSeconds == 2.5)
+    #expect(loaded.wideApertureMax == 1.8)
+}
+
+@Test @MainActor func copyShortcutCopiesCurrentOrSelectedOriginalFiles() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    _ = try f.jpeg("a.jpg")
+    _ = try f.jpeg("b.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    try await settle(library)
+    let first = try #require(library.selected)
+    #expect(library.canCopy)
+    #expect(library.copyTargets.map(\.id) == [first.id])
+    library.beginSelection(all: true)
+    #expect(library.copyTargets.map(\.id) == library.items.map(\.id))
+
+    let board = NSPasteboard(name: NSPasteboard.Name("SwiftCullClipboard-\(UUID())"))
+    PhotoClipboard.write(library.copyTargets, to: board)
+    let urls = (board.readObjects(forClasses: [NSURL.self], options: nil) as? [NSURL])?.map { $0 as URL }
+    #expect(urls == library.copyTargets.flatMap(\.files))
+}
+
 @Test func smartFolderRulesCoverRatingsFlagsDatesExifAndCategories() throws {
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
         .appending(path: "SwiftCullSmart-\(UUID())", directoryHint: .isDirectory)
@@ -2456,7 +2613,7 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     let b = try #require(library.allPhotos.first { $0.id == bURL })
 
     library.rate(5, for: a)
-    while library.busy {
+    while library.busy || library.smartFolderRefreshing {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -2468,7 +2625,7 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(library.exportPhotos.map(\.id) == [a.id])
 
     library.rate(4, for: a)
-    while library.busy {
+    while library.busy || library.smartFolderRefreshing {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -2477,12 +2634,16 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(library.items.isEmpty)
 
     library.recordExported([b])
+    while library.smartFolderRefreshing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(library.smartFolderCounts[.exported] == 1)
     library.browseSmartFolder(.exported)
     #expect(library.items.map(\.id) == [b.id])
 
     library.setFlag(.picked, for: a)
-    while library.busy {
+    while library.busy || library.smartFolderRefreshing {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -2501,12 +2662,19 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(library.items.map(\.id) == [a.id, b.id])
     library.renameCollection(id, name: "年度精选")
     #expect(library.title == "年度精选")
+    #expect(library.collections.first?.icon == PhotoCollection.defaultIcon)
+    #expect(library.setCollectionIcon(id, symbol: "not.a.real.symbol") != nil)
+    #expect(library.setCollectionIcon(id, symbol: "🐱") == nil)
+    #expect(library.collections.first?.icon == "emoji:🐱")
+    #expect(library.setCollectionIcon(id, symbol: "star.fill") == nil)
+    #expect(library.collections.first?.icon == "star.fill")
 
     let collectionsFile = f.session
     let database = CollectionDatabase(file: collectionsFile)
     let saved = try database.load()
     #expect(saved.first?.id == id)
     #expect(saved.first?.name == "年度精选")
+    #expect(saved.first?.icon == "star.fill")
     #expect(saved.first?.paths.count == 2)
 
     library.removeFromCurrentCollection([a])

@@ -87,6 +87,10 @@ struct SwiftCullApp: App {
                         .keyboardShortcut("a").disabled(library.items.isEmpty || library.comparing || library.mode == .dashboard)
                     Button("取消多选", action: library.endSelection).disabled(!library.selecting)
                     Divider()
+                    Button("复制", systemImage: "doc.on.doc") { library.copySelection() }
+                        .keyboardShortcut("c")
+                        .disabled(!library.canCopy || textFocus.isActive)
+                    Divider()
                     if library.comparing {
                         Button("上一组") { library.advanceComparison(by: -1) }
                             .keyboardShortcut(.leftArrow, modifiers: []).disabled(!library.comparisonCanAdvance)

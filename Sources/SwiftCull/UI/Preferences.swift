@@ -5,6 +5,8 @@ struct Preferences: View {
     @AppStorage("showOverlay") private var showOverlay = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("hiddenSmartFolders") private var hiddenSmartFolders = ""
+    @AppStorage(SmartFolderPreferences.longExposureKey) private var longExposureSeconds = 1.0
+    @AppStorage(SmartFolderPreferences.wideApertureKey) private var wideApertureMax = 2.0
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
     @AppStorage(ReviewAssistKeys.sensitivity) private var peakingSensitivity = PeakingSensitivity.medium.rawValue
     @AppStorage(ReviewAssistKeys.peakColor) private var peakingColor = PeakingColor.cyan.rawValue
@@ -17,11 +19,16 @@ struct Preferences: View {
     @ViewState private var confirmRemove = false
     @ViewState private var confirmResetLedger = false
     @ViewState private var previewDocument: DocumentPreviewItem?
+    @ViewState private var categoryDraft: CustomSmartCategoryDraft?
+    @ViewState private var categoryToDelete: CustomSmartCategory?
+    @ViewState private var infoCategory: SmartFolderID?
 
     var body: some View {
         TabView {
             generalTab
                 .tabItem { Label("通用", systemImage: "gearshape") }
+            smartFolderTab
+                .tabItem { Label("智能文件夹", systemImage: "folder.badge.gearshape") }
             searchTab
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             cacheTab
@@ -32,6 +39,21 @@ struct Preferences: View {
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }
         .frame(width: 560, height: 620)
+        .sheet(item: $categoryDraft) { draft in
+            CustomSmartCategoryEditor(library: library, draft: draft)
+        }
+        .alert("删除自定义类别？", isPresented: Binding(
+            get: { categoryToDelete != nil },
+            set: { if !$0 { categoryToDelete = nil } }
+        )) {
+            Button("删除", role: .destructive) {
+                if let category = categoryToDelete { library.deleteCustomSmartCategory(category.id) }
+                categoryToDelete = nil
+            }
+            Button("取消", role: .cancel) { categoryToDelete = nil }
+        } message: {
+            Text("只会删除这个类别及其规则，不会删除或修改照片。")
+        }
         .sheet(item: $previewDocument) { document in
             VStack(spacing: 0) {
                 HStack {
@@ -97,7 +119,7 @@ struct Preferences: View {
                     }
                 }
             }
-            Section("浏览") {
+            Section {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Toggle("自动折叠连拍组", isOn: Binding(get: { library.collapseBursts },
@@ -115,23 +137,12 @@ struct Preferences: View {
                     }
                     Spacer()
                 }
-                Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组。点击「重新计算连拍分组」会忽略旧的分组特征缓存，按当前算法重新提取并计算。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
-                    .font(.callout).foregroundStyle(.secondary)
+            } header: {
+                Text("浏览")
+            } footer: {
+                Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组；重新计算会忽略旧缓存并按当前算法提取特征。回收站位于照片原目录下的 .SwiftCull-Trash 文件夹。")
             }
-            Section("侧栏智能文件夹") {
-                Text("勾选要在左侧栏显示的项目。列表中的数量按跨目录去重后实时计算，并排除回收站照片。")
-                    .font(.callout).foregroundStyle(.secondary)
-                ForEach(SmartFolderGroup.allCases) { group in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(group.title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                        ForEach(SmartFolderID.allCases.filter { $0.group == group }) { id in
-                            Toggle(id.title, isOn: smartFolderVisibilityBinding(id))
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            Section("元数据") {
+            Section {
                 Toggle("与 Lightroom Classic 双向同步", isOn: Binding(
                     get: { library.lightroomEnabled }, set: { library.lightroomEnabled = $0 }))
                 if library.lightroomEnabled {
@@ -147,22 +158,234 @@ struct Preferences: View {
                             }
                         }
                     }
-                    Text("在 Lightroom Classic 的「工具 → 增效工具管理器」中查看 SwiftCull 插件，确认已启用。若列表中还没有该插件，点「显示插件位置…」，在管理器中点「添加」，选择 SwiftCull.lrplugin。")
-                        .font(.callout).foregroundStyle(.secondary)
                     Toggle("同步 Lightroom 中的文件夹", isOn: Binding(
                         get: { library.lightroomFoldersEnabled }, set: { library.lightroomFoldersEnabled = $0 }))
-                    Text("自动把 Lightroom 目录中新增的文件夹加入 SwiftCull，不改变已在 SwiftCull 中手动移除的文件夹，也不会删除磁盘上的目录。")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("两款应用同时运行时，同步同路径照片的星级、旗标、颜色标签、文字地址、GPS 和海拔。修改 Lightroom 目录后会自动带回 SwiftCull，无需导出或重新导入。")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("删除不会跨应用执行：Lightroom 删除原片后，SwiftCull 重新读取时才会移除缺失照片；SwiftCull 删除只移入自己的回收站，Lightroom 中的对应照片会显示为缺失。")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("编辑保存在本机图库中。SwiftCull 不修改原片，也不生成 XMP。")
-                    .font(.callout).foregroundStyle(.secondary)
+            } header: {
+                Text("元数据")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("编辑保存在本机图库中，SwiftCull 不修改原片，也不生成 XMP。")
+                    if library.lightroomEnabled {
+                        Text("插件在 Lightroom Classic 的「工具 → 增效工具管理器」中启用；点「显示插件位置…」可定位 SwiftCull.lrplugin。")
+                        Text("同步同路径照片的星级、旗标、颜色标签、文字地址、GPS 和海拔；自动加入 Lightroom 中新增的文件夹，不改变手动移除记录。")
+                        Text("删除不会跨应用执行：Lightroom 删除原片后需在 SwiftCull 重新读取，SwiftCull 删除只移入自己的回收站。")
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var currentThresholds: SmartFolderThresholds {
+        SmartFolderThresholds(longExposureSeconds: longExposureSeconds, wideApertureMax: wideApertureMax)
+    }
+
+    private var longExposureBinding: Binding<Double> {
+        Binding {
+            longExposureSeconds
+        } set: { value in
+            longExposureSeconds = SmartFolderThresholds.clampLongExposure(value)
+            library.smartFolderPreferencesChanged()
+        }
+    }
+
+    private var wideApertureBinding: Binding<Double> {
+        Binding {
+            wideApertureMax
+        } set: { value in
+            wideApertureMax = SmartFolderThresholds.clampAperture(value)
+            library.smartFolderPreferencesChanged()
+        }
+    }
+
+    private var smartFolderTab: some View {
+        Form {
+            Section {
+                if library.customSmartCategories.isEmpty {
+                    Text("尚无自定义类别")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(library.customSmartCategories) { category in
+                        HStack(alignment: .center, spacing: 8) {
+                            AppIconView(icon: category.icon, size: 16)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(category.name)
+                                Text(category.ruleSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 8)
+                            Button {
+                                categoryDraft = CustomSmartCategoryDraft(category: category)
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("编辑类别")
+                            .accessibilityLabel("编辑\(category.name)")
+                            Button {
+                                categoryToDelete = category
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("删除类别")
+                            .accessibilityLabel("删除\(category.name)")
+                            smartFolderSwitch(.custom(category.id))
+                        }
+                        .padding(.vertical, 1)
+                    }
+                }
+                Button("新增类别…", systemImage: "plus") {
+                    categoryDraft = CustomSmartCategoryDraft(category: nil)
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    Text("自定义类别")
+                    Spacer(minLength: 8)
+                    if library.smartFolderRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("正在计算…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("类别显示在左侧栏「类别」分组。包含词满足任意一个即命中；排除词满足任意一个即排除，排除优先。关键词匹配文件名、文件夹名、OCR 文字、场景标签、相机镜头和地址；启用 AI 语义搜索后同时使用 SigLIP 2 语义相似度补充匹配。")
+            }
+            Section {
+                ForEach(library.smartFolderIDs(in: .common)) { id in
+                    HStack(spacing: 8) {
+                        AppIconView(icon: library.smartFolderIcon(id), size: 16)
+                        Text(library.smartFolderTitle(id))
+                        Spacer(minLength: 8)
+                        smartFolderSwitch(id)
+                    }
+                }
+            } header: {
+                Text("常用")
+            } footer: {
+                Text("打开右侧开关可在左侧栏显示。")
+            }
+            Section {
+                ForEach(SmartFolderID.allCases.filter { $0.group == .category }) { id in
+                    HStack(spacing: 6) {
+                        AppIconView(icon: library.smartFolderIcon(id), size: 16)
+                        Text(library.smartFolderTitle(id))
+                        ruleInfoButton(id)
+                        Spacer(minLength: 8)
+                        smartFolderSwitch(id)
+                    }
+                }
+            } header: {
+                Text("类别")
+            } footer: {
+                Text("打开右侧开关可在左侧栏显示；点名称右侧 ⓘ 查看类别判定规则。")
+            }
+            Section {
+                ForEach(library.smartFolderIDs(in: .maintenance)) { id in
+                    maintenanceSmartFolderRow(id)
+                }
+                if currentThresholds != .default {
+                    Button("恢复默认阈值（1 秒 / f/2.0）") {
+                        longExposureSeconds = SmartFolderThresholds.defaultLongExposureSeconds
+                        wideApertureMax = SmartFolderThresholds.defaultWideApertureMax
+                        library.smartFolderPreferencesChanged()
+                    }
+                }
+            } header: {
+                Text("拍摄与清理")
+            } footer: {
+                Text("打开右侧开关可在左侧栏显示。慢门按 EXIF 快门时间 ≥ 阈值判定；大光圈按光圈 ≥ f/阈值判定（f/2 就是 1/2，所以 f/1.8 大于 f/2）。")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func smartFolderSwitch(_ id: SmartFolderID) -> some View {
+        Toggle("", isOn: smartFolderVisibilityBinding(id))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel("在侧栏显示\(library.smartFolderTitle(id))")
+    }
+
+    private func maintenanceSmartFolderRow(_ id: SmartFolderID) -> some View {
+        HStack(spacing: 6) {
+            AppIconView(icon: library.smartFolderIcon(id), size: 16)
+            Text(library.smartFolderTitle(id))
+            Spacer(minLength: 8)
+            if id == .longExposure {
+                HStack(spacing: 5) {
+                    Text("快门 ≥")
+                        .foregroundStyle(.secondary)
+                    TextField("秒", value: longExposureBinding,
+                              format: .number.precision(.fractionLength(0...2)))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                    Text("秒")
+                        .foregroundStyle(.secondary)
+                }
+            } else if id == .wideAperture {
+                HStack(spacing: 5) {
+                    Text("光圈 ≥")
+                        .foregroundStyle(.secondary)
+                    Text("f/")
+                        .foregroundStyle(.secondary)
+                    TextField("阈值", value: wideApertureBinding,
+                              format: .number.precision(.fractionLength(0...2)))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                }
+            }
+            smartFolderSwitch(id)
+                .padding(.leading, 4)
+        }
+    }
+
+    private func ruleInfoButton(_ id: SmartFolderID) -> some View {
+        Button {
+            infoCategory = infoCategory == id ? nil : id
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("查看\(id.title)的判定规则")
+        .accessibilityLabel("\(id.title)判定规则")
+        .popover(isPresented: Binding(
+            get: { infoCategory == id },
+            set: { presented in
+                if !presented, infoCategory == id { infoCategory = nil }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(id.title)
+                    .font(.headline)
+                Text(SmartFolderEngine.ruleDescription(for: id, thresholds: currentThresholds))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 300)
+        }
     }
 
     private var searchTab: some View {
@@ -317,12 +540,20 @@ struct Preferences: View {
     private var aboutTab: some View {
         Form {
             Section("关于 SwiftCull") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("SwiftCull — 让筛选更快，让摄影更有迹可循。")
-                        .font(.headline)
-                    Text("Less culling. More photography.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 14) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 72, height: 72)
+                        .accessibilityLabel("SwiftCull 应用图标")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("SwiftCull — 让筛选更快，让摄影更有迹可循。")
+                            .font(.headline)
+                        Text("Less culling. More photography.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
                 .padding(.vertical, 4)
                 LabeledContent("版本") {

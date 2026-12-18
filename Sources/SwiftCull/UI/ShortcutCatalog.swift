@@ -21,6 +21,7 @@ enum ShortcutCatalog {
     static let next = ShortcutItem(title: "下一张", keys: "→")
     static let keep = ShortcutItem(title: "保留并查看下一张", keys: "空格")
     static let trash = ShortcutItem(title: "移入回收站", keys: "⌫")
+    static let copy = ShortcutItem(title: "复制照片", keys: "⌘C")
     static let rate = ShortcutItem(title: "评为一至五星", keys: "1 – 5")
     static let unrate = ShortcutItem(title: "取消星级", keys: "0")
 
@@ -70,6 +71,7 @@ enum ShortcutCatalog {
         ]),
         ShortcutGroup(title: "审片辅助", items: reviewAssist),
         ShortcutGroup(title: "文件与撤销", items: [
+            copy,
             ShortcutItem(title: "导入文件夹…", keys: "⌘O"),
             ShortcutItem(title: "导出", keys: "⌘E"),
             ShortcutItem(title: "撤销移入回收站", keys: "⌘Z")

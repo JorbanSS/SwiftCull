@@ -54,12 +54,6 @@ struct Filmstrip: View {
         }
     }
 
-    private func copyFiles(_ item: Photo) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.writeObjects(item.files.map { $0 as NSURL })
-    }
-
     private func share(_ item: Photo) {
         let files = item.files
         Task { @MainActor in
@@ -74,7 +68,10 @@ struct Filmstrip: View {
     private func photoMenu(_ item: Photo) -> some View {
         let group = library.burstGroup(for: item)
         let hasCompare = !library.inBin || (group?.count ?? 0) >= 2
-        Button("复制", systemImage: "doc.on.doc") { copyFiles(item) }
+        Button("复制", systemImage: "doc.on.doc") {
+            library.copy(library.contextTargets(for: item))
+        }
+        .keyboardShortcut("c")
         Button("分享", systemImage: "square.and.arrow.up") { share(item) }
         Divider()
         Button("在访达中显示", systemImage: "folder") {
