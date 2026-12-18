@@ -61,127 +61,12 @@ struct FolderList: View {
 
     var body: some View {
         List {
-            Section {
-                collection("全部照片", icon: "photo.stack", usage: library.storage.total,
-                           selected: library.currentSource == .allPhotos && !library.showsFootprintMap) { library.browse(nil) }
-                footprintRow
-                collection("回收站", icon: "trash", usage: library.storage.bin,
-                           selected: library.currentSource == .trash && !library.showsFootprintMap,
-                           action: library.browseBin)
-            }
-            Section {
-                if pinnedExpanded {
-                    if pinnedItems.isEmpty {
-                        Text("右键左侧项目可固定到顶部。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 2)
-                    } else {
-                        ForEach(pinnedItems) { pin in
-                            pinnedRow(pin)
-                        }
-                    }
-                }
-            } header: {
-                SidebarSectionHeader(title: "固定", expanded: $pinnedExpanded)
-            }
-            Section {
-                if favoritesExpanded {
-                    if library.collections.isEmpty {
-                        Text("拖拽缩略图到此处，或选中照片后右键添加到收藏夹。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 2)
-                    } else {
-                        ForEach(library.collections) { item in
-                            CollectionSidebarRow(library: library, collection: item)
-                        }
-                    }
-                }
-            } header: {
-                SidebarSectionHeader(title: "收藏夹", expanded: $favoritesExpanded) {
-                    SidebarHeaderIconButton(title: "新建收藏夹", systemImage: "plus", help: "新建收藏夹") {
-                        library.requestNewCollection()
-                    }
-                }
-            }
-            ForEach(SmartFolderGroup.allCases) { group in
-                let ids = visibleSmartFolders.filter { $0.group == group }
-                if !ids.isEmpty {
-                    Section {
-                        if isSmartGroupExpanded(group) {
-                            VStack(spacing: 0) {
-                                ForEach(ids) { id in
-                                    SmartFolderGroupRow(library: library, id: id)
-                                }
-                            }
-                            .listRowInsets(EdgeInsets(top: 0, leading: 7, bottom: 0, trailing: 7))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .transition(.opacity)
-                        }
-                    } header: {
-                        SidebarSectionHeader(title: group.title, expanded: smartGroupBinding(group)) {
-                            if showSmartProgress && library.smartFolderRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .help("正在计算智能文件夹")
-                                    .accessibilityLabel("正在计算智能文件夹")
-                            }
-                        }
-                    }
-                }
-            }
-            Section {
-                if devicesExpanded {
-                    Button {
-                        library.showCard = true
-                    } label: { SidebarRowLabel("拷卡…", icon: "sdcard") }
-                    ForEach(library.card.devices) { device in
-                        let pin = SidebarPin.Device(device)
-                        Button {
-                            if !library.card.copying { library.card.scan(device) }
-                            library.showCard = true
-                        } label: {
-                            SidebarRowLabel(device.name,
-                                            icon: device.kind == .camera ? "camera" : "externaldrive")
-                                .lineLimit(1)
-                        }
-                        .help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
-                        .contextMenu {
-                            if library.isPinned(.device(pin)) {
-                                Button("取消固定", systemImage: "pin.slash") { library.unpin(.device(pin)) }
-                            } else {
-                                Button("固定到顶部", systemImage: "pin") { library.togglePinned(.device(pin)) }
-                            }
-                        }
-                    }
-                }
-            } header: {
-                SidebarSectionHeader(title: "设备", expanded: $devicesExpanded)
-            }
-            Section {
-                if foldersExpanded {
-                    ForEach(library.storage.children(of: nil, sortedBy: sortOrder), id: \.self) { url in
-                        FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
-                    }
-                }
-            } header: {
-                SidebarSectionHeader(title: "文件夹", expanded: $foldersExpanded) {
-                    HStack(spacing: 2) {
-                        sortMenu
-                        SidebarHeaderIconButton(title: "重新读取", systemImage: "arrow.clockwise",
-                                                help: "重新读取文件夹", action: library.refresh)
-                        SidebarHeaderIconButton(title: "添加文件夹", systemImage: "folder.badge.plus",
-                                                help: "添加文件夹") {
-                            Task {
-                                while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
-                                library.chooseFolder()
-                            }
-                        }
-                    }
-                }
-            }
+            libraryRows
+            pinnedSection
+            favoritesSection
+            smartFolderSections
+            deviceSection
+            folderSection
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden)
         .contentMargins(.top, 0, for: .scrollContent)
@@ -205,6 +90,139 @@ struct FolderList: View {
             while url.path != "/" {
                 url = url.deletingLastPathComponent()
                 expanded.insert(url)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var libraryRows: some View {
+        collection("全部照片", icon: "photo.stack", usage: library.storage.total,
+                   selected: library.currentSource == .allPhotos && !library.showsFootprintMap) { library.browse(nil) }
+        footprintRow
+        collection("回收站", icon: "trash", usage: library.storage.bin,
+                   selected: library.currentSource == .trash && !library.showsFootprintMap,
+                   action: library.browseBin)
+    }
+
+    @ViewBuilder
+    private var pinnedSection: some View {
+        SidebarSectionHeader(title: "固定", expanded: $pinnedExpanded)
+            .sidebarSectionRow()
+        if pinnedExpanded {
+            if pinnedItems.isEmpty {
+                Text("右键左侧项目可固定到顶部。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            } else {
+                ForEach(pinnedItems) { pin in
+                    pinnedRow(pin)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var favoritesSection: some View {
+        SidebarSectionHeader(title: "收藏夹", expanded: $favoritesExpanded) {
+            SidebarHeaderIconButton(title: "新建收藏夹", systemImage: "plus", help: "新建收藏夹") {
+                library.requestNewCollection()
+            }
+        }
+        .sidebarSectionRow()
+        if favoritesExpanded {
+            if library.collections.isEmpty {
+                Text("拖拽缩略图到此处，或选中照片后右键添加到收藏夹。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            } else {
+                ForEach(library.collections) { item in
+                    CollectionSidebarRow(library: library, collection: item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var deviceSection: some View {
+        SidebarSectionHeader(title: "设备", expanded: $devicesExpanded)
+            .sidebarSectionRow()
+        if devicesExpanded {
+            Button {
+                library.showCard = true
+            } label: { SidebarRowLabel("拷卡…", icon: "sdcard") }
+            ForEach(library.card.devices) { device in
+                deviceRow(device)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func deviceRow(_ device: CardTransfer.Device) -> some View {
+        let pin = SidebarPin.Device(device)
+        Button {
+            if !library.card.copying { library.card.scan(device) }
+            library.showCard = true
+        } label: {
+            SidebarRowLabel(device.name,
+                            icon: device.kind == .camera ? "camera" : "externaldrive")
+                .lineLimit(1)
+        }
+        .help(device.kind == .camera ? "USB 相机" : device.volume?.path ?? "")
+        .contextMenu {
+            if library.isPinned(.device(pin)) {
+                Button("取消固定", systemImage: "pin.slash") { library.unpin(.device(pin)) }
+            } else {
+                Button("固定到顶部", systemImage: "pin") { library.togglePinned(.device(pin)) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var folderSection: some View {
+        SidebarSectionHeader(title: "文件夹", expanded: $foldersExpanded) {
+            HStack(spacing: 2) {
+                sortMenu
+                SidebarHeaderIconButton(title: "重新读取", systemImage: "arrow.clockwise",
+                                        help: "重新读取文件夹", action: library.refresh)
+                SidebarHeaderIconButton(title: "添加文件夹", systemImage: "folder.badge.plus",
+                                        help: "添加文件夹") {
+                    Task {
+                        while library.moving { try? await Task.sleep(for: .milliseconds(40)) }
+                        library.chooseFolder()
+                    }
+                }
+            }
+        }
+        .sidebarSectionRow()
+        if foldersExpanded {
+            ForEach(library.storage.children(of: nil, sortedBy: sortOrder), id: \.self) { url in
+                FolderBranch(library: library, url: url, expanded: $expanded, sortOrder: sortOrder)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var smartFolderSections: some View {
+        ForEach(SmartFolderGroup.allCases) { group in
+            let ids = visibleSmartFolders.filter { $0.group == group }
+            if !ids.isEmpty {
+                SidebarSectionHeader(title: group.title, expanded: smartGroupBinding(group)) {
+                    if showSmartProgress && library.smartFolderRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .help("正在计算智能文件夹")
+                            .accessibilityLabel("正在计算智能文件夹")
+                    }
+                }
+                .sidebarSectionRow()
+                if isSmartGroupExpanded(group) {
+                    ForEach(ids) { id in
+                        SmartFolderGroupRow(library: library, id: id)
+                    }
+                    .transition(.opacity)
+                }
             }
         }
     }
@@ -353,6 +371,14 @@ struct FolderList: View {
     }
 }
 
+private extension View {
+    func sidebarSectionRow() -> some View {
+        self
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
 private struct SidebarSectionHeader<Actions: View>: View {
     let title: String
     @Binding var expanded: Bool
@@ -371,7 +397,7 @@ private struct SidebarSectionHeader<Actions: View>: View {
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -385,15 +411,13 @@ private struct SidebarSectionHeader<Actions: View>: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                     .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .frame(width: 18, height: 26)
+                    .frame(width: 18, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, 12)
-        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
     }
@@ -451,9 +475,7 @@ private struct SmartFolderGroupRow: View {
                     Text((library.smartFolderCounts[id] ?? 0).formatted())
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
-            }
-            .padding(.horizontal, 3.5)
-            .contentShape(.rect)
+            }.contentShape(.rect)
         }
         .help("\(title) · \(library.smartFolderCounts[id] ?? 0) 张")
         .onHover { hovered = $0 }
@@ -464,11 +486,12 @@ private struct SmartFolderGroupRow: View {
                 Button("固定到顶部", systemImage: "pin") { library.togglePinned(.smartFolder(id)) }
             }
         }
-        .padding(.vertical, 3)
-        .background(
+        .listRowSeparator(.hidden)
+        .listRowBackground(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
                       : (hovered ? Color.primary.opacity(0.06) : Color.clear))
+                .padding(.horizontal, 7)
                 .padding(.vertical, 2)
         )
     }
