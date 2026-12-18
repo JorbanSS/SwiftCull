@@ -26,11 +26,11 @@ struct AddressSheet: View {
 
     private var summary: String {
         if targets.count > 1 {
-            let base = "将应用到已选的 \(targets.count) 张照片，并写入同名 .xmp 侧车。"
+            let base = "将应用到已选的 \(targets.count) 张照片。"
             return existing > 0 ? base + "其中 \(existing) 张已有地址，应用后会替换。" : base
         }
-        return existing > 0 ? "应用后会替换这张照片现有的地址，并写入同名 .xmp 侧车。"
-            : "地址会添加到当前照片并写入同名 .xmp 侧车。"
+        return existing > 0 ? "应用后会替换这张照片现有的地址。"
+            : "地址会添加到当前照片。"
     }
 
     var body: some View {
@@ -78,7 +78,7 @@ struct AddressSheet: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 12) {
-                Text("地址会写入同名 .xmp 侧车，不修改原始文件。")
+                Text("地址保存在图库中，不修改原始文件。")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)

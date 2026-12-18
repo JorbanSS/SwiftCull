@@ -173,7 +173,7 @@ private struct GPXMatchSheetContent: View {
             }
 
             HStack(spacing: 12) {
-                Text("坐标写入同名 .xmp 侧车，不修改原始文件。")
+                Text("坐标保存在图库中，不修改原始文件。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)

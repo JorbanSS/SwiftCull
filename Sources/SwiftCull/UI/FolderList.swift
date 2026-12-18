@@ -6,18 +6,76 @@ struct FolderList: View {
     @ViewState private var hoveredCollection: String?
     @AppStorage("folderSortField") private var sortField = FolderSortField.name.rawValue
     @AppStorage("folderSortDescending") private var sortDescending = false
+    @AppStorage("sidebarSmartFoldersExpanded") private var smartExpanded = true
+    @AppStorage("hiddenSmartFolders") private var hiddenSmartFolders = ""
 
     private var sortOrder: FolderSortOrder {
         FolderSortOrder(field: FolderSortField(rawValue: sortField) ?? .name, descending: sortDescending)
+    }
+
+    private var visibleSmartFolders: [SmartFolderID] {
+        let hidden = Set(hiddenSmartFolders.split(separator: ",").map(String.init))
+        return SmartFolderID.allCases.filter { !hidden.contains($0.rawValue) }
     }
 
     var body: some View {
         List {
             Section("图库") {
                 collection("全部照片", icon: "photo.stack", usage: library.storage.total,
-                           selected: !library.inBin && library.workspace.active == nil) { library.browse(nil) }
-                collection("回收站", icon: "trash", usage: library.storage.bin, selected: library.inBin,
+                           selected: library.currentSource == .allPhotos) { library.browse(nil) }
+                collection("回收站", icon: "trash", usage: library.storage.bin,
+                           selected: library.currentSource == .trash,
                            action: library.browseBin)
+            }
+            if !visibleSmartFolders.isEmpty {
+                Section {
+                    DisclosureGroup(isExpanded: $smartExpanded) {
+                        ForEach(SmartFolderGroup.allCases) { group in
+                            let ids = visibleSmartFolders.filter { $0.group == group }
+                            if !ids.isEmpty {
+                                Text(group.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 4)
+                                    .listRowSeparator(.hidden)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(ids) { id in
+                                    smartFolderRow(id)
+                                }
+                            }
+                        }
+                    } label: {
+                        SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
+                    }
+                    .listRowSeparator(.hidden)
+                }
+            }
+            Section {
+                if library.collections.isEmpty {
+                    Text("拖拽缩略图到此处，或选中照片后右键添加到收藏夹。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                } else {
+                    ForEach(library.collections) { item in
+                        CollectionSidebarRow(library: library, collection: item)
+                    }
+                }
+            } header: {
+                HStack(spacing: 8) {
+                    Text("收藏夹")
+                    Spacer()
+                    Button("新建收藏夹", systemImage: "plus") {
+                        library.requestNewCollection()
+                    }
+                    .help("新建收藏夹")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .font(.system(size: 13, weight: .medium))
+                .padding(.trailing, 12)
+                .padding(.vertical, 4)
             }
             Section {
                 Button {
@@ -140,12 +198,87 @@ struct FolderList: View {
         .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == title))
     }
 
+    private func smartFolderRow(_ id: SmartFolderID) -> some View {
+        let selected = library.currentSource == .smartFolder(id)
+        let key = "smart:\(id.rawValue)"
+        return Button {
+            library.browseSmartFolder(id)
+        } label: {
+            HStack {
+                SidebarRowLabel(id.title, icon: id.systemImage)
+                Spacer()
+                if library.importing && selected {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text((library.smartFolderCounts[id] ?? 0).formatted())
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
+            }.contentShape(.rect)
+        }
+        .help("\(id.title) · \(library.smartFolderCounts[id] ?? 0) 张")
+        .onHover { hovering in
+            if hovering { hoveredCollection = key }
+            else if hoveredCollection == key { hoveredCollection = nil }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == key))
+    }
+
     private func selectionBackground(_ selected: Bool, hovered: Bool = false) -> some View {
         RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
                   : (hovered ? Color.primary.opacity(0.06) : Color.clear))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
+    }
+}
+
+private struct CollectionSidebarRow: View {
+    let library: Library
+    let collection: PhotoCollection
+    @ViewState private var hovered = false
+    @ViewState private var dropTargeted = false
+
+    var body: some View {
+        let selected = library.currentSource == .collection(collection.id)
+        Button {
+            library.browseCollection(collection.id)
+        } label: {
+            HStack {
+                SidebarRowLabel(collection.name, icon: "rectangle.stack")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(library.collectionCount(collection.id).formatted())
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }.contentShape(.rect)
+        }
+        .help("\(collection.name) · \(library.collectionCount(collection.id)) 张")
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Button("重命名…", systemImage: "pencil") {
+                library.requestRenameCollection(collection.id)
+            }
+            Button("删除收藏夹（不删除照片）…", systemImage: "trash", role: .destructive) {
+                library.requestDeleteCollection(collection.id)
+            }
+        }
+        .dropDestination(for: PhotoDragPayload.self) { payloads, _ in
+            let paths = payloads.flatMap(\.paths)
+            guard !paths.isEmpty else { return false }
+            library.addPaths(paths, toCollection: collection.id)
+            return true
+        } isTargeted: { targeted in
+            dropTargeted = targeted
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(dropTargeted ? Color.accentColor.opacity(0.22)
+                      : (selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+                         : (hovered ? Color.primary.opacity(0.06) : Color.clear)))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+        )
     }
 }
 
@@ -177,7 +310,7 @@ private struct FolderBranch: View {
 
     var body: some View {
         let children = library.storage.children(of: url, sortedBy: sortOrder)
-        let selected = !library.inBin && library.workspace.active == url
+        let selected = library.currentSource == .folder(url)
         Group {
             if children.isEmpty { row } else {
                 DisclosureGroup(isExpanded: Binding(get: { expanded.contains(url) }, set: { open in
@@ -199,7 +332,7 @@ private struct FolderBranch: View {
     }
 
     private var row: some View {
-        let selected = !library.inBin && library.workspace.active == url
+        let selected = library.currentSource == .folder(url)
         let offline = library.unavailable.contains(url)
         let imported = library.folders.first { $0.id == url }
         let folder = imported ?? Workspace.Folder(url: url, recursive: true)

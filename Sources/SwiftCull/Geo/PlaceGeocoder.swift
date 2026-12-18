@@ -2,7 +2,7 @@ import CoreLocation
 import Foundation
 import MapKit
 
-/// Serial, rate-limited reverse geocoder. Results are cached by the caller in Library.json
+/// Serial, rate-limited reverse geocoder. Results are cached by the caller in Edits.sqlite
 /// and deduplicated on a ~100 m grid before ever reaching Apple's geocoding service.
 actor PlaceGeocoder {
     private var lastRequest: ContinuousClock.Instant?

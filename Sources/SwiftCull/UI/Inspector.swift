@@ -6,23 +6,11 @@ struct Inspector: View {
     let preview: Preview?
     @AppStorage("expandExif") private var expanded = false
 
-    private struct SidecarCheck: Equatable {
-        let photo: Photo
-        let revision: Int
-        let busy: Bool
-    }
-    @ViewState private var sourceWithoutSidecar: URL?
-    private var hasSidecar: Bool { sourceWithoutSidecar != photo.id }
-
-    private var address: PhotoAddress? {
-        if let address = library.address(for: photo) { return address }
-        return hasSidecar ? nil : preview?.info?.embeddedAddress
-    }
-
     private var locationCard: some View {
         let coordinate = library.coordinate(for: photo)
-        let latitude = coordinate?.latitude ?? (hasSidecar ? nil : preview?.info?.latitude)
-        let longitude = coordinate?.longitude ?? (hasSidecar ? nil : preview?.info?.longitude)
+        let latitude = coordinate?.latitude
+        let longitude = coordinate?.longitude
+        let address = library.address(for: photo)
         return LocationCard(latitude: latitude, longitude: longitude,
                             address: address, editable: !library.inBin, image: preview?.image,
                             onAdd: { library.requestAddress(for: [photo]) },
@@ -51,12 +39,6 @@ struct Inspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentMargins(.top, 0, for: .scrollContent)
-        .task(id: SidecarCheck(photo: photo, revision: library.previewRevision, busy: library.busy)) {
-            let source = photo.raw ?? photo.preview
-            let exists = await Task.detached(priority: .userInitiated) { SidecarStore.exists(for: source) }.value
-            guard !Task.isCancelled else { return }
-            sourceWithoutSidecar = exists ? nil : photo.id
-        }
     }
 
     private func detailsCard(_ details: [String: String]) -> some View {

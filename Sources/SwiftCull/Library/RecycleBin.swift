@@ -89,7 +89,8 @@ enum RecycleBin {
         SidecarStore.existingURL(for: photo.raw ?? photo.preview)
     }
 
-    static func delete(_ photo: Photo) throws {
+    @discardableResult
+    static func delete(_ photo: Photo) throws -> [URL] {
         let folder = photo.preview.deletingLastPathComponent()
         guard validEntry(folder) else { throw FileIssue("回收站路径无效。") }
         try validateFolder(folder.deletingLastPathComponent())
@@ -101,11 +102,17 @@ enum RecycleBin {
                 throw FileIssue("回收站中的文件分组无效。")
             }
         }
+        // Deleting from the in-app bin hands the files to the macOS system Trash,
+        // so the last step stays recoverable in Finder.
+        var trashed: [URL] = []
         for file in all where fm.fileExists(atPath: file.path) {
             try FileIssue.checkFile(file)
-            try fm.removeItem(at: file)
+            var resulting: NSURL?
+            try fm.trashItem(at: file, resultingItemURL: &resulting)
+            if let resulting = resulting as URL? { trashed.append(resulting) }
         }
         _ = rmdir(folder.path) // Only remove an empty group.
+        return trashed
     }
 
     private static func move(_ photo: Photo, to folder: URL) throws -> Photo {

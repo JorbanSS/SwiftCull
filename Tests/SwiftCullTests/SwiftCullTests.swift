@@ -10,6 +10,7 @@ import MapKit
 @testable import SwiftCull
 
 private struct Fixture {
+    var store: EditStore { EditStore(session: session) }
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(path: "SwiftCull-\(UUID())", directoryHint: .isDirectory)
     init() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false) }
     var session: URL { root.appending(path: ".state/Library.json") }
@@ -354,19 +355,16 @@ private final class ExportJobHolder {
     let originalJPG = try Data(contentsOf: photo.preview)
     let originalRAW = try Data(contentsOf: try #require(photo.raw))
     for value in [1, 2, 3, 4, 5, 0] {
-        try RatingStore.write(value, to: photo)
-        let result = try RatingStore.read(photo.files, verify: value)
-        #expect(result.count == 2)
-        #expect(result.values.allSatisfy { $0 == value })
+        try f.store.write(["rating": String(value)], to: photo)
+        #expect(try f.store.read(photo).applying().rating == value)
     }
     #expect(Preview(url: photo.preview, small: false).image?.width == 320)
-    #expect(FileManager.default.fileExists(atPath: SidecarStore.url(for: photo).path))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path).count == 3)
+    #expect(!SidecarStore.exists(for: photo.preview))
     #expect(try Data(contentsOf: photo.preview) == originalJPG)
     #expect(try Data(contentsOf: try #require(photo.raw)) == originalRAW)
 }
 
-@Test func ratingSidecarLeavesOriginalsUntouched() throws {
+@Test func ratingCatalogLeavesOriginalsUntouched() throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("bad.jpg")
@@ -374,9 +372,9 @@ private final class ExportJobHolder {
     try Data("not a RAW".utf8).write(to: raw)
     let photo = Photo(preview: jpg, raw: raw)
     let bytes = try photo.files.map { try Data(contentsOf: $0) }
-    try RatingStore.write(5, to: photo)
+    try f.store.write(["rating": "5"], to: photo)
     #expect(try photo.files.map { try Data(contentsOf: $0) } == bytes)
-    #expect(try SidecarStore.read(at: SidecarStore.url(for: photo)).rating == 5)
+    #expect(try f.store.read(photo).applying().rating == 5)
 }
 
 @Test func histogramAndExif() throws {
@@ -450,8 +448,8 @@ func nikonRaw() async throws {
     let frame = Preview(url: copy, small: false)
     #expect(frame.image != nil)
     print("NEF preview", frame.image?.width ?? 0, frame.image?.height ?? 0, frame.info?.camera ?? "")
-    try RatingStore.write(5, to: photo)
-    #expect(try RatingStore.read(photo.files, verify: 5).count == 2)
+    try f.store.write(["rating": "5"], to: photo)
+    #expect(try f.store.read(photo).applying().rating == 5)
     func imageHash(_ url: URL) throws -> Data {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/perl")
@@ -697,7 +695,7 @@ private func settle(_ library: Library) async throws {
     let f = try Fixture()
     defer { f.remove() }
     let file = try f.jpeg("图 1.jpg", width: 1024, height: 768)
-    try RatingStore.write(4, to: Photo(preview: file))
+    try f.store.write(["rating": "4"], to: Photo(preview: file))
     let original = try Data(contentsOf: file)
     let initial = f.library()
     initial.open(f.root, recursive: false)
@@ -717,7 +715,7 @@ private func settle(_ library: Library) async throws {
     #expect(cached.info?.shutter == preview.info?.shutter)
     #expect(cached.histogram?.channels == preview.histogram?.channels)
     reopened.finish()
-    let state = try Data(contentsOf: f.session)
+    let state = try Data(contentsOf: Workspace.databaseFile(for: f.session))
     let extra = f.cacheRoot.appending(path: "Thumbnails/unrelated.txt")
     try Data("keep".utf8).write(to: extra)
     let remaining = try await reopened.cache.clear([.thumbnails])
@@ -729,8 +727,8 @@ private func settle(_ library: Library) async throws {
     #expect(empty == [.thumbnails: 0, .previews: 0])
     #expect(try Data(contentsOf: extra) == Data("keep".utf8))
     #expect(try Data(contentsOf: file) == original)
-    #expect(try Data(contentsOf: f.session) == state)
-    #expect(try RatingStore.read([file])[file] == 4)
+    #expect(try Data(contentsOf: Workspace.databaseFile(for: f.session)) == state)
+    #expect(try f.store.read(Photo(preview: file)).applying().rating == 4)
 }
 
 @Test @MainActor func cacheInvalidationAndRepair() async throws {
@@ -1050,7 +1048,7 @@ private func settle(_ library: Library) async throws {
     #expect(invalid.coordinate == nil)
 }
 
-@Test func addressMetadataWritesSidecarAndLeavesOriginalsUntouched() throws {
+@Test func addressMetadataWritesCatalogAndLeavesOriginalsUntouched() throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("a.jpg")
@@ -1060,41 +1058,30 @@ private func settle(_ library: Library) async throws {
     let originalRAW = try Data(contentsOf: dng)
     let address = PhotoAddress(name: "悉尼歌剧院", formatted: "悉尼歌剧院",
                                latitude: -33.8688, longitude: -151.2093)
-    try PhotoAddressStore.write(address, to: photo)
-
-    let values = try PhotoAddressStore.read(photo.files)
-    #expect(values.count == 2)
-    for file in photo.files {
-        let value = try #require(values[file])
-        #expect(value.location == address.formatted)
-        #expect(abs((value.latitude ?? 0) + 33.8688) < 0.00001)
-        #expect(abs((value.longitude ?? 0) + 151.2093) < 0.00001)
-    }
+    try f.store.write(CatalogEdit.address(address), to: photo)
+    let value = try f.store.read(photo).applying()
+    #expect(value.location == address.formatted)
+    #expect(abs((value.latitude ?? 0) + 33.8688) < 0.00001)
+    #expect(abs((value.longitude ?? 0) + 151.2093) < 0.00001)
     #expect(Preview(url: jpg, small: false).info?.embeddedAddress == nil)
 
     let plain = PhotoAddress(formatted: "福州三坊七巷")
-    try PhotoAddressStore.write(plain, to: photo)
-    let plainValues = try PhotoAddressStore.read(photo.files)
-    for file in photo.files {
-        let value = try #require(plainValues[file])
-        #expect(value.location == plain.formatted)
-        #expect(value.latitude == nil && value.longitude == nil)
-    }
+    try f.store.write(CatalogEdit.address(plain), to: photo)
+    let plainValue = try f.store.read(photo).applying()
+    #expect(plainValue.location == plain.formatted)
+    #expect(plainValue.latitude == nil && plainValue.longitude == nil)
     let plainPreview = try #require(Preview(url: jpg, small: false).info)
     #expect(plainPreview.embeddedAddress == nil && plainPreview.latitude == nil && plainPreview.longitude == nil)
 
-    try PhotoAddressStore.write(nil, to: photo)
-    let cleared = try PhotoAddressStore.read(photo.files)
-    for file in photo.files {
-        let value = try #require(cleared[file])
-        #expect(value.location == nil && value.latitude == nil && value.longitude == nil)
-    }
+    try f.store.write(CatalogEdit.address(nil), to: photo)
+    let cleared = try f.store.read(photo).applying()
+    #expect(cleared.location == nil && cleared.latitude == nil && cleared.longitude == nil)
     #expect(Preview(url: jpg, small: false).info?.embeddedAddress == nil)
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: dng) == originalRAW)
 }
 
-@Test func addressSidecarLeavesOriginalsUntouched() throws {
+@Test func addressCatalogLeavesOriginalsUntouched() throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("bad.jpg")
@@ -1104,13 +1091,13 @@ private func settle(_ library: Library) async throws {
     let bytes = try photo.files.map { try Data(contentsOf: $0) }
     let address = PhotoAddress(formatted: "福建省厦门市思明区思明南路 422 号",
                                latitude: 24.438, longitude: 118.096)
-    try PhotoAddressStore.write(address, to: photo)
+    try f.store.write(CatalogEdit.address(address), to: photo)
     #expect(try photo.files.map { try Data(contentsOf: $0) } == bytes)
-    #expect(try PhotoAddressStore.read([jpg])[jpg]?.location == address.formatted)
-    #expect(try SidecarStore.read(at: SidecarStore.url(for: photo)).location == address.formatted)
+    #expect(try f.store.read(photo).applying().location == address.formatted)
+    #expect(!SidecarStore.exists(for: jpg))
 }
 
-@Test @MainActor func libraryAddressWritesSidecarAndRefreshesPreview() async throws {
+@Test @MainActor func libraryAddressWritesCatalogAndRefreshesPreview() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("a.jpg")
@@ -1133,14 +1120,10 @@ private func settle(_ library: Library) async throws {
     #expect(library.address(for: photo)?.formatted == address.formatted)
     #expect(library.previewRevision == 1)
     #expect(library.storage.sizes[photo.id] == StorageIndex.size(of: photo))
-    let values = try PhotoAddressStore.read(photo.files)
-    #expect(values.count == 2)
-    for file in photo.files {
-        let value = try #require(values[file])
-        #expect(value.location == address.formatted)
-        #expect(abs((value.latitude ?? 0) - 24.438) < 0.00001)
-        #expect(abs((value.longitude ?? 0) - 118.096) < 0.00001)
-    }
+    let value = try f.store.read(photo).applying()
+    #expect(value.location == address.formatted)
+    #expect(abs((value.latitude ?? 0) - 24.438) < 0.00001)
+    #expect(abs((value.longitude ?? 0) - 118.096) < 0.00001)
     let refreshed = try #require(await library.cache.load(photo.id))
     #expect(refreshed.info?.embeddedAddress == nil)
     #expect(try Data(contentsOf: jpg) == originalJPG)
@@ -1149,8 +1132,8 @@ private func settle(_ library: Library) async throws {
     try await library.setAddress(nil, for: [photo])
     #expect(library.address(for: photo) == nil)
     #expect(library.previewRevision == 2)
-    let cleared = try PhotoAddressStore.read(photo.files)
-    #expect(cleared.values.allSatisfy { $0.location == nil && $0.latitude == nil && $0.longitude == nil })
+    let cleared = try f.store.read(photo).applying()
+    #expect(cleared.location == nil && cleared.latitude == nil && cleared.longitude == nil)
     let clearedPreview = try #require(await library.cache.load(photo.id))
     #expect(clearedPreview.info?.embeddedAddress == nil)
     #expect(clearedPreview.info?.latitude == nil && clearedPreview.info?.longitude == nil)
@@ -1917,17 +1900,12 @@ private func settle(_ library: Library) async throws {
     #expect(!FileManager.default.fileExists(atPath: second.path))
 }
 
-@Test func staleMigrationKeepsNewerRating() throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let photo = Photo(preview: try f.jpeg("migration.jpg"))
-    try RatingStore.write(5, to: photo)
-    try SidecarStore.migrate(photo, expected: nil,
-                             arguments: SidecarStore.arguments(for: SidecarMetadata(rating: 1))) { _ in
-        Issue.record("A stale scan must not replace the new XMP file")
-    }
-    let saved = try SidecarStore.read(at: SidecarStore.url(for: photo))
-    #expect(saved.rating == 5)
+@Test func staleLightroomReplyKeepsNewerRating() throws {
+    var current = CatalogEdit(values: ["rating": "5"], pending: ["rating"])
+    let sent = CatalogEdit(values: ["rating": "1"], pending: ["rating"])
+    current.receive(["rating": "1", "pick": "1"], sent: sent)
+    #expect(current.applying().rating == 5 && current.applying().flag == .picked)
+    #expect(current.pending == ["rating"])
 }
 
 @Test @MainActor func concurrentMetadataEditsPreserveAllFieldsAndBlockMoves() async throws {
@@ -1947,15 +1925,13 @@ private func settle(_ library: Library) async throws {
     library.discard(photo: photo)
     try await settle(library)
     #expect(library.canDiscard(photo))
-    let metadata = try SidecarStore.read(at: SidecarStore.url(for: photo))
+    let metadata = try f.store.read(photo).applying()
     #expect(metadata.rating == 4)
     #expect(metadata.colorLabel == .red)
     #expect(metadata.flag == .picked)
 
-    // Replacing the packet with a directory forces a deterministic write failure.
-    let packet = SidecarStore.url(for: photo)
-    try FileManager.default.removeItem(at: packet)
-    try FileManager.default.createDirectory(at: packet, withIntermediateDirectories: false)
+    #expect(!SidecarStore.exists(for: photo.preview))
+    try FileManager.default.moveItem(at: photo.preview, to: f.root.appending(path: "gone.jpg"))
     library.setFlag(.rejected, for: photo)
     #expect(!library.canDiscard(photo))
     let deadline = ContinuousClock.now + .seconds(10)
@@ -1967,7 +1943,7 @@ private func settle(_ library: Library) async throws {
     #expect(library.flags[photo.id] == .picked)
 }
 
-@Test @MainActor func batchEditsRollbackOnlyFailedPackets() async throws {
+@Test @MainActor func batchEditsRollbackOnlyMissingPhotos() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let first = try f.jpeg("a.jpg")
@@ -1981,8 +1957,7 @@ private func settle(_ library: Library) async throws {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }
-    let packet = SidecarStore.url(for: Photo(preview: second))
-    try FileManager.default.createDirectory(at: packet, withIntermediateDirectories: false)
+    try FileManager.default.moveItem(at: second, to: f.root.appending(path: "gone.jpg"))
     library.beginSelection(all: true)
     library.rate(4)
     library.setLabel(.blue, for: library.editTargets)
@@ -1996,7 +1971,7 @@ private func settle(_ library: Library) async throws {
     #expect(library.ratings[first] == 4 && library.ratings[second] == 0)
     #expect(library.labels[first] == .blue && library.labels[second] == nil)
     #expect(library.flags[first] == .picked && library.flags[second] == nil)
-    let saved = try SidecarStore.read(at: SidecarStore.url(for: Photo(preview: first)))
+    let saved = try f.store.read(Photo(preview: first)).applying()
     #expect(saved.rating == 4 && saved.flag == .picked && saved.colorLabel == .blue)
 }
 
@@ -2067,7 +2042,7 @@ private func settle(_ library: Library) async throws {
     #expect(library.storage.bin.bytes == 0)
 }
 
-@Test func sidecarMetadataWritesLeavesOriginalsUntouched() throws {
+@Test func catalogMetadataWritesLeaveOriginalsUntouched() throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("a.jpg")
@@ -2078,47 +2053,19 @@ private func settle(_ library: Library) async throws {
     let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
     #expect(!FileManager.default.fileExists(atPath: sidecar.path))
 
-    try RatingStore.write(4, to: photo)
-    #expect(FileManager.default.fileExists(atPath: sidecar.path))
-    #expect(try RatingStore.read(photo.files, verify: 4).values.allSatisfy { $0 == 4 })
-    #expect(try PhotoLabelStore.write(.blue, to: photo) == ())
-    let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
-                               latitude: 24.438, longitude: 118.096)
-    try PhotoAddressStore.write(address, to: photo)
-
-    #expect(try Data(contentsOf: jpg) == originalJPG)
-    #expect(try Data(contentsOf: raw) == originalRAW)
-    let sidecarValues = try SidecarStore.read(at: sidecar)
-    #expect(sidecarValues.rating == 4 && sidecarValues.colorLabel == .blue)
-    #expect(sidecarValues.address?.formatted == address.formatted)
-    #expect(abs((sidecarValues.latitude ?? 0) - 24.438) < 0.00001)
-    #expect(abs((sidecarValues.longitude ?? 0) - 118.096) < 0.00001)
-    #expect(try PhotoLabelStore.read(photo.files)[jpg] == .blue)
-    let values = try PhotoAddressStore.read(photo.files)
-    #expect(values.count == 2)
-    for file in photo.files {
-        let value = try #require(values[file])
-        #expect(value.location == address.formatted)
-        #expect(abs((value.latitude ?? 0) - 24.438) < 0.00001)
-        #expect(abs((value.longitude ?? 0) - 118.096) < 0.00001)
-    }
-    let packet = String(decoding: try Data(contentsOf: sidecar), as: UTF8.self)
-    #expect(packet.contains("xmp:Rating"))
-    #expect(packet.contains("xmp:Label"))
-    #expect(packet.contains("Iptc4xmpCore:Location"))
-
-    try PhotoAddressStore.write(nil, to: photo)
-    let clearedAddress = try SidecarStore.read(at: sidecar)
-    #expect(clearedAddress.rating == 4 && clearedAddress.colorLabel == .blue)
-    #expect(clearedAddress.location == nil && clearedAddress.latitude == nil && clearedAddress.longitude == nil)
-    #expect(try PhotoAddressStore.read(photo.files).values.allSatisfy { $0.address == nil })
-    #expect(try PhotoLabelStore.read(photo.files)[jpg] == .blue)
-
-    try PhotoLabelStore.write(nil, to: photo)
-    let clearedLabel = try SidecarStore.read(at: sidecar)
-    #expect(clearedLabel.rating == 4 && clearedLabel.colorLabel == nil)
-    #expect(try PhotoLabelStore.read(photo.files).isEmpty)
-    #expect(try RatingStore.read(photo.files, verify: 4).values.allSatisfy { $0 == 4 })
+    try f.store.write(["rating": "4", "label": "Blue"], to: photo)
+    let address = PhotoAddress(formatted: "厦门大学", latitude: 24.438, longitude: 118.096)
+    try f.store.write(CatalogEdit.address(address), to: photo)
+    let saved = try f.store.read(photo).applying()
+    #expect(saved.rating == 4 && saved.colorLabel == .blue && saved.address == address)
+    try f.store.write(CatalogEdit.address(nil), to: photo)
+    let cleared = try f.store.read(photo).applying()
+    #expect(cleared.address == nil && cleared.latitude == nil && cleared.longitude == nil)
+    #expect(cleared.colorLabel == .blue)
+    try f.store.write(["label": ""], to: photo)
+    let final = try f.store.read(photo).applying()
+    #expect(final.colorLabel == nil && final.rating == 4)
+    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
@@ -2153,7 +2100,7 @@ private func settle(_ library: Library) async throws {
 }
 
 
-@Test @MainActor func startupMigratesLegacyEmbeddedMetadataToSidecar() async throws {
+@Test @MainActor func startupReadsLegacyEmbeddedMetadataWithoutCreatingSidecar() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("legacy.jpg")
@@ -2174,13 +2121,8 @@ private func settle(_ library: Library) async throws {
     try await settle(library)
     while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
 
-    #expect(FileManager.default.fileExists(atPath: sidecar.path))
-    let meta = try SidecarStore.read(at: sidecar)
-    #expect(meta.rating == 4 && meta.colorLabel == .blue)
-    #expect(meta.flag == .picked)
-    #expect(meta.location == "旧地址")
-    #expect(abs((meta.latitude ?? 0) - 24.438) < 0.00001)
-    #expect(abs((meta.longitude ?? 0) - 118.096) < 0.00001)
+    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    #expect(abs((library.coordinate(for: Photo(preview: jpg))?.latitude ?? 0) - 24.438) < 0.00001)
     #expect(library.ratings[jpg] == 4)
     #expect(library.labels[jpg] == .blue)
     #expect(library.flags[jpg] == .picked)
@@ -2190,7 +2132,7 @@ private func settle(_ library: Library) async throws {
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
 
-@Test @MainActor func startupMergesLegacyMetadataIncrementallyIntoExistingSidecar() async throws {
+@Test @MainActor func startupMergesLegacyMetadataWithoutChangingExternalSidecar() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("merge.jpg")
@@ -2203,7 +2145,7 @@ private func settle(_ library: Library) async throws {
     let originalJPG = try Data(contentsOf: jpg)
     let originalRAW = try Data(contentsOf: raw)
     let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
-    // Existing external sidecar has rating and label but no address; migration must fill only missing fields.
+    // Merge the embedded address for display without rewriting the external packet.
     _ = try PhotoMetadata.run([
         "-overwrite_original", "-XMP-xmp:Rating=5", "-XMP-xmp:Label=Red"
     ], files: [sidecar])
@@ -2217,9 +2159,8 @@ private func settle(_ library: Library) async throws {
     let meta = try SidecarStore.read(at: sidecar)
     #expect(meta.rating == 5)
     #expect(meta.colorLabel == .red)
-    #expect(meta.location == "旧内嵌地址")
-    #expect(abs((meta.latitude ?? 0) - 24.438) < 0.00001)
-    #expect(abs((meta.longitude ?? 0) - 118.096) < 0.00001)
+    #expect(meta.location == nil && meta.latitude == nil && meta.longitude == nil)
+    #expect(abs((library.coordinate(for: Photo(preview: jpg))?.longitude ?? 0) - 118.096) < 0.00001)
     #expect(library.ratings[jpg] == 5)
     #expect(library.labels[jpg] == PhotoColorLabel.red)
     let photo = try #require(library.photos.first)
@@ -2229,7 +2170,7 @@ private func settle(_ library: Library) async throws {
 }
 
 
-@Test func sidecarUsesLightroomCompatibleFlagAndColorLabelXMP() throws {
+@Test func catalogUsesLightroomCompatibleFlagsAndLabels() throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("standard.jpg")
@@ -2239,35 +2180,13 @@ private func settle(_ library: Library) async throws {
     let originalRAW = try Data(contentsOf: raw)
     let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
 
-    try RatingStore.write(3, to: photo)
-    try PhotoLabelStore.write(.purple, to: photo)
-    try PhotoFlagStore.write(.picked, to: photo)
-    #expect(try PhotoFlagStore.read(photo.files)[jpg] == .picked)
-    #expect(try SidecarStore.read(at: sidecar).flag == .picked)
-    #expect(try PhotoLabelStore.read(photo.files)[jpg] == .purple)
-    #expect(try RatingStore.read(photo.files, verify: 3).values.allSatisfy { $0 == 3 })
-
-    let data = try PhotoMetadata.run([
-        "-q", "-j", "-n", "-G1", "-XMP-xmp:Rating", "-XMP-xmp:Label", "-XMP-xmpDM:pick"
-    ], files: [sidecar])
-    let row = try #require((try JSONSerialization.jsonObject(with: data) as? [[String: Any]])?.first)
-    #expect(row["XMP-xmp:Rating"] as? Int == 3)
-    #expect(row["XMP-xmp:Label"] as? String == "Purple")
-    #expect(row["XMP-xmpDM:Pick"] as? Int == 1)
-    let packet = String(decoding: try Data(contentsOf: sidecar), as: UTF8.self)
-    #expect(packet.contains("xmpDM:pick"))
-    #expect(packet.contains("xmp:Label"))
-    #expect(packet.contains("xmp:Rating"))
-
-    try PhotoFlagStore.write(.rejected, to: photo)
-    #expect(try PhotoFlagStore.read(photo.files)[jpg] == .rejected)
-    let rejected = try SidecarStore.read(at: sidecar)
-    #expect(rejected.flag == .rejected && rejected.rating == 3 && rejected.colorLabel == .purple)
-
-    try PhotoFlagStore.write(.unflagged, to: photo)
-    #expect(try PhotoFlagStore.read(photo.files).isEmpty)
-    let unflagged = try SidecarStore.read(at: sidecar)
-    #expect(unflagged.flag == .unflagged && unflagged.rating == 3 && unflagged.colorLabel == .purple)
+    try f.store.write(["rating": "3", "label": "Purple"], to: photo)
+    for flag in [PhotoFlag.picked, .rejected, .unflagged] {
+        try f.store.write(["pick": String(flag.rawValue)], to: photo)
+        let saved = try f.store.read(photo).applying()
+        #expect(saved.flag == flag && saved.rating == 3 && saved.colorLabel == .purple)
+    }
+    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
@@ -2280,8 +2199,8 @@ private func settle(_ library: Library) async throws {
     let sidecar = SidecarStore.url(for: photo)
     _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=-1"], files: [sidecar])
     #expect(try SidecarStore.read(at: sidecar).flag == .rejected)
-    #expect(try PhotoFlagStore.read([jpg])[jpg] == .rejected)
-    #expect(try RatingStore.read([jpg])[jpg] == 0)
+    let batch = try RatingStore.readBatch([jpg])
+    #expect(batch.flags[jpg] == .rejected && batch.ratings[jpg] == 0)
 }
 
 
@@ -2303,18 +2222,18 @@ private func settle(_ library: Library) async throws {
     library.toggleLabel(.red)
     #expect(library.labels[jpg] == .red)
     try await settle(library)
-    #expect(try PhotoLabelStore.read([jpg])[jpg] == .red)
+    #expect(try f.store.read(photo).applying().colorLabel == .red)
 
     library.toggleLabel(.yellow)
     #expect(library.labels[jpg] == .yellow)
     try await settle(library)
-    #expect(try PhotoLabelStore.read([jpg])[jpg] == .yellow)
+    #expect(try f.store.read(photo).applying().colorLabel == .yellow)
 
     library.toggleLabel(.yellow)
     #expect(library.labels[jpg] == nil)
     try await settle(library)
-    #expect(try PhotoLabelStore.read([jpg])[jpg] == nil)
-    #expect(try SidecarStore.read(at: SidecarStore.url(for: photo)).colorLabel == nil)
+    #expect(try f.store.read(photo).values["label"] == "")
+    #expect(!SidecarStore.exists(for: photo.preview))
 }
 
 @Test func addressBatchWritePreservesOtherFieldsAndReportsPartialFailure() throws {
@@ -2327,31 +2246,29 @@ private func settle(_ library: Library) async throws {
         photos.append(Photo(preview: url))
         originals[url] = try Data(contentsOf: url)
     }
-    try RatingStore.write(4, to: photos[0])
+    try f.store.write(["rating": "4"], to: photos[0])
     let bad = photos[19]
-    let badSidecar = SidecarStore.url(for: bad)
-    try FileManager.default.createDirectory(at: badSidecar, withIntermediateDirectories: false)
+    try FileManager.default.removeItem(at: bad.preview)
 
     let address = PhotoAddress(name: "厦门大学", formatted: "福建省厦门市思明区思明南路 422 号",
                                latitude: 24.438, longitude: 118.096)
     let clock = ContinuousClock()
     let start = clock.now
-    let failures = PhotoAddressStore.write(address, to: photos)
+    let failures = f.store.writeBatch(photos.map { ($0, CatalogEdit.address(address)) })
     print("20-photo batch address write:", start.duration(to: clock.now))
 
-    #expect(failures.count == 1 && failures.first?.photo.id == bad.id)
-    let written = try PhotoAddressStore.read(Array(photos.dropLast()).map(\.preview))
-    #expect(written.count == 19)
+    #expect(failures.count == 1 && failures.first?.index == 19)
+    #expect(try f.store.load().count == 19)
     for photo in photos.dropLast() {
-        let meta = try #require(written[photo.preview])
+        let meta = try f.store.read(photo).applying()
         #expect(meta.location == address.formatted)
         #expect(abs((meta.latitude ?? 0) - 24.438) < 0.00001)
         #expect(abs((meta.longitude ?? 0) - 118.096) < 0.00001)
         #expect(try Data(contentsOf: photo.preview) == originals[photo.preview])
     }
-    let firstMeta = try SidecarStore.read(at: SidecarStore.url(for: photos[0]))
+    let firstMeta = try f.store.read(photos[0]).applying()
     #expect(firstMeta.rating == 4 && firstMeta.location == address.formatted)
-    #expect(throws: (any Error).self) { try SidecarStore.read(at: badSidecar) }
+    #expect(throws: (any Error).self) { try f.store.read(bad) }
 }
 
 @Test @MainActor func metadataConflictRequiresUserChoiceAndPersistsResolution() async throws {
@@ -2398,7 +2315,8 @@ private func settle(_ library: Library) async throws {
     #expect(library.workspace.metadataResolutions?[jpg.path]?.rating != nil)
     #expect(library.workspace.metadataResolutions?[jpg.path]?.label == nil)
     #expect(library.workspace.metadataResolutions?[jpg.path]?.flag == nil)
-    let resolved = try SidecarStore.read(at: sidecar)
+    let resolved = try f.store.read(Photo(preview: jpg)).applying()
+    #expect(try SidecarStore.read(at: sidecar).colorLabel == .red)
     #expect(resolved.rating == 5 && resolved.colorLabel == .blue && resolved.flag == .picked)
 
     library.finish()
@@ -2624,4 +2542,255 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(transfer.result?.contains("1 张失败") == true)
     #expect(transfer.history.first?.ejected == false)
     #expect(transfer.canEject)
+}
+
+@Test func smartFolderRulesCoverRatingsFlagsDatesExifAndCategories() throws {
+    let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        .appending(path: "SwiftCullSmart-\(UUID())", directoryHint: .isDirectory)
+    let jpg = { (name: String) in root.appending(path: name, directoryHint: .notDirectory) }
+    let raw = root.appending(path: "c.dng", directoryHint: .notDirectory)
+    let a = Photo(preview: jpg("a.jpg"))
+    let b = Photo(preview: jpg("b.jpg"))
+    let c = Photo(preview: jpg("c.jpg"), raw: raw)
+    let d = Photo(preview: jpg("d.jpg"))
+    let duplicate = Photo(preview: jpg("a.jpg"))
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .current
+    let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 12)))
+    let context = SmartFolderContext(
+        ratings: [a.id: 5, b.id: 4, c.id: 1, d.id: 0],
+        flags: [a.id: .picked, b.id: .rejected, d.id: .unflagged],
+        captures: [
+            a.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-17",
+                                      taken: "2026:12:17 10:00:00", aperture: 1.8, exposureTime: 0.5, iso: 6400),
+            b.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-15",
+                                      taken: "2026:12:15 10:00:00", aperture: 2.8, exposureTime: 2.0, iso: 100),
+            c.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-11-01",
+                                      taken: "2026:11:01 10:00:00", aperture: 4.0, exposureTime: 0.01, iso: 200)
+        ],
+        exportedPaths: [b.id.path],
+        coordinates: [c.id.path: PhotoCoordinate(latitude: 24.5, longitude: 118.1)!],
+        annotations: [
+            a.id: SearchAnnotation(labels: ["mountain": 0.9, "night_sky": 0.8]),
+            d.id: SearchAnnotation(labels: ["cat": 0.8, "food": 0.7])
+        ],
+        now: now, calendar: calendar)
+
+    let sets = SmartFolderEngine.evaluateAll([a, b, c, d, duplicate], context: context)
+    #expect(sets[.fiveStar]?.map(\.id) == [a.id])
+    #expect(sets[.fourPlus]?.map(\.id) == [a.id, b.id])
+    #expect(sets[.picked]?.map(\.id) == [a.id])
+    #expect(sets[.yesterday]?.map(\.id) == [a.id])
+    #expect(Set(sets[.lastSevenDays]?.map(\.id) ?? []) == Set([a.id, b.id]))
+    #expect(sets[.unrated]?.map(\.id) == [d.id])
+    #expect(sets[.exported]?.map(\.id) == [b.id])
+    #expect(sets[.landscape]?.map(\.id) == [a.id])
+    #expect(sets[.starry]?.map(\.id) == [a.id])
+    #expect(sets[.night]?.map(\.id) == [a.id])
+    #expect(sets[.pet]?.map(\.id) == [d.id])
+    #expect(sets[.food]?.map(\.id) == [d.id])
+    #expect(sets[.located]?.map(\.id) == [c.id])
+    #expect(sets[.longExposure]?.map(\.id) == [b.id])
+    #expect(sets[.wideAperture]?.map(\.id) == [a.id])
+    #expect(sets[.rawCleanup]?.map(\.id) == [c.id])
+
+    // Duplicate canonical paths are counted once as a photo group.
+    #expect(sets[.fourPlus]?.filter { $0.id == a.id }.count == 1)
+
+    // Semantic prototypes act as a fallback when Vision labels are absent.
+    let semantic = SmartFolderContext(
+        annotations: [:],
+        semanticVectors: [c.id: [1, 0], d.id: [0, 1]],
+        semanticPrototypes: [.landscape: [1, 0]],
+        now: now, calendar: calendar)
+    #expect(SmartFolderEngine.evaluateAll([c, d], context: semantic)[.landscape]?.map(\.id) == [c.id])
+}
+
+@Test @MainActor func smartFoldersCollectionsAndGlobalSourceLifecycle() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let aURL = try f.jpeg("a.jpg")
+    let bURL = try f.jpeg("b.jpg")
+    let library = f.library()
+    defer { library.finish() }
+    library.open(f.root, recursive: false)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while library.importing || library.readingRatings || library.searchIndexing {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let a = try #require(library.allPhotos.first { $0.id == aURL })
+    let b = try #require(library.allPhotos.first { $0.id == bURL })
+
+    library.rate(5, for: a)
+    while library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.smartFolderCounts[.fiveStar] == 1)
+    #expect(library.smartFolderCounts[.fourPlus] == 1)
+    library.browseSmartFolder(.fiveStar)
+    #expect(library.currentSource == .smartFolder(.fiveStar))
+    #expect(library.items.map(\.id) == [a.id])
+    #expect(library.exportPhotos.map(\.id) == [a.id])
+
+    library.rate(4, for: a)
+    while library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.smartFolderCounts[.fiveStar] == 0)
+    #expect(library.smartFolderCounts[.fourPlus] == 1)
+    #expect(library.items.isEmpty)
+
+    library.recordExported([b])
+    #expect(library.smartFolderCounts[.exported] == 1)
+    library.browseSmartFolder(.exported)
+    #expect(library.items.map(\.id) == [b.id])
+
+    library.setFlag(.picked, for: a)
+    while library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.smartFolderCounts[.picked] == 1)
+
+    let id = try #require(library.createCollection(
+        name: "精选", paths: [PhotoPath.canonicalPath(for: a), PhotoPath.canonicalPath(for: a)],
+        selectAfter: true))
+    #expect(library.collections.count == 1)
+    #expect(library.collectionCount(id) == 1)
+    #expect(library.currentSource == .collection(id))
+    #expect(library.items.map(\.id) == [a.id])
+
+    library.addToCollection(id, photos: [a, b])
+    #expect(library.collectionCount(id) == 2)
+    #expect(library.items.map(\.id) == [a.id, b.id])
+    library.renameCollection(id, name: "年度精选")
+    #expect(library.title == "年度精选")
+
+    let collectionsFile = Workspace.databaseFile(for: f.session)
+    let database = CollectionDatabase(file: collectionsFile)
+    let saved = try database.load()
+    #expect(saved.first?.id == id)
+    #expect(saved.first?.name == "年度精选")
+    #expect(saved.first?.paths.count == 2)
+
+    library.removeFromCurrentCollection([a])
+    #expect(library.collectionCount(id) == 1)
+    #expect(library.items.map(\.id) == [b.id])
+    #expect(FileManager.default.fileExists(atPath: aURL.path))
+    #expect(library.allPhotos.count == 2)
+
+    library.addToCollection(id, photos: [a])
+    #expect(library.collectionCount(id) == 2)
+    library.discard(photo: b, animate: false)
+    while library.moving || library.busy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(library.discarded.count == 1)
+    #expect(library.collectionCount(id) == 1)
+    #expect(library.items.map(\.id) == [a.id])
+    let pruned = try database.load()
+    #expect(pruned.first?.paths.map(PhotoPath.canonical) == [PhotoPath.canonicalPath(for: a)])
+
+    library.deleteCollection(id)
+    #expect(library.collections.isEmpty)
+    #expect(library.currentSource == .allPhotos)
+    #expect(FileManager.default.fileExists(atPath: aURL.path))
+    #expect(library.allPhotos.count == 1)
+}
+
+@Test func binDeleteHandsFilesToSystemTrash() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let photo = try Photo(preview: f.jpeg("trash.jpg"), raw: f.copy("DNG.dng", as: "trash.dng"))
+    let moved = try RecycleBin.discard(photo)
+    let trashed = try RecycleBin.delete(moved)
+    defer { for url in trashed { try? FileManager.default.removeItem(at: url) } }
+    #expect(trashed.count == 2)
+    #expect(trashed.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    #expect(trashed.allSatisfy { !$0.path.hasPrefix(f.root.path) && !$0.path.contains(RecycleBin.name) })
+    #expect(!FileManager.default.fileExists(atPath: moved.preview.path))
+}
+
+@Test @MainActor func legacyCollectionsJSONMigratesIntoSQLiteOnce() throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let legacyFile = f.root.appending(path: ".state/Collections.json", directoryHint: .notDirectory)
+    try FileManager.default.createDirectory(at: legacyFile.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    let id = UUID()
+    let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+    let legacy = [PhotoCollection(id: id, name: "旧收藏夹", createdAt: createdAt,
+                                  paths: ["/private/tmp/a.jpg", "/private/tmp/a.jpg", "/tmp/b.jpg"])]
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(legacy).write(to: legacyFile, options: .atomic)
+
+    let library = f.library()
+    defer { library.finish() }
+    #expect(library.collections.count == 1)
+    #expect(library.collections.first?.id == id)
+    #expect(library.collections.first?.name == "旧收藏夹")
+    #expect(library.collections.first?.createdAt == createdAt)
+    #expect(library.collections.first?.paths == ["/private/tmp/a.jpg", "/tmp/b.jpg"])
+    #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
+    #expect(FileManager.default.fileExists(atPath: legacyFile.path + ".migrated"))
+
+    library.renameCollection(id, name: "导入后改名")
+    library.finish()
+    let reopened = f.library()
+    defer { reopened.finish() }
+    #expect(reopened.collections.count == 1)
+    #expect(reopened.collections.first?.name == "导入后改名")
+    #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
+}
+
+@Test @MainActor func legacyWorkspaceJSONMigratesIntoSQLiteOnce() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let folder = f.root.appending(path: "photos", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    _ = try f.jpeg("photos/a.jpg")
+    var legacy = Workspace()
+    legacy.add([folder], recursive: false)
+    legacy.active = folder
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try FileManager.default.createDirectory(at: f.session.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    try encoder.encode(legacy).write(to: f.session, options: .atomic)
+
+    let library = f.library()
+    defer { library.finish() }
+    library.start(arguments: [])
+    try await settle(library)
+    #expect(library.folders.map(\.url) == [folder])
+    #expect(library.workspace.active == folder)
+    #expect(WorkspaceDatabase.isSQLite(Workspace.databaseFile(for: f.session)))
+    #expect(FileManager.default.fileExists(atPath: f.session.path + ".migrated"))
+    let backup = try String(contentsOfFile: f.session.path + ".migrated", encoding: .utf8)
+    #expect(backup.contains("folders"))
+
+    // Saving updates the SQLite store and reopening does not re-import the legacy JSON.
+    library.select(0)
+    library.save()
+    library.finish()
+    let reopened = f.library()
+    defer { reopened.finish() }
+    reopened.start(arguments: [])
+    try await settle(reopened)
+    #expect(reopened.folders.map(\.url) == [folder])
+    #expect(reopened.selected?.name == "a.jpg")
+}
+
+private extension JSONDecoder {
+    static var iso8601: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
 }

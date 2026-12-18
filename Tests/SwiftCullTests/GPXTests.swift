@@ -226,33 +226,30 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
     return (directory, url)
 }
 
-@Test func gpsSidecarWriteKeepsOriginalHashAndSupportsUndo() throws {
+@Test func gpsCatalogWriteKeepsOriginalHashAndSupportsUndo() throws {
     let fixture = try temporaryJPEG()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let photo = Photo(preview: fixture.url)
     let originalHash = try FileHash.sha256(fixture.url)
-    try RatingStore.write(4, to: photo)
+    let store = EditStore(session: fixture.directory.appending(path: ".state/Library.json"))
+    try store.write(["rating": "4"], to: photo)
 
     let location = GPXMatchLocation(
         coordinate: PhotoCoordinate(latitude: 25.123456, longitude: 119.654321)!, elevation: 123.4)
     let item = GPXWriteItem(photo: photo, location: location, previous: .empty)
-    try GPXSidecarWriter.write(item, includeAltitude: true)
+    try store.writeGPS(item, includeAltitude: true)
 
     #expect(try FileHash.sha256(fixture.url) == originalHash)
     let sidecar = SidecarStore.url(for: photo)
-    #expect(FileManager.default.fileExists(atPath: sidecar.path))
-    let metadata = try SidecarStore.read(at: sidecar)
+    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    let metadata = try store.read(photo).applying()
     #expect(metadata.rating == 4)
     #expect(abs((metadata.latitude ?? 0) - 25.123456) < 0.00001)
     #expect(abs((metadata.longitude ?? 0) - 119.654321) < 0.00001)
     #expect(abs((metadata.altitude ?? 0) - 123.4) < 0.05)
-    let packet = try String(contentsOf: sidecar, encoding: .utf8)
-    #expect(packet.contains("GPSLatitude"))
-    #expect(packet.contains("GPSLongitude"))
-
-    try GPXSidecarWriter.restore(item.previous, to: photo)
+    try store.restore(item.previous, to: photo)
     #expect(try FileHash.sha256(fixture.url) == originalHash)
-    let restored = try SidecarStore.read(at: sidecar)
+    let restored = try store.read(photo).applying()
     #expect(restored.rating == 4)
     #expect(restored.latitude == nil && restored.longitude == nil && restored.altitude == nil)
 }
@@ -334,8 +331,8 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
     #expect(try FileHash.sha256(fixture.url) == originalHash)
     #expect(library.coordinate(for: photo) != nil)
     #expect(abs((library.coordinate(for: photo)?.latitude ?? 0) - 5) < 0.001)
-    let sidecar = SidecarStore.url(for: photo)
-    let metadata = try SidecarStore.read(at: sidecar)
+    #expect(!SidecarStore.exists(for: photo.preview))
+    let metadata = try library.editStore.read(photo).applying()
     #expect(abs((metadata.latitude ?? 0) - 5) < 0.001)
     #expect(abs((metadata.longitude ?? 0) - 10) < 0.001)
     #expect(try Workspace.read(from: session).coordinates?[photo.id.path] != nil)
@@ -349,18 +346,16 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
     #expect(library.issue == nil)
     #expect(try FileHash.sha256(fixture.url) == originalHash)
     #expect(library.coordinate(for: photo) == nil)
-    #expect(try SidecarStore.read(at: sidecar).latitude == nil)
-    #expect(try SidecarStore.read(at: sidecar).longitude == nil)
+    #expect(try library.editStore.read(photo).applying().latitude == nil)
+    #expect(try library.editStore.read(photo).applying().longitude == nil)
 }
 
 @Test @MainActor func footprintDataCacheReusesUnchangedAndRebuildsOnlyChanged() async throws {
     let fixture = try temporaryJPEG()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let photo = Photo(preview: fixture.url)
-    try GPXSidecarWriter.writeGPS(
-        location: GPXMatchLocation(coordinate: PhotoCoordinate(latitude: 25, longitude: 119)!, elevation: nil),
-        includeAltitude: false, to: photo)
     let session = fixture.directory.appending(path: ".state/Library.json")
+    try EditStore(session: session).write(["gps": "25,119"], to: photo)
     let library = Library(sessionFile: session,
                           disk: DiskCache(root: fixture.directory.appending(path: ".cache", directoryHint: .isDirectory)),
                           cardHistoryURL: fixture.directory.appending(path: ".state/CardHistory.json"))

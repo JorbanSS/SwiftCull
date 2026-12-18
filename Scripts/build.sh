@@ -10,6 +10,8 @@ vendor=.build/vendor/Image-ExifTool-13.68
 mkdir -p "$contents/MacOS" "$assets/ExifTool"
 cp "$(swift build -c release --show-bin-path)/SwiftCull" "$contents/MacOS/"
 cp Resources/Info.plist "$contents/"
+mkdir -p "$assets/SwiftCull.lrplugin"
+cp Resources/SwiftCull.lrplugin/*.lua "$assets/SwiftCull.lrplugin/"
 swift Scripts/Docs.swift "$assets"
 rm -f "$assets/LICENSE.txt" "$assets/PRIVACY.txt" "$assets/THIRD_PARTY_NOTICES.txt" "$assets/CHANGELOG.txt" "$assets/CHANGELOG.md"
 cp -R "$vendor"/{lib,exiftool,README} "$assets/ExifTool/"

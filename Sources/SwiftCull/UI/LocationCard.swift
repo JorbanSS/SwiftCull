@@ -43,7 +43,7 @@ struct LocationCard: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text((address?.formatted ?? "") + (address == nil ? ""
-                 : "\n\n同名 .xmp 侧车中的地址与 GPS 位置也会一并清除，原件保持不变。"))
+                 : "\n\n将清除图库中的地址和 GPS 位置，原件保持不变。"))
         }
     }
 
