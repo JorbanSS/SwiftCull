@@ -7,9 +7,16 @@
 1. 运行测试：`swift test`（首次需要 ExifTool 时先执行 `Scripts/prepare.sh`，它会下载并校验 `.build/vendor/Image-ExifTool-13.68`）。
 2. 必须重新打包应用：执行 `Scripts/build.sh`。
    - 输出位置固定为：`dist/SwiftCull.app`（仓库根目录下的 `dist/`，已在 `.gitignore` 中忽略）。
-   - 打包脚本会执行 `Scripts/prepare.sh`、release 构建、复制 ExifTool、生成图标并 `codesign --verify --strict`。
+   - 打包脚本会执行 `Scripts/prepare.sh`、release 构建、复制 Markdown 文档、通过 `Scripts/stage-exiftool.sh` 裁剪打包 ExifTool、生成图标并 `codesign --verify --strict`。
    - 打包完成后向用户报告产物路径：`dist/SwiftCull.app`。
 3. **不要在普通功能分支上修改版本号或 `CHANGELOG.md`**；只有当改动合并到 `main` 时，才需要递增 `Resources/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，并向 `CHANGELOG.md` 写入本次更新内容。
+
+## 文档与打包约定
+
+- `README.md` 只写项目定位、功能梗概、环境与文档入口，不写详细操作步骤和快捷键表。详细使用说明放在 `docs/USER_GUIDE.md`。
+- 应用内「设置 → 关于」的文档只保留 Markdown：打包时复制 `CHANGELOG.md`、`PRIVACY.md`、`THIRD_PARTY_NOTICES.md`、`LICENSE`（作为 `LICENSE.md`），不再生成 PDF 或 txt。
+- 文档预览使用应用内系统 Quick Look 面板（`Sources/SwiftCull/UI/DocumentPreview.swift` + `Preferences.swift`），不要改回预览.app 打开 `.md`。
+- ExifTool 完整分发保留在 `.build/vendor/Image-ExifTool-13.68/`，不要修改该目录；测试使用完整版。打包时由 `Scripts/stage-exiftool.sh` 复制到临时目录并剔除文档、语言包、字符集、未使用的地理和写入插件；修改裁剪规则后必须跑完整测试并验证代表性格式读取。
 
 ## 状态与文件操作
 
@@ -17,7 +24,8 @@
 - 明确作用范围。当前文件夹用 `photos`，全图库用 `allPhotos`，筛选与跨目录多选按 `currentResults` 和 `marked` 的交集。对比面板显式传入可见照片，禁止隐式操作背后的 `selected`。
 - 文件读取、解码、ExifTool 和全库计算移出主线程。异步结果发布前检查任务取消、扫描代次或字段版本。批量操作避免逐项扫描图库，SwiftUI `body` 中避免磁盘访问。
 - 新增或修改自定义类别、智能文件夹规则、阈值等需要全库重算的操作，必须放到后台任务执行并检查取消与请求代次，禁止在主线程同步计算导致界面卡顿。
-- 元数据经 `SidecarStore` 写入同名 XMP。保留其他字段和原件，校验暂存文件后再替换。写入中禁止移动相同目标，失败只回退未被后续编辑覆盖的值。移动或恢复后核对当前集合、全库集合、回收站、索引、缓存和看板。
+- 星级、颜色标签、旗标、地址、GPS、收藏夹、自定义类别和浏览状态等编辑数据保存在 `Edits.sqlite` 的 `EditStore`；应用不读写 XMP 侧车，也不修改原片。启动时备份到 `Application Support/SwiftCull/Backups/`。移动或恢复后核对当前集合、全库集合、回收站、索引、缓存和看板。
+- ExifTool 只用于读取原片内嵌元数据（拍摄参数、时间与 GPS），不用于写入；`SidecarStore` 仅用于回收站随照片组移动已有侧车文件。
 - 以实际完成事件记录导出和分享。取消、部分失败和重复回调分别测试。文件操作测试使用临时图库，禁止使用用户图库。
 
 ## macOS 交互与文案
