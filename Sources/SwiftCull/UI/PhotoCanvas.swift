@@ -16,7 +16,6 @@ struct PhotoCanvas: View {
         } else if let photo = library.selected {
             if library.browsing {
                 QuickStage(library: library, photo: photo, preview: frame, showOverlay: showOverlay)
-                    .id(photo.id)
             } else {
                 stage(photo, frame: frame)
             }

@@ -35,12 +35,11 @@ struct FolderList: View {
                             smartExpanded.toggle()
                         }
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 3.5) {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .rotationEffect(.degrees(smartExpanded ? 90 : 0))
-                                .frame(width: 12)
                                 .accessibilityHidden(true)
                             SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
                             Spacer(minLength: 0)
@@ -51,6 +50,7 @@ struct FolderList: View {
                                     .accessibilityLabel("正在计算智能文件夹")
                             }
                         }
+                        .padding(.leading, -10.5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
@@ -67,12 +67,12 @@ struct FolderList: View {
                                 Text(group.title)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
-                                    .padding(.leading, 16)
+                                    .padding(.leading, 4)
                                     .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
                                     .accessibilityAddTraits(.isHeader)
                                 ForEach(ids) { id in
                                     smartFolderRow(id)
-                                        .padding(.leading, 12)
                                 }
                             }
                         }

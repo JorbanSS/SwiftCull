@@ -82,12 +82,6 @@ struct ExportPage: View {
                 ActivityMoreMenu(library: library)
             }
             .sharedBackgroundVisibility(.visible)
-            if !library.comparing {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItem(placement: .primaryAction) {
-                    SearchToolbarItem(library: library)
-                }
-            }
         }
         .onChange(of: library.exporting) { if library.exporting { editing = false } }
         .onChange(of: editing) { library.editingExport = editing }

@@ -11,6 +11,7 @@ struct Browser: View {
     @Binding var inspector: Bool
     @ViewState private var hovering = false
     @ViewState private var footprintMounted = false
+    @ViewState private var searchExpanded = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("stripHeight") private var stripHeight = 74.0
@@ -40,8 +41,19 @@ struct Browser: View {
         }
     }
 
-    var body: some View {
-        mainContent
+    @ViewBuilder
+    private var searchableContent: some View {
+        if library.mode == .dashboard || library.comparing || library.mode == .creation {
+            mainContent
+        } else {
+            mainContent
+                .searchable(text: $library.searchQuery, isPresented: $searchExpanded,
+                            placement: .toolbar, prompt: "搜索照片、地点或日期")
+        }
+    }
+
+    private var searchPage: some View {
+        searchableContent
         .safeAreaInset(edge: .top, spacing: 0) {
             if library.visualSearchActive && library.mode != .dashboard && library.mode != .creation {
                 VisualSearchToolbar(library: library)
@@ -106,6 +118,16 @@ struct Browser: View {
             await updatePreview()
         }
         .onChange(of: ObjectIdentifier(library.cache)) { preview = nil; previewID = nil }
+        .onChange(of: library.searchQuery) { _, value in
+            if !value.isEmpty { searchExpanded = true }
+        }
+        .onChange(of: library.searchActive) { _, active in
+            if !active && library.searchQuery.isEmpty { searchExpanded = false }
+        }
+    }
+
+    var body: some View {
+        searchPage
         .alert("操作未完成", isPresented: Binding(
             get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
         ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
@@ -447,12 +469,6 @@ struct Browser: View {
                     ActivityMoreMenu(library: library)
                 }
                 .sharedBackgroundVisibility(.visible)
-            }
-            if library.mode != .dashboard && !library.comparing {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItem(placement: .primaryAction) {
-                    SearchToolbarItem(library: library)
-                }
             }
         }
     }

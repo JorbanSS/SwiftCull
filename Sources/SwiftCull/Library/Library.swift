@@ -1458,7 +1458,7 @@ final class Library {
         let photos = allPhotos
         let context = makeSmartFolderContext()
         smartFolderTask = Task { [weak self] in
-            let worker = Task.detached(priority: .userInitiated) {
+            let worker = Task.detached(priority: .utility) {
                 SmartFolderEngine.evaluateAll(photos, context: context)
             }
             let sets = await withTaskCancellationHandler {
@@ -1476,6 +1476,11 @@ final class Library {
     }
 
     private func refreshCollectionCache() {
+        guard !collections.isEmpty else {
+            collectionPhotosCache = [:]
+            collectionCounts = [:]
+            return
+        }
         var byPath: [String: Photo] = [:]
         byPath.reserveCapacity(allPhotos.count)
         for photo in allPhotos {

@@ -10,8 +10,16 @@ struct QuickStage: View {
     @ViewState private var incoming: Preview?
     @ViewState private var incomingID: URL?
     @ViewState private var settling: Task<Void, Never>?
+    @ViewState private var outgoingTask: Task<Void, Never>?
+    @ViewState private var outgoingProgress: CGFloat = 0
+    @ViewState private var pendingCommit: PendingCommit?
     @ViewState private var tracking = false
     @ViewState private var dragOrigin: CGFloat?
+
+    private struct PendingCommit: Equatable {
+        let photoID: URL
+        let direction: CGFloat
+    }
 
     private var next: Photo? {
         guard !library.quickFinished else { return nil }
@@ -23,7 +31,9 @@ struct QuickStage: View {
         GeometryReader { proxy in
             let width = max(1, proxy.size.width)
             let finished = library.quickFinished
-            let amount = finished ? 1 : min(1, abs(progress))
+            let transitioning = pendingCommit != nil
+            let displacement = transitioning ? outgoingProgress : progress
+            let amount = finished ? 1 : min(1, abs(displacement))
             ZStack {
                 Color(nsColor: .underPageBackgroundColor)
                 if let next {
@@ -54,12 +64,19 @@ struct QuickStage: View {
                 } : nil
                 Stage(photo: photo, preview: preview, cache: library.cache, active: !finished,
                       transform: library.transform(for: photo), showOverlay: showOverlay,
-                      card: true, swipeHints: !finished && library.quickHintPhoto == photo.id, displacement: progress,
+                      card: true, swipeHints: !finished && !transitioning && library.quickHintPhoto == photo.id,
+                      displacement: displacement,
                       burstCount: group?.count ?? 0,
                       burstExpanded: group.map { library.isBurstExpanded($0.id) } ?? false,
                       onToggleBurst: toggle, onCompareBurst: compare,
                       swipe: { track($0, width: width) },
                       dragCard: { delta, ended in
+                          if pendingCommit != nil {
+                              dragOrigin = progress
+                              finishPendingCommit()
+                              progress = 0
+                              dragOrigin = 0
+                          }
                           guard library.canMove else { return }
                           if dragOrigin == nil { interrupt(); dragOrigin = progress }
                           progress = Self.clamp((dragOrigin ?? 0) + delta / width)
@@ -78,8 +95,20 @@ struct QuickStage: View {
             incomingID = id
         }
         .onChange(of: library.decision, initial: true) {
-            guard let decision = library.decision else { return }
-            settle(to: decision == .keep ? 1 : -1)
+            guard let decision = library.decision, pendingCommit == nil else { return }
+            startCommit(direction: decision == .keep ? 1 : -1)
+        }
+        .onChange(of: photo.id) {
+            if pendingCommit != nil {
+                cancelPendingCommit()
+                progress = 0
+                dragOrigin = nil
+                return
+            }
+            guard !tracking, dragOrigin == nil else { return }
+            interrupt()
+            dragOrigin = nil
+            progress = 0
         }
         .onChange(of: library.filter) { reset() }
         .onDisappear { reset() }
@@ -88,13 +117,23 @@ struct QuickStage: View {
     private static func clamp(_ value: CGFloat) -> CGFloat { min(1, max(-1, value)) }
 
     private func track(_ event: NSEvent, width: CGFloat) {
-        guard event.momentumPhase.isEmpty, library.canMove else { return }
+        guard event.momentumPhase.isEmpty else { return }
+        if pendingCommit != nil {
+            // A fresh gesture takes over on the incoming photo immediately.
+            tracking = true
+            finishPendingCommit()
+            progress = 0
+        }
+        guard library.canMove else {
+            tracking = false
+            return
+        }
         if event.phase.contains(.cancelled) {
-            if tracking { settle(to: 0) }
+            if tracking { tracking = false; settle(to: 0) }
             return
         }
         if event.phase.contains(.ended) {
-            if tracking { release() }
+            if tracking { tracking = false; release() }
             return
         }
         let dx = event.scrollingDeltaX
@@ -109,7 +148,11 @@ struct QuickStage: View {
     }
 
     private func release() {
-        settle(to: abs(progress) >= 0.2 ? (progress < 0 ? -1 : 1) : 0)
+        if abs(progress) >= 0.2 {
+            startCommit(direction: progress < 0 ? -1 : 1)
+        } else {
+            settle(to: 0)
+        }
     }
 
     private func interrupt() {
@@ -119,39 +162,90 @@ struct QuickStage: View {
     }
 
     private func reset() {
+        cancelPendingCommit()
         interrupt()
         if library.selected?.id == photo.id { library.decision = nil }
         dragOrigin = nil
+        outgoingProgress = 0
         progress = 0
     }
 
-    // Keep the presentation position available so a new gesture can take over mid-flight.
+    private func cancelPendingCommit() {
+        outgoingTask?.cancel()
+        outgoingTask = nil
+        pendingCommit = nil
+        outgoingProgress = 0
+    }
+
+    /// Begin the exit animation without touching Library state; the actual
+    /// selection/delete runs once the card finishes leaving, keeping the
+    /// animation off the expensive UI update frame.
+    private func startCommit(direction: CGFloat) {
+        guard library.quick, library.canMove, pendingCommit == nil,
+              let active = library.selected else {
+            settle(to: 0)
+            return
+        }
+        interrupt()
+        dragOrigin = nil
+        let start = progress
+        progress = 0
+        library.decision = nil
+        pendingCommit = PendingCommit(photoID: active.id, direction: direction)
+        outgoingProgress = start
+        guard !reduceMotion else {
+            finishPendingCommit()
+            return
+        }
+        let duration: Double = direction < 0 ? 0.15 : 0.13
+        withAnimation(.easeOut(duration: duration)) {
+            outgoingProgress = direction * 1.08
+        }
+        outgoingTask?.cancel()
+        outgoingTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(Int(duration * 1000) + 20)) }
+            catch { return }
+            guard !Task.isCancelled, pendingCommit != nil else { return }
+            finishPendingCommit()
+        }
+    }
+
+    private func finishPendingCommit() {
+        guard let pending = pendingCommit else { return }
+        cancelPendingCommit()
+        guard library.quick, library.selected?.id == pending.photoID, library.canMove else {
+            progress = 0
+            return
+        }
+        let hasNext = next != nil
+        if pending.direction < 0 {
+            library.discard(animate: false)
+        } else if hasNext {
+            library.select(library.index + 1)
+        } else {
+            library.quickFinished = true
+        }
+        progress = 0
+    }
+
+    // Snap back below threshold; keep a takeover-capable presentation position.
     private func settle(to target: CGFloat) {
         interrupt()
         let start = progress
-        let duration = reduceMotion ? 0 : 0.22 * min(1, abs(target - start) + 0.28)
+        guard start != target else { return }
+        let duration = reduceMotion ? 0 : 0.16 * min(1, abs(target - start) + 0.35)
         settling = Task { @MainActor in
             let began = CACurrentMediaTime()
             while !Task.isCancelled && duration > 0 {
                 let t = min(1, (CACurrentMediaTime() - began) / duration)
-                let eased = start == 0 ? t * t * (3 - 2 * t) : 1 - pow(1 - t, 3)
+                let eased = 1 - pow(1 - t, 3)
                 progress = start + (target - start) * eased
                 if t >= 1 { break }
-                do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             }
-            guard !Task.isCancelled, library.quick, library.selected?.id == photo.id else { return }
-            library.decision = nil
+            guard !Task.isCancelled else { return }
             progress = target
-            guard target != 0 else { return }
-            guard library.canMove else { progress = 0; return }
-            if target < 0 {
-                library.discard(animate: false)
-            } else if next != nil {
-                library.select(library.index + 1)
-            } else {
-                progress = 0
-                library.quickFinished = true
-            }
+            settling = nil
         }
     }
 }
