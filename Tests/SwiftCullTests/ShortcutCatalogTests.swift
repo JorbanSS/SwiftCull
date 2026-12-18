@@ -14,7 +14,7 @@ import Testing
     }
 
     let browseKeys = Set(browse.flatMap(\.items).map(\.keys))
-    for key in ["⌘O", "⌘E", "⌘A", "⌘Z", "⌘I", "⌘T", "⌘B", "⌫", "空格", "1 – 5", "0", "P", "X", "U", "J", "K"] {
+    for key in ["⌘O", "⌘E", "⌘A", "⌘C", "⌘Z", "⌘I", "⌘T", "⌘B", "⌫", "空格", "1 – 5", "0", "P", "X", "U", "J", "K"] {
         #expect(browseKeys.contains(key), "Missing browse shortcut \(key)")
     }
 

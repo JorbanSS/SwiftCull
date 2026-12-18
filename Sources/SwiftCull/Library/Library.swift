@@ -21,6 +21,17 @@ struct GPXUndoBatch: Sendable {
     let changes: [Change]
 }
 
+enum PhotoClipboard {
+    /// Writes the original photo files (including paired RAW) to the pasteboard as file URLs.
+    @MainActor
+    static func write(_ photos: [Photo], to pasteboard: NSPasteboard = .general) {
+        let files = photos.flatMap(\.files)
+        guard !files.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.writeObjects(files.map { $0 as NSURL })
+    }
+}
+
 private struct LabelChange: Sendable {
     let id = UUID()
     let value: PhotoColorLabel?
@@ -58,11 +69,17 @@ final class Library {
     var deleteCollectionCandidate: UUID?
     private(set) var smartFolderCounts: [SmartFolderID: Int] = [:]
     @ObservationIgnored private var smartFolderSets: [SmartFolderID: [Photo]] = [:]
+    private(set) var customSmartCategories: [CustomSmartCategory] = []
+    @ObservationIgnored private let customSmartCategoryDatabase: CustomSmartCategoryDatabase
     @ObservationIgnored private var collectionPhotosCache: [UUID: [Photo]] = [:]
     @ObservationIgnored private var collectionCounts: [UUID: Int] = [:]
     @ObservationIgnored private var smartCategoryPrototypes: [SmartFolderID: [Float]] = [:]
     @ObservationIgnored private var smartPrototypeTask: Task<Void, Never>?
     @ObservationIgnored private var smartPrototypesModel: String?
+    @ObservationIgnored private var smartPrototypesSignature: String?
+    @ObservationIgnored private var smartFolderTask: Task<Void, Never>?
+    @ObservationIgnored private var smartFolderGeneration = 0
+    private(set) var smartFolderRefreshing = false
     @ObservationIgnored private var derivedRefreshTask: Task<Void, Never>?
     private(set) var storage = StorageIndex()
     /// Every imported photo/discarded photo across all folders, used by the analytics board.
@@ -405,6 +422,9 @@ final class Library {
         let database = CollectionDatabase(file: sessionFile)
         self.collectionDatabase = database
         self.collections = (try? database.load()) ?? []
+        let categoryDatabase = CustomSmartCategoryDatabase(file: sessionFile)
+        self.customSmartCategoryDatabase = categoryDatabase
+        self.customSmartCategories = (try? categoryDatabase.load()) ?? []
         self.gpxTracksFile = directory.appending(path: "GPXTracks.json", directoryHint: .notDirectory)
         let ledgerURL = directory.appending(path: "StatsLedger.json")
         self.ledgerFile = ledgerURL
@@ -495,7 +515,7 @@ final class Library {
         case .folder(let active):
             return active.lastPathComponent
         case .smartFolder(let id):
-            return id.title
+            return smartFolderTitle(id)
         case .collection(let id):
             return collections.first { $0.id == id }?.name ?? "收藏夹"
         case .allPhotos, .trash:
@@ -1220,6 +1240,7 @@ final class Library {
     }
 
     func browseSmartFolder(_ id: SmartFolderID) {
+        if id.isCustom, customSmartCategory(for: id) == nil { return }
         refreshDerivedSources(sync: false)
         selectSource(.smartFolder(id))
     }
@@ -1233,6 +1254,7 @@ final class Library {
     /// Unified entry point for every source in the app.
     func selectSource(_ source: PhotoSource) {
         guard !busy else { return }
+        let previousActive = workspace.active
         switch source {
         case .trash:
             if currentSource != .trash { sourceBeforeTrash = .allPhotos }
@@ -1247,7 +1269,10 @@ final class Library {
         workspace.position.inBin = source == .trash
         currentSource = source
         inBin = source == .trash
-        guard !importing else { return } // The pending scan applies the latest scope.
+        guard !importing else {
+            if workspace.active != previousActive { scheduleWorkspaceSave() }
+            return // The pending scan applies the latest scope.
+        }
         endSelection()
         comparison = nil
         clearSearch()
@@ -1255,6 +1280,7 @@ final class Library {
         applyScope()
         refreshOptions()
         rememberSelection()
+        if workspace.active != previousActive { scheduleWorkspaceSave() }
     }
 
     func photos(for source: PhotoSource) -> [Photo] {
@@ -1313,6 +1339,104 @@ final class Library {
         collectionCounts[id] ?? 0
     }
 
+    var allSmartFolderIDs: [SmartFolderID] {
+        SmartFolderID.allCases + customSmartCategories.map { .custom($0.id) }
+    }
+
+    func smartFolderIDs(in group: SmartFolderGroup) -> [SmartFolderID] {
+        allSmartFolderIDs.filter { $0.group == group }
+    }
+
+    func smartFolderTitle(_ id: SmartFolderID) -> String {
+        if let customID = id.customID,
+           let category = customSmartCategories.first(where: { $0.id == customID }) {
+            return category.name
+        }
+        return id.title
+    }
+
+    func smartFolderIcon(_ id: SmartFolderID) -> String {
+        if let customID = id.customID,
+           let category = customSmartCategories.first(where: { $0.id == customID }) {
+            return category.icon
+        }
+        return id.systemImage
+    }
+
+    func customSmartCategory(for id: SmartFolderID) -> CustomSmartCategory? {
+        guard let customID = id.customID else { return nil }
+        return customSmartCategories.first { $0.id == customID }
+    }
+
+    var smartFolderThresholds: SmartFolderThresholds {
+        SmartFolderPreferences.load()
+    }
+
+    func smartFolderPreferencesChanged() {
+        refreshDerivedSources()
+    }
+
+    /// Returns a user-facing error message, or nil when the category was saved.
+    @discardableResult
+    func saveCustomSmartCategory(id: UUID?, name: String, includes: [String],
+                                 excludes: [String], icon: String? = nil) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "请输入类别名称。" }
+        let cleanedIncludes = CustomSmartCategory.normalized(includes)
+        let cleanedExcludes = CustomSmartCategory.normalized(excludes)
+        guard !cleanedIncludes.isEmpty || !cleanedExcludes.isEmpty else {
+            return "请至少添加一个包含词或排除词。"
+        }
+        let targetID = id ?? UUID()
+        let targetSmartID = SmartFolderID.custom(targetID)
+        let duplicate = allSmartFolderIDs.contains { other in
+            other != targetSmartID
+                && smartFolderTitle(other).localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        guard !duplicate else { return "已有同名类别。" }
+        let existing = customSmartCategories.first { $0.id == targetID }
+        let requestedIcon = icon ?? existing?.icon ?? CustomSmartCategory.defaultIcon
+        let resolvedIcon = CollectionIconCatalog.normalized(requestedIcon) ?? CustomSmartCategory.defaultIcon
+        let createdAt = existing?.createdAt ?? Date()
+        let category = CustomSmartCategory(id: targetID, name: trimmed,
+                                           includes: cleanedIncludes, excludes: cleanedExcludes,
+                                           icon: resolvedIcon, createdAt: createdAt)
+        do {
+            try customSmartCategoryDatabase.upsert(category)
+        } catch {
+            let message = "无法保存自定义类别。\n\(error.localizedDescription)"
+            issue = message
+            return message
+        }
+        if let index = customSmartCategories.firstIndex(where: { $0.id == targetID }) {
+            customSmartCategories[index] = category
+        } else {
+            customSmartCategories.append(category)
+        }
+        prepareSmartCategoryPrototypes()
+        refreshDerivedSources()
+        return nil
+    }
+
+    func deleteCustomSmartCategory(_ id: UUID) {
+        do {
+            try customSmartCategoryDatabase.delete(id)
+        } catch {
+            issue = "无法删除自定义类别。\n\(error.localizedDescription)"
+            return
+        }
+        customSmartCategories.removeAll { $0.id == id }
+        let smartID = SmartFolderID.custom(id)
+        smartFolderSets.removeValue(forKey: smartID)
+        smartFolderCounts.removeValue(forKey: smartID)
+        prepareSmartCategoryPrototypes()
+        if currentSource == .smartFolder(smartID) {
+            selectSource(.allPhotos)
+        } else {
+            refreshDerivedSources()
+        }
+    }
+
     private func makeSmartFolderContext() -> SmartFolderContext {
         var effectiveRatings = ratings
         for (id, value) in pending { effectiveRatings[id] = value }
@@ -1321,13 +1445,34 @@ final class Library {
                                   coordinates: workspace.coordinates ?? [:],
                                   addresses: workspace.addresses ?? [:],
                                   annotations: annotations, semanticVectors: semanticVectors,
-                                  semanticPrototypes: smartCategoryPrototypes)
+                                  semanticPrototypes: smartCategoryPrototypes,
+                                  thresholds: smartFolderThresholds,
+                                  customCategories: customSmartCategories)
     }
 
     private func refreshSmartFolderSets() {
-        let sets = SmartFolderEngine.evaluateAll(allPhotos, context: makeSmartFolderContext())
-        smartFolderSets = sets
-        smartFolderCounts = Dictionary(uniqueKeysWithValues: sets.map { ($0.key, $0.value.count) })
+        smartFolderTask?.cancel()
+        smartFolderGeneration &+= 1
+        let generation = smartFolderGeneration
+        smartFolderRefreshing = true
+        let photos = allPhotos
+        let context = makeSmartFolderContext()
+        smartFolderTask = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                SmartFolderEngine.evaluateAll(photos, context: context)
+            }
+            let sets = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled, generation == self.smartFolderGeneration else { return }
+            self.smartFolderTask = nil
+            self.smartFolderRefreshing = false
+            self.smartFolderSets = sets
+            self.smartFolderCounts = Dictionary(uniqueKeysWithValues: sets.map { ($0.key, $0.value.count) })
+            self.syncDynamicScope()
+        }
     }
 
     private func refreshCollectionCache() {
@@ -1398,7 +1543,8 @@ final class Library {
     }
 
     @discardableResult
-    func createCollection(name: String, paths: [String] = [], selectAfter: Bool = false) -> UUID? {
+    func createCollection(name: String, icon: String = PhotoCollection.defaultIcon,
+                          paths: [String] = [], selectAfter: Bool = false) -> UUID? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             issue = "收藏夹名称不能为空。"
@@ -1406,7 +1552,8 @@ final class Library {
         }
         var seen = Set<String>()
         let normalized = paths.map(PhotoPath.canonical).filter { seen.insert($0).inserted }
-        let collection = PhotoCollection(name: trimmed, paths: normalized)
+        let symbol = CollectionIconCatalog.normalized(icon) ?? PhotoCollection.defaultIcon
+        let collection = PhotoCollection(name: trimmed, icon: symbol, paths: normalized)
         do {
             try collectionDatabase.create(collection)
         } catch {
@@ -1434,6 +1581,24 @@ final class Library {
         }
         collections[index].name = trimmed
         refreshCollectionCache()
+    }
+
+    /// Returns a user-facing error message, or nil when the icon was saved.
+    @discardableResult
+    func setCollectionIcon(_ id: UUID, symbol: String) -> String? {
+        guard let normalized = CollectionIconCatalog.normalized(symbol) else {
+            return "请选择一个可用的图标。"
+        }
+        guard let index = collections.firstIndex(where: { $0.id == id }) else { return nil }
+        do {
+            try collectionDatabase.setIcon(id, symbol: normalized)
+        } catch {
+            let message = "无法保存收藏夹图标。\n\(error.localizedDescription)"
+            issue = message
+            return message
+        }
+        collections[index].icon = normalized
+        return nil
     }
 
     func requestNewCollection(adding photos: [Photo] = [], selectAfter: Bool = false) {
@@ -1554,6 +1719,22 @@ final class Library {
             return currentResults.filter { marked.contains($0.id) }
         }
         return [photo]
+    }
+
+    var copyTargets: [Photo] {
+        guard mode != .dashboard, mode != .creation else { return [] }
+        if selecting { return currentResults.filter { marked.contains($0.id) } }
+        return selected.map { [$0] } ?? []
+    }
+
+    var canCopy: Bool { !copyTargets.isEmpty }
+
+    func copySelection() {
+        PhotoClipboard.write(copyTargets)
+    }
+
+    func copy(_ photos: [Photo]) {
+        PhotoClipboard.write(photos)
     }
 
     func dragPaths(for photo: Photo) -> [String] {
@@ -2007,10 +2188,15 @@ final class Library {
         derivedRefreshTask = nil
         smartPrototypeTask?.cancel()
         smartPrototypeTask = nil
+        smartPrototypesSignature = nil
+        smartFolderTask?.cancel()
+        smartFolderTask = nil
+        smartFolderGeneration &+= 1
+        smartFolderRefreshing = false
         metadataStore.enqueue(metadataRecords.takeChanges())
         metadataStore.flush()
         card.finish()
-        if saveTask != nil { save() }
+        save()
         workspaceQueue.sync {}
         cache.disk.flush()
     }
@@ -2292,6 +2478,7 @@ final class Library {
 
     func toggleBin() {
         guard !busy, !importing else { return }
+        let previousActive = workspace.active
         endSelection()
         comparison = nil
         clearVisualState()
@@ -2320,6 +2507,7 @@ final class Library {
             refreshOptions()
             rememberSelection()
         }
+        if workspace.active != previousActive { scheduleWorkspaceSave() }
         if browsing { activateQuickHintIfNeeded() }
     }
 
@@ -3384,14 +3572,20 @@ final class Library {
         guard let embedder = semantic.activeEmbedder else {
             smartCategoryPrototypes = [:]
             smartPrototypesModel = nil
+            smartPrototypesSignature = nil
             return
         }
         let model = semantic.manifest.identifier
-        if smartPrototypesModel == model, !smartCategoryPrototypes.isEmpty { return }
-        let prompts: [(SmartFolderID, String)] = SmartFolderID.allCases.compactMap { id in
+        let builtInPrompts: [(SmartFolderID, String)] = SmartFolderID.allCases.compactMap { id in
             guard id.isCategory, let prompt = SmartFolderEngine.semanticPrompt(for: id) else { return nil }
             return (id, prompt)
         }
+        let customPrompts: [(SmartFolderID, String)] = customSmartCategories.map { category in
+            (.custom(category.id), SmartFolderEngine.semanticPrompt(for: category))
+        }
+        let prompts = builtInPrompts + customPrompts
+        let signature = prompts.map { "\($0.0.rawValue)=\($0.1)" }.joined(separator: "\n")
+        if smartPrototypesModel == model, smartPrototypesSignature == signature { return }
         smartPrototypeTask?.cancel()
         smartPrototypeTask = Task { [weak self] in
             let vectors = await Task.detached(priority: .utility) { () -> [SmartFolderID: [Float]] in
@@ -3409,6 +3603,7 @@ final class Library {
             self.smartPrototypeTask = nil
             self.smartCategoryPrototypes = vectors
             self.smartPrototypesModel = model
+            self.smartPrototypesSignature = signature
             self.refreshDerivedSources()
         }
     }
@@ -3426,6 +3621,7 @@ final class Library {
             clearVisualState()
             smartCategoryPrototypes = [:]
             smartPrototypesModel = nil
+            smartPrototypesSignature = nil
             if !semanticVectors.isEmpty { semanticVectors = [:] }
             refreshDerivedSources()
             if searchActive { rebuild(keeping: selected?.id, fallback: index) }

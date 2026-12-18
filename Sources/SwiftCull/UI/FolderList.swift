@@ -15,7 +15,7 @@ struct FolderList: View {
 
     private var visibleSmartFolders: [SmartFolderID] {
         let hidden = Set(hiddenSmartFolders.split(separator: ",").map(String.init))
-        return SmartFolderID.allCases.filter { !hidden.contains($0.rawValue) }
+        return library.allSmartFolderIDs.filter { !hidden.contains($0.rawValue) }
     }
 
     var body: some View {
@@ -29,7 +29,34 @@ struct FolderList: View {
             }
             if !visibleSmartFolders.isEmpty {
                 Section {
-                    DisclosureGroup(isExpanded: $smartExpanded) {
+                    Button {
+                        withAnimation(.smooth(duration: 0.18)) { smartExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(smartExpanded ? 90 : 0))
+                                .frame(width: 12, height: 18)
+                            SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
+                            Spacer(minLength: 0)
+                            if library.smartFolderRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .help("正在计算智能文件夹")
+                                    .accessibilityLabel("正在计算智能文件夹")
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(smartExpanded ? "折叠智能文件夹" : "展开智能文件夹")
+                    .accessibilityLabel("智能文件夹")
+                    .accessibilityValue(smartExpanded ? "已展开" : "已折叠")
+                    .listRowSeparator(.hidden)
+                    if smartExpanded {
                         ForEach(SmartFolderGroup.allCases) { group in
                             let ids = visibleSmartFolders.filter { $0.group == group }
                             if !ids.isEmpty {
@@ -44,10 +71,7 @@ struct FolderList: View {
                                 }
                             }
                         }
-                    } label: {
-                        SidebarRowLabel("智能文件夹", icon: "folder.badge.gearshape")
                     }
-                    .listRowSeparator(.hidden)
                 }
             }
             Section {
@@ -200,12 +224,13 @@ struct FolderList: View {
 
     private func smartFolderRow(_ id: SmartFolderID) -> some View {
         let selected = library.currentSource == .smartFolder(id)
+        let title = library.smartFolderTitle(id)
         let key = "smart:\(id.rawValue)"
         return Button {
             library.browseSmartFolder(id)
         } label: {
             HStack {
-                SidebarRowLabel(id.title, icon: id.systemImage)
+                SidebarRowLabel(title, icon: library.smartFolderIcon(id))
                 Spacer()
                 if library.importing && selected {
                     ProgressView().controlSize(.small)
@@ -215,7 +240,7 @@ struct FolderList: View {
                 }
             }.contentShape(.rect)
         }
-        .help("\(id.title) · \(library.smartFolderCounts[id] ?? 0) 张")
+        .help("\(title) · \(library.smartFolderCounts[id] ?? 0) 张")
         .onHover { hovering in
             if hovering { hoveredCollection = key }
             else if hoveredCollection == key { hoveredCollection = nil }
@@ -238,6 +263,7 @@ private struct CollectionSidebarRow: View {
     let collection: PhotoCollection
     @ViewState private var hovered = false
     @ViewState private var dropTargeted = false
+    @ViewState private var showIconPicker = false
 
     var body: some View {
         let selected = library.currentSource == .collection(collection.id)
@@ -245,7 +271,7 @@ private struct CollectionSidebarRow: View {
             library.browseCollection(collection.id)
         } label: {
             HStack {
-                SidebarRowLabel(collection.name, icon: "rectangle.stack")
+                SidebarRowLabel(collection.name, icon: collection.icon)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(library.collectionCount(collection.id).formatted())
@@ -255,11 +281,22 @@ private struct CollectionSidebarRow: View {
         .help("\(collection.name) · \(library.collectionCount(collection.id)) 张")
         .onHover { hovered = $0 }
         .contextMenu {
+            Button("更换图标…", systemImage: "square.grid.2x2") {
+                showIconPicker = true
+            }
             Button("重命名…", systemImage: "pencil") {
                 library.requestRenameCollection(collection.id)
             }
             Button("删除收藏夹（不删除照片）…", systemImage: "trash", role: .destructive) {
                 library.requestDeleteCollection(collection.id)
+            }
+        }
+        .sheet(isPresented: $showIconPicker) {
+            AppIconPicker(title: "选择收藏夹图标",
+                          subtitle: collection.name,
+                          initialIcon: collection.icon,
+                          defaultIcon: PhotoCollection.defaultIcon) { value in
+                library.setCollectionIcon(collection.id, symbol: value)
             }
         }
         .dropDestination(for: PhotoDragPayload.self) { payloads, _ in
@@ -293,9 +330,7 @@ private struct SidebarRowLabel: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 18)
+            AppIconView(icon: icon, size: 16)
             Text(title)
         }
     }
