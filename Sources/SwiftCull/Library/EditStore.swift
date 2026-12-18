@@ -6,7 +6,6 @@ struct CatalogEdit: Codable, Equatable, Sendable {
     static let fields = ["rating", "label", "pick", "location", "gps", "altitude"]
     var values: [String: String] = [:]
     var pending: Set<String> = []
-    var legacy: Set<String> = []
 
     static func position(_ latitude: Double?, _ longitude: Double?) -> String {
         guard let latitude, let longitude else { return "" }
@@ -40,7 +39,6 @@ struct CatalogEdit: Codable, Equatable, Sendable {
                       value == values[field] || Self.equivalent(field, value, values[field]) else { continue }
                 pending.remove(field)
             }
-            legacy.remove(field)
             values[field] = value
         }
     }
@@ -59,7 +57,7 @@ struct EditStore: Sendable {
     let file: URL
     private let lock = NSLock()
     init(session: URL) {
-        file = session.deletingLastPathComponent().appending(path: "Edits.sqlite")
+        file = session
     }
 
     struct Key: Hashable, Sendable {
@@ -112,7 +110,6 @@ struct EditStore: Sendable {
                     var record = try db.get(key)
                     record.values.merge(item.1) { _, new in new }
                     record.pending.formUnion(item.1.keys)
-                    record.legacy.subtract(item.1.keys)
                     try db.put(record, key)
                 }
                 return failures

@@ -109,10 +109,6 @@ final class Library {
     let card: CardTransfer
     var showCard = false
     var insertedDevice: CardTransfer.Device?
-    private(set) var metadataConflicts: [MetadataConflict] = []
-    var showMetadataConflicts = false
-    @ObservationIgnored private var conflictsByPhoto: [URL: MetadataConflict] = [:]
-    @ObservationIgnored private var presentedConflictSignatures: Set<String> = []
     var scanProgress: JobProgress?
     var cacheProgress: JobProgress?
     var metadataProgress: JobProgress?
@@ -401,21 +397,13 @@ final class Library {
     init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache(),
          indexStore: SearchIndexStore = SearchIndexStore(),
          semantic: SemanticSearchManager = SemanticSearchManager(),
-         cardHistoryURL: URL = CardHistoryStore.file,
-         collectionsURL: URL? = nil) {
+         cardHistoryURL: URL = CardHistoryStore.file) {
         self.sessionFile = sessionFile
-        let workspaceURL = Workspace.databaseFile(for: sessionFile)
-        self.workspaceDatabase = WorkspaceDatabase(file: workspaceURL)
+        self.workspaceDatabase = WorkspaceDatabase(file: sessionFile)
         self.editStore = EditStore(session: sessionFile)
         let directory = sessionFile.deletingLastPathComponent()
-        let resolvedCollections = collectionsURL ?? workspaceURL
-        let database = CollectionDatabase(file: resolvedCollections)
+        let database = CollectionDatabase(file: sessionFile)
         self.collectionDatabase = database
-        CollectionDatabase.migrateLegacyIfNeeded(
-            databaseURL: resolvedCollections,
-            legacySQLiteURL: directory.appending(path: "Collections.sqlite", directoryHint: .notDirectory),
-            legacyJSONURL: directory.appending(path: "Collections.json", directoryHint: .notDirectory),
-            database: database)
         self.collections = (try? database.load()) ?? []
         self.gpxTracksFile = directory.appending(path: "GPXTracks.json", directoryHint: .notDirectory)
         let ledgerURL = directory.appending(path: "StatsLedger.json")
@@ -781,120 +769,6 @@ final class Library {
         }
     }
 
-    /// Applies the user's per-field choices for sidecar vs embedded metadata conflicts.
-    func resolveMetadataConflicts(_ choices: [URL: [MetadataConflictField: MetadataConflictChoice]]) async throws {
-        guard !busy, !importing, !exporting, !readingRatings else {
-            throw FileIssue("正在处理其他操作，请稍后再试。")
-        }
-        let pending = metadataConflicts.filter { choices[$0.id] != nil }
-        guard !pending.isEmpty else { return }
-        var edits: [(Photo, [String: String])] = []
-        var editConflicts: [MetadataConflict] = []
-        var updatedResolutions = workspace.metadataResolutions ?? [:]
-        var resolutionsForConflict: [URL: MetadataResolution?] = [:]
-
-        for conflict in pending {
-            guard let fieldChoices = choices[conflict.id],
-                  conflict.fields.allSatisfy({ fieldChoices[$0] != nil }) else {
-                throw FileIssue("请为\(conflict.photo.name)的每个冲突字段选择要保留的值。")
-            }
-            var fields: [String: String] = [:]
-            if let value = conflict.rating {
-                fields["rating"] = String(fieldChoices[.rating] == .embedded ? value.embedded : value.sidecar)
-            }
-            if let value = conflict.label {
-                fields["label"] = (fieldChoices[.label] == .embedded ? value.embedded : value.sidecar).rawValue
-            }
-            if let value = conflict.flag {
-                fields["pick"] = String((fieldChoices[.flag] == .embedded ? value.embedded : value.sidecar).rawValue)
-            }
-            var record = workspace.metadataResolutions?[conflict.photo.id.path] ?? MetadataResolution()
-            if let value = conflict.rating {
-                let choice = fieldChoices[.rating] ?? .sidecar
-                if choice == .sidecar {
-                    record.rating = MetadataConflictDetector.ratingSignature(value.sidecar, value.embedded)
-                } else {
-                    record.rating = nil
-                }
-            }
-            if let value = conflict.label {
-                let choice = fieldChoices[.label] ?? .sidecar
-                if choice == .sidecar {
-                    record.label = MetadataConflictDetector.labelSignature(value.sidecar, value.embedded)
-                } else {
-                    record.label = nil
-                }
-            }
-            if let value = conflict.flag {
-                let choice = fieldChoices[.flag] ?? .sidecar
-                if choice == .sidecar {
-                    record.flag = MetadataConflictDetector.flagSignature(value.sidecar, value.embedded)
-                } else {
-                    record.flag = nil
-                }
-            }
-            resolutionsForConflict[conflict.id] = record.rating != nil || record.label != nil || record.flag != nil
-                ? record : nil
-            edits.append((conflict.photo, fields))
-            editConflicts.append(conflict)
-        }
-
-        let failures: [(conflict: MetadataConflict, message: String)]
-        if edits.isEmpty {
-            failures = []
-        } else {
-            let editList = edits
-            let conflictList = editConflicts
-            addressWriting = true
-            defer { addressWriting = false }
-            let store = editStore
-            let raw = await Task.detached(priority: .userInitiated) {
-                store.writeBatch(editList)
-            }.value
-            failures = raw.map { (conflictList[$0.index], $0.message) }
-        }
-        let failedIDs = Set(failures.map(\.conflict.id))
-        let succeeded = pending.filter { !failedIDs.contains($0.id) }
-        for conflict in succeeded {
-            if let record = resolutionsForConflict[conflict.id] {
-                updatedResolutions[conflict.photo.id.path] = record
-            } else {
-                updatedResolutions.removeValue(forKey: conflict.photo.id.path)
-            }
-            if let fieldChoices = choices[conflict.id] {
-                if let value = conflict.rating, let choice = fieldChoices[.rating] {
-                    ratings[conflict.photo.id] = choice == .sidecar ? value.sidecar : value.embedded
-                }
-                if let value = conflict.label, let choice = fieldChoices[.label] {
-                    labels[conflict.photo.id] = choice == .sidecar ? value.sidecar : value.embedded
-                }
-                if let value = conflict.flag, let choice = fieldChoices[.flag] {
-                    let flag = choice == .sidecar ? value.sidecar : value.embedded
-                    flags[conflict.photo.id] = flag == .unflagged ? nil : flag
-                }
-            }
-            syncPriority.insert(conflict.id)
-            conflictsByPhoto.removeValue(forKey: conflict.id)
-            invalidateMetadataRecord(for: conflict.photo)
-        }
-        if !succeeded.isEmpty {
-            workspace.metadataResolutions = updatedResolutions.isEmpty ? nil : updatedResolutions
-            metadataConflicts = conflictsByPhoto.values.sorted {
-                $0.photo.name.localizedStandardCompare($1.photo.name) == .orderedAscending
-            }
-            save()
-            if filter.active || searchActive { updateMatches() }
-            analyticsDirty = true
-            footprintRevision += 1
-            previewRevision += 1
-        }
-        if !failures.isEmpty {
-            let prefix = failures.count == pending.count ? "元数据选择未能应用。" : "部分元数据选择未能应用。"
-            let lines = failures.map { "\($0.conflict.photo.name)：\($0.message)" }
-            throw FileIssue(prefix + "\n" + lines.prefix(4).joined(separator: "\n"))
-        }
-    }
-
     // MARK: - GPX matching and archived tracks
 
     var gpxMatchTargets: [Photo] {
@@ -1005,11 +879,7 @@ final class Library {
                 self.gpsProgress = JobProgress(title: "写入 GPS", done: index, total: entries.count)
                 do {
                     let saved = try await Task.detached(priority: .userInitiated) { () -> GPXWriteItem in
-                        let source = entry.photo.raw ?? entry.photo.preview
-                        let original = SidecarStore.existingURL(for: source).flatMap { try? SidecarStore.read(at: $0) }
-                        let base = original ?? SidecarMetadata(location: entry.fallback.location,
-                            latitude: entry.fallback.latitude, longitude: entry.fallback.longitude)
-                        let previous = try GPXLocationSnapshot(metadata: store.read(entry.photo).applying(to: base))
+                        let previous = GPXLocationSnapshot(metadata: try store.read(entry.photo).applying())
                         let item = GPXWriteItem(photo: entry.photo, location: entry.location, previous: previous)
                         try store.writeGPS(item, includeAltitude: options.writeAltitude)
                         return item
@@ -1299,19 +1169,13 @@ final class Library {
         started = true
         configureLightroom()
         do {
-            let directory = sessionFile.deletingLastPathComponent()
-            let legacyJSON = sessionFile.pathExtension.lowercased() == "json"
-                ? sessionFile
-                : directory.appending(path: "Library.json", directoryHint: .notDirectory)
-            let legacySQLite = directory.appending(path: "Library.sqlite", directoryHint: .notDirectory)
-            workspace = try workspaceDatabase.load(migratingLegacyJSONAt: legacyJSON,
-                                                   migratingLegacySQLiteAt: legacySQLite)
+            workspace = try workspaceDatabase.load()
         } catch {
             issue = "无法读取图库记录。\n\(error.localizedDescription)"
             return
         }
         if sessionFile == Workspace.file {
-            let database = Workspace.databaseFile(for: sessionFile)
+            let database = sessionFile
             Task.detached(priority: .utility) {
                 try? WorkspaceBackup.backupIfNeeded(database: database)
             }
@@ -2186,7 +2050,6 @@ final class Library {
                     readingRatings = false
                     metadataProgress = nil
                     finishImportReads()
-                    presentNewMetadataConflictsIfNeeded()
                     for (id, revision) in positionVersion where positionVersions[id] != revision {
                         coordinates[id.path] = workspace.coordinates?[id.path]
                     }
@@ -2222,15 +2085,13 @@ final class Library {
                 }
                 guard let photo = currentImportPhoto(original) else { continue }
                 let key = photo.preview.path
-                let current = fingerprints[original.id]
-                let edit = edits.isEmpty ? nil : current.flatMap { edits[EditStore.Key(original, inode: $0.file.inode)] }
+                let fingerprint = fingerprints[original.id]
+                let edit = edits.isEmpty ? nil : fingerprint.flatMap { edits[EditStore.Key(original, inode: $0.inode)] }
                 if let edit, !edit.pending.isEmpty { syncPriority.insert(photo.id) }
-                if let fingerprint = current?.file,
+                if let fingerprint,
                    let record = metadataRecords[key],
                    record.fingerprint == fingerprint,
-                   record.sidecarChecked == true,
-                   record.coordinatesChecked == true,
-                   record.sidecarFingerprint == current?.sidecar {
+                   record.coordinatesChecked == true {
                     var record = record
                     if let edit {
                         let values = edit.applying()
@@ -2270,7 +2131,7 @@ final class Library {
                     }
                 } else {
                     misses.append(photo)
-                    if let fingerprint = current?.file { missFingerprints[key] = fingerprint }
+                    if let fingerprint { missFingerprints[key] = fingerprint }
                 }
             }
             if !cachedGroups.isEmpty {
@@ -2297,115 +2158,71 @@ final class Library {
                 guard !chunk.isEmpty else { continue }
                 let batchURLs = chunk.map(\.preview)
                 do {
-                    var batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(batchURLs) }.value
+                    let batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(batchURLs) }.value
                     guard !Task.isCancelled else { return }
-                    for photo in chunk {
-                        let url = photo.id
-                        guard let inode = missFingerprints[url.path]?.inode,
-                              let edit = edits[EditStore.Key(photo, inode: inode)] else { continue }
-                        let address = batch.addresses[url]
-                        let meta = edit.applying(to: SidecarMetadata(location: address?.location,
-                            latitude: address?.latitude, longitude: address?.longitude))
-                        if let rating = meta.rating { batch.ratings[url] = rating }
-                        if edit.values["label"] != nil { batch.labels[url] = meta.colorLabel }
-                        if edit.values["pick"] != nil { batch.flags[url] = meta.flag }
-                        batch.addresses[url] = PhotoAddressStore.Metadata(location: meta.location,
-                            latitude: meta.latitude, longitude: meta.longitude)
-                        if var packet = batch.sidecarMetadata[url] {
-                            if edit.values["rating"] != nil { packet.rating = nil }
-                            if edit.values["label"] != nil { packet.label = nil }
-                            if edit.values["pick"] != nil { packet.pick = nil }
-                            batch.sidecarMetadata[url] = packet
-                        }
-                    }
                     done += chunk.count
                     metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
+                    var wroteRecords = false
                     for photo in chunk {
                         let source = photo.id
                         let current = currentImportPhoto(photo) ?? photo
                         let url = current.id
-                        if let sidecar = batch.sidecarMetadata[source],
-                           let embedded = batch.embedded[source],
-                           let conflict = MetadataConflictDetector.detect(
-                            photo: current, sidecar: sidecar, embedded: embedded,
-                            resolution: workspace.metadataResolutions?[url.path]
-                                ?? workspace.metadataResolutions?[source.path]) {
-                            conflictsByPhoto[url] = conflict
-                        } else {
-                            conflictsByPhoto.removeValue(forKey: url)
-                        }
+                        let inode = missFingerprints[url.path]?.inode ?? missFingerprints[photo.preview.path]?.inode
+                        let edit = inode.flatMap { edits[EditStore.Key(photo, inode: $0)] } ?? CatalogEdit()
+                        let address = batch.addresses[source]
+                        let meta = edit.applying(to: SidecarMetadata(location: address?.location,
+                            latitude: address?.latitude, longitude: address?.longitude))
                         if let capture = batch.captures[source] { captures[url] = capture }
-                        if let rating = batch.ratings[source], !written.contains(url) { ratings[url] = rating }
-                        if labelVersion[source] == labelVersions[source], batch.sidecars.contains(source) || batch.labels[source] != nil {
-                            labels[url] = batch.labels[source]
+                        if !written.contains(url) {
+                            ratings[url] = min(5, max(0, meta.rating ?? 0))
                         }
-                        if flagVersion[source] == flagVersions[source], batch.sidecars.contains(source) || batch.flags[source] != nil {
-                            flags[url] = batch.flags[source] == .unflagged ? nil : batch.flags[source]
+                        if labelVersion[source] == labelVersions[source] {
+                            labels[url] = meta.colorLabel
                         }
-                        guard positionVersions[source] == positionVersion[source] else { continue }
-                        if let meta = batch.addresses[source], let latitude = meta.latitude,
-                           let longitude = meta.longitude,
-                           let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
-                            if coordinates[url.path] != coordinate {
-                                coordinates[url.path] = coordinate
+                        if flagVersion[source] == flagVersions[source] {
+                            let flag = meta.flag == .unflagged ? nil : meta.flag
+                            flags[url] = flag
+                        }
+                        if positionVersions[source] == positionVersion[source] {
+                            if let latitude = meta.latitude, let longitude = meta.longitude,
+                               let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                                if coordinates[url.path] != coordinate {
+                                    coordinates[url.path] = coordinate
+                                    coordinatesChanged = true
+                                }
+                            } else if coordinates.removeValue(forKey: url.path) != nil {
                                 coordinatesChanged = true
                             }
-                        } else if coordinates.removeValue(forKey: url.path) != nil {
-                            coordinatesChanged = true
-                        }
-                        guard batch.sidecars.contains(source) || batch.addresses[source]?.location != nil ||
-                              missFingerprints[source.path].flatMap({ edits[EditStore.Key(photo, inode: $0.inode)]?.values["location"] }) != nil else { continue }
-                        let incoming = batch.addresses[source]?.address
-                        let existing = workspace.addresses?[url.path]
-                        var merged = incoming
-                        if var incoming, let existing, existing.formatted == incoming.formatted {
-                            let sameCoordinates: Bool = {
-                                switch (existing.latitude, existing.longitude, incoming.latitude, incoming.longitude) {
-                                case (nil, nil, nil, nil): return true
-                                case let (a?, b?, c?, d?):
-                                    return abs(a - c) < 0.00001 && abs(b - d) < 0.00001
-                                default: return false
+                            if edit.values["location"] != nil {
+                                let existing = workspace.addresses?[url.path]
+                                var merged: PhotoAddress?
+                                if let location = meta.location, !location.isEmpty {
+                                    merged = PhotoAddress(name: existing?.formatted == location ? existing?.name ?? "" : "",
+                                                          formatted: location, latitude: meta.latitude, longitude: meta.longitude)
                                 }
-                            }()
-                            if sameCoordinates {
-                                incoming.name = existing.name
-                                merged = incoming
+                                if merged != existing {
+                                    if let merged {
+                                        if workspace.addresses == nil { workspace.addresses = [:] }
+                                        workspace.addresses?[url.path] = merged
+                                    } else {
+                                        workspace.addresses?.removeValue(forKey: url.path)
+                                        if workspace.addresses?.isEmpty == true { workspace.addresses = nil }
+                                    }
+                                    addressesChanged = true
+                                }
                             }
-                        }
-                        if merged != existing {
-                            if let merged {
-                                if workspace.addresses == nil { workspace.addresses = [:] }
-                                workspace.addresses?[url.path] = merged
-                            } else {
-                                workspace.addresses?.removeValue(forKey: url.path)
-                                if workspace.addresses?.isEmpty == true { workspace.addresses = nil }
-                            }
-                            addressesChanged = true
-                        }
-                    }
-                    metadataConflicts = conflictsByPhoto.values.sorted {
-                        $0.photo.name.localizedStandardCompare($1.photo.name) == .orderedAscending
-                    }
-                    var wroteRecords = false
-                    for photo in chunk {
-                        guard let url = currentImportPhoto(photo)?.id else { continue }
-                        if conflictsByPhoto[url] != nil {
-                            if metadataRecords.removeValue(forKey: url.path) != nil { wroteRecords = true }
-                            continue
                         }
                         guard pending[photo.id] == nil, !written.contains(photo.id),
                               pendingLabels[photo.id] == nil, pendingFlags[photo.id] == nil,
                               labelVersion[photo.id] == labelVersions[photo.id],
                               flagVersion[photo.id] == flagVersions[photo.id],
                               positionVersion[photo.id] == positionVersions[photo.id],
-                              let fingerprint = missFingerprints[photo.preview.path],
-                              let capture = batch.captures[photo.id],
+                              let fingerprint = missFingerprints[photo.preview.path] ?? missFingerprints[source.path],
+                              let capture = batch.captures[source],
                               let rating = ratings[url] else { continue }
-                        let meta = batch.addresses[photo.id]
                         metadataRecords[url.path] = MetadataRecord(fingerprint: fingerprint, rating: rating,
-                            capture: capture, label: labels[url], flag: flags[url], sidecarChecked: true,
-                            sidecarFingerprint: fingerprints[photo.id]?.sidecar,
-                            latitude: meta?.latitude, longitude: meta?.longitude,
+                            capture: capture, label: labels[url], flag: flags[url],
+                            latitude: meta.latitude, longitude: meta.longitude,
                             coordinatesChecked: true)
                         wroteRecords = true
                     }
@@ -2417,13 +2234,6 @@ final class Library {
                 }
             }
         }
-    }
-
-    private func presentNewMetadataConflictsIfNeeded() {
-        let fresh = metadataConflicts.filter { !presentedConflictSignatures.contains($0.signature) }
-        guard !fresh.isEmpty else { return }
-        for item in fresh { presentedConflictSignatures.insert(item.signature) }
-        if !showMetadataConflicts { showMetadataConflicts = true }
     }
 
     private func apply(_ record: MetadataRecord, to photo: Photo,

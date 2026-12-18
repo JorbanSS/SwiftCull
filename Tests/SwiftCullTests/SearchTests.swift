@@ -209,7 +209,7 @@ private func waitUntilSettled(_ library: Library) async throws {
 
 @MainActor
 private func makeLibrary(root: URL) throws -> Library {
-    let state = root.appending(path: ".state/Library.json")
+    let state = root.appending(path: ".state/Edits.sqlite")
     let cache = DiskCache(root: root.appending(path: ".cache"))
     let store = SearchIndexStore(root: root.appending(path: ".index"))
     return Library(sessionFile: state, disk: cache, indexStore: store)
@@ -431,7 +431,7 @@ private func makeLibrary(root: URL) throws -> Library {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     try testJPEG(root.appending(path: "a.jpg"))
     try testJPEG(root.appending(path: "b.jpg"))
-    let state = root.appending(path: ".state/Library.json")
+    let state = root.appending(path: ".state/Edits.sqlite")
     let store = SearchIndexStore(root: root.appending(path: ".index"))
     let library = Library(sessionFile: state, disk: DiskCache(root: root.appending(path: ".cache")), indexStore: store)
     defer { library.finish() }

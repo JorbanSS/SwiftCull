@@ -231,7 +231,7 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let photo = Photo(preview: fixture.url)
     let originalHash = try FileHash.sha256(fixture.url)
-    let store = EditStore(session: fixture.directory.appending(path: ".state/Library.json"))
+    let store = EditStore(session: fixture.directory.appending(path: ".state/Edits.sqlite"))
     try store.write(["rating": "4"], to: photo)
 
     let location = GPXMatchLocation(
@@ -298,7 +298,7 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
         "-OffsetTimeOriginal=+00:00"
     ], files: [fixture.url])
     let originalHash = try FileHash.sha256(fixture.url)
-    let session = fixture.directory.appending(path: ".state/Library.json")
+    let session = fixture.directory.appending(path: ".state/Edits.sqlite")
     let library = Library(sessionFile: session,
                           disk: DiskCache(root: fixture.directory.appending(path: ".cache", directoryHint: .isDirectory)),
                           cardHistoryURL: fixture.directory.appending(path: ".state/CardHistory.json"))
@@ -354,7 +354,7 @@ private func temporaryJPEG() throws -> (directory: URL, url: URL) {
     let fixture = try temporaryJPEG()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let photo = Photo(preview: fixture.url)
-    let session = fixture.directory.appending(path: ".state/Library.json")
+    let session = fixture.directory.appending(path: ".state/Edits.sqlite")
     try EditStore(session: session).write(["gps": "25,119"], to: photo)
     let library = Library(sessionFile: session,
                           disk: DiskCache(root: fixture.directory.appending(path: ".cache", directoryHint: .isDirectory)),

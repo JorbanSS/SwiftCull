@@ -11,7 +11,7 @@ private struct SyncFixture {
     var response: URL { root.appending(path: "Lightroom/response.tsv") }
 
     init() throws {
-        store = EditStore(session: root.appending(path: "Library.json"))
+        store = EditStore(session: root.appending(path: "Edits.sqlite"))
         bridge = LightroomBridge(store: store)
         photo = Photo(preview: root.appending(path: "源%.JPG"), raw: root.appending(path: "源%.NEF"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -74,7 +74,7 @@ private struct SyncFixture {
     _ = try await f.tick()
     try f.reply("0\t=2\t=Green\t=1\t=\t=\t=\n1\t=5\t=\t=0\t=\t=\t=\n")
     await #expect(throws: (any Error).self) { try await f.tick() }
-    let reopened = EditStore(session: f.root.appending(path: "Library.json"))
+    let reopened = EditStore(session: f.root.appending(path: "Edits.sqlite"))
     let edit = try reopened.read(f.photo)
     #expect(edit.pending == ["pick"] && edit.values == ["pick": "1"])
     let discarded = try RecycleBin.discard(f.photo)

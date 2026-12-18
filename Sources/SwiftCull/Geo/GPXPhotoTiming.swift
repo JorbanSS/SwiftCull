@@ -6,28 +6,19 @@ struct GPXPhotoInfo: Equatable, Sendable {
     var existingLocation: String?
 }
 
-/// Reads capture wall time, camera UTC offset and existing GPS from embedded metadata/sidecars
-/// with a single ExifTool pass. Runs off the main actor.
+/// Reads capture wall time, camera UTC offset and embedded GPS with a single ExifTool
+/// pass. Runs off the main actor.
 enum GPXPhotoTimingReader {
     static func read(_ photos: [Photo]) throws -> [URL: GPXPhotoInfo] {
         guard !photos.isEmpty else { return [:] }
-        var sidecarByFile: [URL: URL] = [:]
-        for photo in photos {
-            if let sidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview) {
-                sidecarByFile[photo.preview] = sidecar
-            }
-        }
-        let sidecarFiles = Array(Set(sidecarByFile.values))
         let files = photos.map(\.preview)
-        let query = files + sidecarFiles
         let fields = [
             "-ExifIFD:DateTimeOriginal", "-ExifIFD:SubSecTimeOriginal", "-ExifIFD:OffsetTimeOriginal",
             "-ExifIFD:CreateDate", "-ExifIFD:SubSecTimeDigitized", "-ExifIFD:OffsetTimeDigitized",
             "-ExifIFD:OffsetTime", "-IFD0:ModifyDate",
-            "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef",
-            "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude", "-XMP-iptcCore:Location"
+            "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef"
         ]
-        let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields, files: query, allowPartial: true)
+        let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields, files: files, allowPartial: true)
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw FileIssue("无法解析拍摄时间与位置。")
         }
@@ -39,8 +30,6 @@ enum GPXPhotoTimingReader {
         var result: [URL: GPXPhotoInfo] = [:]
         for photo in photos {
             let row = rowByPath[photo.preview.path]
-            let sidecarRow = sidecarByFile[photo.preview].flatMap { rowByPath[$0.path] }
-            let sidecar = sidecarRow.flatMap { $0["Error"] == nil ? SidecarStore.parse(row: $0) : nil }
 
             var wall: GPXWallTime?
             if let row, row["Error"] == nil {
@@ -59,20 +48,13 @@ enum GPXPhotoTimingReader {
             }
 
             var existing: PhotoCoordinate?
-            var location: String?
-            if let sidecar {
-                if let latitude = sidecar.latitude, let longitude = sidecar.longitude {
-                    existing = PhotoCoordinate(latitude: latitude, longitude: longitude)
-                }
-                location = sidecar.location
-            } else if let row, row["Error"] == nil {
+            if let row, row["Error"] == nil {
                 let embedded = RatingStore.address(from: row)
                 if let latitude = embedded.latitude, let longitude = embedded.longitude {
                     existing = PhotoCoordinate(latitude: latitude, longitude: longitude)
                 }
-                location = embedded.location
             }
-            result[photo.id] = GPXPhotoInfo(wallTime: wall, existing: existing, existingLocation: location)
+            result[photo.id] = GPXPhotoInfo(wallTime: wall, existing: existing, existingLocation: nil)
         }
         return result
     }

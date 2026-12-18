@@ -11,15 +11,12 @@ struct FileFingerprint: Codable, Equatable, Sendable {
     }
 
     @concurrent
-    static func readBatch(_ photos: [Photo]) async -> [URL: (file: Self, sidecar: Self?)] {
-        var result: [URL: (file: Self, sidecar: Self?)] = [:]
+    static func readBatch(_ photos: [Photo]) async -> [URL: Self] {
+        var result: [URL: Self] = [:]
         result.reserveCapacity(photos.count)
         for photo in photos {
             if Task.isCancelled { break }
-            if let fingerprint = read(photo.preview) {
-                let sidecar = SidecarStore.existingURL(for: photo.raw ?? photo.preview)
-                result[photo.id] = (fingerprint, sidecar.flatMap(read))
-            }
+            if let fingerprint = read(photo.preview) { result[photo.id] = fingerprint }
         }
         return result
     }
@@ -40,8 +37,6 @@ struct MetadataRecord: Codable, Sendable {
     var capture: PhotoFilter.Capture
     var label: PhotoColorLabel? = nil
     var flag: PhotoFlag? = nil
-    var sidecarChecked: Bool? = nil
-    var sidecarFingerprint: FileFingerprint? = nil
     var burstID: URL? = nil
     var latitude: Double? = nil
     var longitude: Double? = nil

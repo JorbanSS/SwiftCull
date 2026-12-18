@@ -90,7 +90,6 @@ final class CardTransfer {
     private(set) var days: Set<String> = []
     private(set) var cameraEntries: [CameraSession.Entry] = []
     @ObservationIgnored private var catalog = Catalog()
-    @ObservationIgnored private var ratings: [URL: Int] = [:]
     @ObservationIgnored private var captures: [URL: PhotoFilter.Capture] = [:]
     @ObservationIgnored private var fileEntries: [URL: [(name: String, size: Int64)]] = [:]
     @ObservationIgnored private let ledgerFile: URL?
@@ -270,7 +269,7 @@ final class CardTransfer {
         sourceLabel = name.isEmpty ? "存储卡" : name
         result = nil
         catalog = Catalog()
-        captures = [:]; ratings = [:]; fileEntries = [:]
+        captures = [:]; fileEntries = [:]
         cameras = []; lenses = []; days = []
         filter = PhotoFilter()
         onlyNew = true
@@ -302,7 +301,6 @@ final class CardTransfer {
                     progress = JobProgress(title: "读取拍摄信息", done: start, total: photos.count)
                     let batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(files) }.value
                     try Task.checkCancellation()
-                    ratings.merge(batch.ratings) { _, new in new }
                     captures.merge(batch.captures) { _, new in new }
                     progress = JobProgress(title: "读取拍摄信息", done: end, total: photos.count)
                 }
@@ -351,7 +349,7 @@ final class CardTransfer {
         sourceIdentity = "camera:\(cameraID)"
         sourceSignature = nil
         catalog = Catalog()
-        captures = [:]; ratings = [:]; fileEntries = [:]
+        captures = [:]; fileEntries = [:]
         cameraEntries = []; cameraMatches = []; matches = []
         cameraThumbnails.removeAllObjects()
         cameras = []; lenses = []; days = []
@@ -426,7 +424,7 @@ final class CardTransfer {
             matches = []
             bytes = cameraMatches.reduce(0) { $0 + $1.bytes }
         } else {
-            let all = filter.active ? catalog.photos.filter { filter.matches(captures[$0.id], stars: ratings[$0.id]) } : catalog.photos
+            let all = filter.active ? catalog.photos.filter { filter.matches(captures[$0.id], stars: 0) } : catalog.photos
             if onlyNew {
                 let fresh = all.filter { !ledger.contains(all: fingerprints(for: $0, captures: captures)) }
                 skippedCopied = all.count - fresh.count

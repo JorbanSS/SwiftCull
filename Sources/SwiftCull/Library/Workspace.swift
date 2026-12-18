@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 /// Small, durable browsing state. Edits.sqlite holds durable metadata overrides.
-/// Persisted in `Edits.sqlite` alongside edits and collections; legacy JSON / SQLite files are imported automatically.
+/// Persisted in `Edits.sqlite` alongside edits and collections.
 struct Workspace: Codable, Equatable, Sendable {
     struct Folder: Codable, Identifiable, Equatable, Sendable {
         let url: URL
@@ -33,8 +33,6 @@ struct Workspace: Codable, Equatable, Sendable {
     }
     var transforms: [String: PhotoTransform]?
     var addresses: [String: PhotoAddress]?
-    /// Acknowledged choices for sidecar vs embedded rating/label/flag conflicts, keyed by photo path.
-    var metadataResolutions: [String: MetadataResolution]?
     /// Last known GPS coordinate per photo path, kept in the workspace so the footprint map opens instantly.
     var coordinates: [String: PhotoCoordinate]?
     /// Reverse geocoding cache keyed by the ~100 m coordinate grid.
@@ -103,32 +101,16 @@ struct Workspace: Codable, Equatable, Sendable {
     static let supportDirectory = URL.applicationSupportDirectory.appending(path: appDirectory, directoryHint: .isDirectory)
     /// One durable application database for edits, workspace state and collections.
     static let file = supportDirectory.appending(path: "Edits.sqlite", directoryHint: .notDirectory)
-    static let legacyFile = supportDirectory.appending(path: "Library.json", directoryHint: .notDirectory)
-
-    /// Resolve the shared durable database path for a session anchor.
-    /// Tests and legacy callers pass `.../Library.json`; production passes `.../Edits.sqlite`.
-    static func databaseFile(for session: URL) -> URL {
-        if session.lastPathComponent == "Edits.sqlite" { return session }
-        if session.pathExtension.lowercased() == "json" {
-            return session.deletingLastPathComponent().appending(path: "Edits.sqlite", directoryHint: .notDirectory)
-        }
-        return session
-    }
 
     static func read(from url: URL) throws -> Workspace {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: url.path), !WorkspaceDatabase.isSQLite(url) {
-            return try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: url))
-        }
-        let databaseURL = databaseFile(for: url)
-        guard fm.fileExists(atPath: databaseURL.path), WorkspaceDatabase.isSQLite(databaseURL) else {
+        guard FileManager.default.fileExists(atPath: url.path), WorkspaceDatabase.isSQLite(url) else {
             return Workspace()
         }
-        return try WorkspaceDatabase(file: databaseURL).loadExisting()
+        return try WorkspaceDatabase(file: url).loadExisting()
     }
 
     func save(to url: URL) throws {
-        try WorkspaceDatabase(file: Self.databaseFile(for: url)).overwrite(self)
+        try WorkspaceDatabase(file: url).overwrite(self)
     }
 }
 
@@ -143,63 +125,22 @@ final class WorkspaceDatabase: @unchecked Sendable {
         self.file = file
     }
 
-    func load(migratingLegacyJSONAt legacyJSON: URL? = nil,
-              migratingLegacySQLiteAt legacySQLite: URL? = nil) throws -> Workspace {
+    func load() throws -> Workspace {
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default
-        if !fm.fileExists(atPath: file.path) || !Self.isSQLite(file) {
+        guard fm.fileExists(atPath: file.path) else {
             closeConnection()
+            lastSaved = nil
+            return Workspace()
         }
-        if fm.fileExists(atPath: file.path) {
-            if Self.isSQLite(file) {
-                let loaded = try readFromDatabase()
-                if loaded != Workspace() {
-                    lastSaved = loaded
-                    return loaded
-                }
-                if let migrated = try loadLegacyWorkspace(jsonURL: legacyJSON, sqliteURL: legacySQLite) {
-                    try writeFull(migrated)
-                    lastSaved = migrated
-                    return migrated
-                }
-                lastSaved = loaded
-                return loaded
-            }
-            // An explicit database path may still contain the old JSON format.
-            let data = try Data(contentsOf: file)
-            let decoded = try JSONDecoder().decode(Workspace.self, from: data)
-            try migrateSamePathFile()
-            try writeFull(decoded)
-            lastSaved = decoded
-            return decoded
+        guard Self.isSQLite(file) else {
+            closeConnection()
+            throw FileIssue("图库数据库格式不受支持。")
         }
-        if let migrated = try loadLegacyWorkspace(jsonURL: legacyJSON, sqliteURL: legacySQLite) {
-            try writeFull(migrated)
-            lastSaved = migrated
-            return migrated
-        }
-        return Workspace()
-    }
-
-    private func loadLegacyWorkspace(jsonURL: URL?, sqliteURL: URL?) throws -> Workspace? {
-        let fm = FileManager.default
-        if let sqliteURL, sqliteURL.standardizedFileURL != file.standardizedFileURL,
-           fm.fileExists(atPath: sqliteURL.path), Self.isSQLite(sqliteURL) {
-            let legacy = WorkspaceDatabase(file: sqliteURL)
-            if let loaded = try? legacy.loadExisting(), loaded != Workspace() {
-                backupLegacyFile(sqliteURL)
-                if let jsonURL, fm.fileExists(atPath: jsonURL.path) { backupLegacyFile(jsonURL) }
-                return loaded
-            }
-        }
-        if let jsonURL, fm.fileExists(atPath: jsonURL.path), !Self.isSQLite(jsonURL),
-           let data = try? Data(contentsOf: jsonURL),
-           let decoded = try? JSONDecoder().decode(Workspace.self, from: data) {
-            backupLegacyFile(jsonURL)
-            return decoded
-        }
-        return nil
+        let loaded = try readFromDatabase()
+        lastSaved = loaded
+        return loaded
     }
 
     func loadExisting() throws -> Workspace {
@@ -213,12 +154,7 @@ final class WorkspaceDatabase: @unchecked Sendable {
     func overwrite(_ workspace: Workspace) throws {
         lock.lock()
         defer { lock.unlock() }
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: file.path) {
-            closeConnection()
-        } else if !Self.isSQLite(file) {
-            try migrateSamePathFile()
-        }
+        try validateExistingFile()
         try writeFull(workspace)
         lastSaved = workspace
     }
@@ -227,12 +163,7 @@ final class WorkspaceDatabase: @unchecked Sendable {
     func savePosition(_ position: Workspace.Position, scope: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: file.path) {
-            closeConnection()
-        } else if !Self.isSQLite(file) {
-            try migrateSamePathFile()
-        }
+        try validateExistingFile()
         let db = try currentConnection()
         try db.execute("BEGIN IMMEDIATE")
         do {
@@ -256,36 +187,23 @@ final class WorkspaceDatabase: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let lastSaved, lastSaved == workspace { return }
+        try validateExistingFile()
         let fm = FileManager.default
-        if !fm.fileExists(atPath: file.path) {
-            closeConnection()
-        } else if !Self.isSQLite(file) {
-            try migrateSamePathFile()
-        }
-        let previous: Workspace?
-        if fm.fileExists(atPath: file.path) {
-            previous = lastSaved
-        } else {
-            previous = nil
-        }
+        let previous: Workspace? = fm.fileExists(atPath: file.path) ? lastSaved : nil
         try writeDiff(from: previous, to: workspace)
         lastSaved = workspace
     }
 
-    private func migrateSamePathFile() throws {
-        closeConnection()
+    private func validateExistingFile() throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: file.path) else { return }
-        let backup = URL(fileURLWithPath: file.path + ".migrated")
-        if fm.fileExists(atPath: backup.path) { try? fm.removeItem(at: backup) }
-        try fm.moveItem(at: file, to: backup)
-    }
-
-    private func backupLegacyFile(_ url: URL) {
-        let fm = FileManager.default
-        let backup = URL(fileURLWithPath: url.path + ".migrated")
-        if fm.fileExists(atPath: backup.path) { try? fm.removeItem(at: backup) }
-        try? fm.moveItem(at: url, to: backup)
+        guard fm.fileExists(atPath: file.path) else {
+            closeConnection()
+            return
+        }
+        guard Self.isSQLite(file) else {
+            closeConnection()
+            throw FileIssue("图库数据库格式不受支持。")
+        }
     }
 
     static func isSQLite(_ url: URL) -> Bool {
@@ -398,17 +316,6 @@ final class WorkspaceDatabase: @unchecked Sendable {
             geocode[key] = value
         }
         workspace.geocodeCache = geocode.isEmpty ? nil : geocode
-
-        var resolutions: [String: MetadataResolution] = [:]
-        let resolutionRows = try db.prepare("SELECT path, rating, label, flag FROM metadata_resolutions")
-        defer { sqlite3_finalize(resolutionRows) }
-        while try db.row(resolutionRows) {
-            guard let path = text(resolutionRows, 0) else { continue }
-            resolutions[path] = MetadataResolution(rating: text(resolutionRows, 1),
-                                                   label: text(resolutionRows, 2),
-                                                   flag: text(resolutionRows, 3))
-        }
-        workspace.metadataResolutions = resolutions.isEmpty ? nil : resolutions
         return workspace
     }
 
@@ -517,15 +424,6 @@ final class WorkspaceDatabase: @unchecked Sendable {
                           try db.run("INSERT OR REPLACE INTO geocode_cache(key, value) VALUES(?, ?)",
                                      [.text(key), .text(value)])
                       })
-        try syncKeyed(db, table: "metadata_resolutions",
-                      old: old?.metadataResolutions, new: new.metadataResolutions,
-                      full: old == nil,
-                      deleteSQL: "DELETE FROM metadata_resolutions WHERE path = ?",
-                      deleteKey: { [.text($0)] },
-                      upsert: { key, value in
-                          try db.run("INSERT OR REPLACE INTO metadata_resolutions(path, rating, label, flag) VALUES(?, ?, ?, ?)",
-                                     [.text(key), .text(value.rating), .text(value.label), .text(value.flag)])
-                      })
     }
 
     private func syncKeyed<Value: Equatable>(_ db: Connection, table: String,
@@ -556,7 +454,7 @@ final class WorkspaceDatabase: @unchecked Sendable {
     final class Connection {
         static let tables = ["folders", "app_state", "excluded_folders", "lightroom_folders",
                              "folder_positions", "photo_transforms", "photo_addresses",
-                             "photo_coordinates", "geocode_cache", "metadata_resolutions"]
+                             "photo_coordinates", "geocode_cache"]
         enum Value {
             case text(String?)
             case int(Int)
@@ -589,10 +487,10 @@ final class WorkspaceDatabase: @unchecked Sendable {
                 try Self.exec(raw, "CREATE TABLE IF NOT EXISTS photo_addresses(path TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, formatted TEXT NOT NULL, latitude REAL, longitude REAL)")
                 try Self.exec(raw, "CREATE TABLE IF NOT EXISTS photo_coordinates(path TEXT PRIMARY KEY NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL)")
                 try Self.exec(raw, "CREATE TABLE IF NOT EXISTS geocode_cache(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-                try Self.exec(raw, "CREATE TABLE IF NOT EXISTS metadata_resolutions(path TEXT PRIMARY KEY NOT NULL, rating TEXT, label TEXT, flag TEXT)")
-                if SQLiteSupport.userVersion(raw) < 1 {
-                    // Version 1 is the initial schema; future column changes migrate here.
-                    SQLiteSupport.setUserVersion(raw, 1)
+                if SQLiteSupport.userVersion(raw) < 2 {
+                    // Version 2 removes the legacy metadata-conflict table.
+                    try Self.exec(raw, "DROP TABLE IF EXISTS metadata_resolutions")
+                    SQLiteSupport.setUserVersion(raw, 2)
                 }
             } catch {
                 sqlite3_close(raw)

@@ -230,7 +230,7 @@ private func fixedDateForSemanticTests(_ year: Int, _ month: Int, _ day: Int, ca
         try #require(CGImageDestinationFinalize(destination))
     }
 
-    let library = Library(sessionFile: root.appending(path: "Library.json"),
+    let library = Library(sessionFile: root.appending(path: "Edits.sqlite"),
                           disk: DiskCache(root: root.appending(path: "cache")),
                           indexStore: SearchIndexStore(root: root.appending(path: "index")),
                           semantic: manager)

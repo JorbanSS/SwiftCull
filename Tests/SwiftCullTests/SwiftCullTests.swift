@@ -13,7 +13,7 @@ private struct Fixture {
     var store: EditStore { EditStore(session: session) }
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(path: "SwiftCull-\(UUID())", directoryHint: .isDirectory)
     init() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false) }
-    var session: URL { root.appending(path: ".state/Library.json") }
+    var session: URL { root.appending(path: ".state/Edits.sqlite") }
     var cardHistory: URL { root.appending(path: ".state/CardHistory.json") }
     var cacheRoot: URL { root.appending(path: ".cache", directoryHint: .isDirectory) }
     @MainActor func library() -> Library {
@@ -715,7 +715,7 @@ private func settle(_ library: Library) async throws {
     #expect(cached.info?.shutter == preview.info?.shutter)
     #expect(cached.histogram?.channels == preview.histogram?.channels)
     reopened.finish()
-    let state = try Data(contentsOf: Workspace.databaseFile(for: f.session))
+    let state = try Data(contentsOf: f.session)
     let extra = f.cacheRoot.appending(path: "Thumbnails/unrelated.txt")
     try Data("keep".utf8).write(to: extra)
     let remaining = try await reopened.cache.clear([.thumbnails])
@@ -727,7 +727,7 @@ private func settle(_ library: Library) async throws {
     #expect(empty == [.thumbnails: 0, .previews: 0])
     #expect(try Data(contentsOf: extra) == Data("keep".utf8))
     #expect(try Data(contentsOf: file) == original)
-    #expect(try Data(contentsOf: Workspace.databaseFile(for: f.session)) == state)
+    #expect(try Data(contentsOf: f.session) == state)
     #expect(try f.store.read(Photo(preview: file)).applying().rating == 4)
 }
 
@@ -907,8 +907,10 @@ private func settle(_ library: Library) async throws {
     _ = try f.jpeg("1.jpg")
     let second = try f.jpeg("2.jpg")
     let third = try f.jpeg("3.jpg")
-    _ = try PhotoMetadata.run(["-overwrite_original", "-Model=Test Camera", "-LensModel=Test Lens",
-                               "-IFD0:Rating=4"], files: [second, third])
+    _ = try PhotoMetadata.run(["-overwrite_original", "-Model=Test Camera", "-LensModel=Test Lens"],
+                               files: [second, third])
+    try f.store.write(["rating": "4"], to: Photo(preview: second))
+    try f.store.write(["rating": "4"], to: Photo(preview: third))
     let model = f.library()
     defer { model.finish() }
     model.open(f.root, recursive: false)
@@ -1153,9 +1155,6 @@ private func settle(_ library: Library) async throws {
     let restored = try Workspace.read(from: f.session)
     #expect(restored.addresses?[photo.path] == address)
 
-    let legacy = #"{"folders":[],"active":null,"positions":{}}"#
-    try Data(legacy.utf8).write(to: f.session)
-    #expect(try Workspace.read(from: f.session).addresses == nil)
 }
 
 @Test @MainActor func batchAddressLifecycle() async throws {
@@ -2070,7 +2069,7 @@ private func settle(_ library: Library) async throws {
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
 
-@Test @MainActor func libraryReadsExternalSidecarMetadata() async throws {
+@Test @MainActor func libraryIgnoresLegacySidecarMetadata() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let jpg = try f.jpeg("a.jpg")
@@ -2084,91 +2083,22 @@ private func settle(_ library: Library) async throws {
         "-XMP-iptcCore:Location=测试地址", "-XMP-exif:GPSLatitude=24.438",
         "-XMP-exif:GPSLongitude=118.096"
     ], files: [sidecar])
+    let originalSidecar = try Data(contentsOf: sidecar)
     let library = f.library()
     defer { library.finish() }
     library.open(f.root, recursive: false)
     try await settle(library)
     while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(library.ratings[jpg] == 3)
-    #expect(library.labels[jpg] == .green)
-    #expect(library.flags[jpg] == .rejected)
+    #expect((library.ratings[jpg] ?? 0) == 0)
+    #expect(library.labels[jpg] == nil)
+    #expect(library.flags[jpg] == nil)
     let photo = try #require(library.photos.first)
-    #expect(library.address(for: photo)?.formatted == "测试地址")
-    #expect(abs((library.address(for: photo)?.latitude ?? 0) - 24.438) < 0.00001)
+    #expect(library.address(for: photo) == nil)
+    #expect(library.coordinate(for: photo) == nil)
+    #expect(try Data(contentsOf: sidecar) == originalSidecar)
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
-
-
-@Test @MainActor func startupReadsLegacyEmbeddedMetadataWithoutCreatingSidecar() async throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let jpg = try f.jpeg("legacy.jpg")
-    let raw = try f.copy("DNG.dng", as: "legacy.dng")
-    _ = try PhotoMetadata.run([
-        "-overwrite_original", "-IFD0:Rating=4", "-XMP-xmp:Rating=4",
-        "-XMP-xmp:Label=Blue", "-XMP-xmpDM:pick=1", "-XMP-iptcCore:Location=旧地址",
-        "-XMP-exif:GPSLatitude=24.438", "-XMP-exif:GPSLongitude=118.096"
-    ], files: [jpg])
-    let originalJPG = try Data(contentsOf: jpg)
-    let originalRAW = try Data(contentsOf: raw)
-    let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
-    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
-
-    let library = f.library()
-    defer { library.finish() }
-    library.open(f.root, recursive: false)
-    try await settle(library)
-    while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
-
-    #expect(!FileManager.default.fileExists(atPath: sidecar.path))
-    #expect(abs((library.coordinate(for: Photo(preview: jpg))?.latitude ?? 0) - 24.438) < 0.00001)
-    #expect(library.ratings[jpg] == 4)
-    #expect(library.labels[jpg] == .blue)
-    #expect(library.flags[jpg] == .picked)
-    let photo = try #require(library.photos.first)
-    #expect(library.address(for: photo)?.formatted == "旧地址")
-    #expect(try Data(contentsOf: jpg) == originalJPG)
-    #expect(try Data(contentsOf: raw) == originalRAW)
-}
-
-@Test @MainActor func startupMergesLegacyMetadataWithoutChangingExternalSidecar() async throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let jpg = try f.jpeg("merge.jpg")
-    let raw = try f.copy("DNG.dng", as: "merge.dng")
-    _ = try PhotoMetadata.run([
-        "-overwrite_original", "-IFD0:Rating=3", "-XMP-xmp:Rating=3",
-        "-XMP-xmp:Label=Blue", "-XMP-iptcCore:Location=旧内嵌地址",
-        "-XMP-exif:GPSLatitude=24.438", "-XMP-exif:GPSLongitude=118.096"
-    ], files: [jpg])
-    let originalJPG = try Data(contentsOf: jpg)
-    let originalRAW = try Data(contentsOf: raw)
-    let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
-    // Merge the embedded address for display without rewriting the external packet.
-    _ = try PhotoMetadata.run([
-        "-overwrite_original", "-XMP-xmp:Rating=5", "-XMP-xmp:Label=Red"
-    ], files: [sidecar])
-
-    let library = f.library()
-    defer { library.finish() }
-    library.open(f.root, recursive: false)
-    try await settle(library)
-    while library.readingRatings { try await Task.sleep(for: .milliseconds(10)) }
-
-    let meta = try SidecarStore.read(at: sidecar)
-    #expect(meta.rating == 5)
-    #expect(meta.colorLabel == .red)
-    #expect(meta.location == nil && meta.latitude == nil && meta.longitude == nil)
-    #expect(abs((library.coordinate(for: Photo(preview: jpg))?.longitude ?? 0) - 118.096) < 0.00001)
-    #expect(library.ratings[jpg] == 5)
-    #expect(library.labels[jpg] == PhotoColorLabel.red)
-    let photo = try #require(library.photos.first)
-    #expect(library.address(for: photo)?.formatted == "旧内嵌地址")
-    #expect(try Data(contentsOf: jpg) == originalJPG)
-    #expect(try Data(contentsOf: raw) == originalRAW)
-}
-
 
 @Test func catalogUsesLightroomCompatibleFlagsAndLabels() throws {
     let f = try Fixture()
@@ -2190,19 +2120,6 @@ private func settle(_ library: Library) async throws {
     #expect(try Data(contentsOf: jpg) == originalJPG)
     #expect(try Data(contentsOf: raw) == originalRAW)
 }
-
-@Test func sidecarReadsRejectedRatingAsFlag() throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let jpg = try f.jpeg("rejected.jpg")
-    let photo = Photo(preview: jpg)
-    let sidecar = SidecarStore.url(for: photo)
-    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=-1"], files: [sidecar])
-    #expect(try SidecarStore.read(at: sidecar).flag == .rejected)
-    let batch = try RatingStore.readBatch([jpg])
-    #expect(batch.flags[jpg] == .rejected && batch.ratings[jpg] == 0)
-}
-
 
 @Test @MainActor func colorLabelLightroomShortcutsAndToggle() async throws {
     #expect(PhotoColorLabel.shortcutOrder.map(\.shortcutKey) == ["6", "7", "8", "9"])
@@ -2269,91 +2186,6 @@ private func settle(_ library: Library) async throws {
     let firstMeta = try f.store.read(photos[0]).applying()
     #expect(firstMeta.rating == 4 && firstMeta.location == address.formatted)
     #expect(throws: (any Error).self) { try f.store.read(bad) }
-}
-
-@Test @MainActor func metadataConflictRequiresUserChoiceAndPersistsResolution() async throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let jpg = try f.jpeg("conflict.jpg")
-    let same = try f.jpeg("same.jpg")
-    _ = try PhotoMetadata.run([
-        "-overwrite_original", "-IFD0:Rating=2", "-XMP-xmp:Rating=2",
-        "-XMP-xmp:Label=Blue", "-XMP-xmpDM:pick=1"
-    ], files: [jpg])
-    let sidecar = jpg.deletingPathExtension().appendingPathExtension("xmp")
-    _ = try PhotoMetadata.run([
-        "-overwrite_original", "-XMP-xmp:Rating=5", "-XMP-xmp:Label=Red",
-        "-XMP-xmpDM:pick=-1"
-    ], files: [sidecar])
-    _ = try PhotoMetadata.run(["-overwrite_original", "-IFD0:Rating=3"], files: [same])
-    let sameSidecar = same.deletingPathExtension().appendingPathExtension("xmp")
-    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=3"], files: [sameSidecar])
-
-    let library = f.library()
-    defer { library.finish() }
-    library.open(f.root, recursive: false)
-    try await settle(library)
-    let deadline = ContinuousClock.now + .seconds(10)
-    while library.readingRatings {
-        try #require(ContinuousClock.now < deadline)
-        try await Task.sleep(for: .milliseconds(10))
-    }
-
-    let conflict = try #require(library.metadataConflicts.first(where: { $0.photo.id == jpg }))
-    #expect(library.metadataConflicts.count == 1)
-    #expect(conflict.rating == MetadataConflictValue(sidecar: 5, embedded: 2))
-    #expect(conflict.label == MetadataConflictValue(sidecar: .red, embedded: .blue))
-    #expect(conflict.flag == MetadataConflictValue(sidecar: .rejected, embedded: .picked))
-    #expect(library.showMetadataConflicts)
-    #expect(library.ratings[jpg] == 5 && library.labels[jpg] == .red && library.flags[jpg] == .rejected)
-
-    try await library.resolveMetadataConflicts([
-        jpg: [.rating: .sidecar, .label: .embedded, .flag: .embedded]
-    ])
-    #expect(library.metadataConflicts.isEmpty)
-    #expect(library.ratings[jpg] == 5 && library.labels[jpg] == .blue && library.flags[jpg] == .picked)
-    #expect(library.workspace.metadataResolutions?[jpg.path]?.rating != nil)
-    #expect(library.workspace.metadataResolutions?[jpg.path]?.label == nil)
-    #expect(library.workspace.metadataResolutions?[jpg.path]?.flag == nil)
-    let resolved = try f.store.read(Photo(preview: jpg)).applying()
-    #expect(try SidecarStore.read(at: sidecar).colorLabel == .red)
-    #expect(resolved.rating == 5 && resolved.colorLabel == .blue && resolved.flag == .picked)
-
-    library.finish()
-    let reopened = f.library()
-    defer { reopened.finish() }
-    reopened.start(arguments: [])
-    try await settle(reopened)
-    while reopened.readingRatings {
-        try #require(ContinuousClock.now < deadline)
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(reopened.metadataConflicts.isEmpty)
-    #expect(reopened.ratings[jpg] == 5 && reopened.labels[jpg] == .blue && reopened.flags[jpg] == .picked)
-}
-
-@Test @MainActor func metadataConflictKeepSidecarDoesNotRewritePacket() async throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let jpg = try f.jpeg("keep.jpg")
-    _ = try PhotoMetadata.run(["-overwrite_original", "-IFD0:Rating=2", "-XMP-xmp:Rating=2"], files: [jpg])
-    let sidecar = jpg.deletingPathExtension().appendingPathExtension("xmp")
-    _ = try PhotoMetadata.run(["-overwrite_original", "-XMP-xmp:Rating=5"], files: [sidecar])
-    let before = try Data(contentsOf: sidecar)
-    let library = f.library()
-    defer { library.finish() }
-    library.open(f.root, recursive: false)
-    try await settle(library)
-    let deadline = ContinuousClock.now + .seconds(10)
-    while library.readingRatings {
-        try #require(ContinuousClock.now < deadline)
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(library.metadataConflicts.count == 1)
-    try await library.resolveMetadataConflicts([jpg: [.rating: .sidecar]])
-    #expect(library.metadataConflicts.isEmpty)
-    #expect(try Data(contentsOf: sidecar) == before)
-    #expect(try SidecarStore.read(at: sidecar).rating == 5)
 }
 
 @Test func insertedDevicesOnlyReportNewIDs() {
@@ -2670,7 +2502,7 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     library.renameCollection(id, name: "年度精选")
     #expect(library.title == "年度精选")
 
-    let collectionsFile = Workspace.databaseFile(for: f.session)
+    let collectionsFile = f.session
     let database = CollectionDatabase(file: collectionsFile)
     let saved = try database.load()
     #expect(saved.first?.id == id)
@@ -2716,75 +2548,40 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(!FileManager.default.fileExists(atPath: moved.preview.path))
 }
 
-@Test @MainActor func legacyCollectionsJSONMigratesIntoSQLiteOnce() throws {
-    let f = try Fixture()
-    defer { f.remove() }
-    let legacyFile = f.root.appending(path: ".state/Collections.json", directoryHint: .notDirectory)
-    try FileManager.default.createDirectory(at: legacyFile.deletingLastPathComponent(),
-                                            withIntermediateDirectories: true)
-    let id = UUID()
-    let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
-    let legacy = [PhotoCollection(id: id, name: "旧收藏夹", createdAt: createdAt,
-                                  paths: ["/private/tmp/a.jpg", "/private/tmp/a.jpg", "/tmp/b.jpg"])]
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .iso8601
-    try encoder.encode(legacy).write(to: legacyFile, options: .atomic)
-
-    let library = f.library()
-    defer { library.finish() }
-    #expect(library.collections.count == 1)
-    #expect(library.collections.first?.id == id)
-    #expect(library.collections.first?.name == "旧收藏夹")
-    #expect(library.collections.first?.createdAt == createdAt)
-    #expect(library.collections.first?.paths == ["/private/tmp/a.jpg", "/tmp/b.jpg"])
-    #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
-    #expect(FileManager.default.fileExists(atPath: legacyFile.path + ".migrated"))
-
-    library.renameCollection(id, name: "导入后改名")
-    library.finish()
-    let reopened = f.library()
-    defer { reopened.finish() }
-    #expect(reopened.collections.count == 1)
-    #expect(reopened.collections.first?.name == "导入后改名")
-    #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
-}
-
-@Test @MainActor func legacyWorkspaceJSONMigratesIntoSQLiteOnce() async throws {
+@Test @MainActor func legacyFilesAreIgnored() async throws {
     let f = try Fixture()
     defer { f.remove() }
     let folder = f.root.appending(path: "photos", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     _ = try f.jpeg("photos/a.jpg")
-    var legacy = Workspace()
-    legacy.add([folder], recursive: false)
-    legacy.active = folder
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    try FileManager.default.createDirectory(at: f.session.deletingLastPathComponent(),
+    let legacyWorkspace = f.root.appending(path: ".state/Library.json")
+    let legacyCollections = f.root.appending(path: ".state/Collections.json")
+    try FileManager.default.createDirectory(at: legacyWorkspace.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
-    try encoder.encode(legacy).write(to: f.session, options: .atomic)
+    var workspace = Workspace()
+    workspace.add([folder], recursive: false)
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(workspace).write(to: legacyWorkspace)
+    let collection = PhotoCollection(name: "旧收藏夹", paths: [folder.appending(path: "photos/a.jpg").path])
+    try encoder.encode([collection]).write(to: legacyCollections)
+    let metadataDir = f.cacheRoot.appending(path: "Metadata", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: metadataDir, withIntermediateDirectories: true)
+    let plist = f.cacheRoot.appending(path: "Metadata/metadata.plist")
+    try Data("stale".utf8).write(to: plist)
 
     let library = f.library()
     defer { library.finish() }
     library.start(arguments: [])
     try await settle(library)
-    #expect(library.folders.map(\.url) == [folder])
-    #expect(library.workspace.active == folder)
-    #expect(WorkspaceDatabase.isSQLite(Workspace.databaseFile(for: f.session)))
-    #expect(FileManager.default.fileExists(atPath: f.session.path + ".migrated"))
-    let backup = try String(contentsOfFile: f.session.path + ".migrated", encoding: .utf8)
-    #expect(backup.contains("folders"))
-
-    // Saving updates the SQLite store and reopening does not re-import the legacy JSON.
-    library.select(0)
-    library.save()
-    library.finish()
-    let reopened = f.library()
-    defer { reopened.finish() }
-    reopened.start(arguments: [])
-    try await settle(reopened)
-    #expect(reopened.folders.map(\.url) == [folder])
-    #expect(reopened.selected?.name == "a.jpg")
+    #expect(library.folders.isEmpty)
+    #expect(library.collections.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: legacyWorkspace.path))
+    #expect(FileManager.default.fileExists(atPath: legacyCollections.path))
+    #expect(!FileManager.default.fileExists(atPath: legacyWorkspace.path + ".migrated"))
+    #expect(!FileManager.default.fileExists(atPath: legacyCollections.path + ".migrated"))
+    #expect(MetadataCacheStore(root: metadataDir).load().isEmpty)
+    #expect(FileManager.default.fileExists(atPath: plist.path))
 }
 
 private extension JSONDecoder {

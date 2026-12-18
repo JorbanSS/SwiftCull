@@ -172,7 +172,7 @@ import Testing
         CGImageDestinationAddImage(destination, image, nil)
         try #require(CGImageDestinationFinalize(destination))
     }
-    let session = root.appending(path: ".state/Library.json")
+    let session = root.appending(path: ".state/Edits.sqlite")
     let cache = root.appending(path: ".cache", directoryHint: .isDirectory)
     let library = Library(sessionFile: session, disk: DiskCache(root: cache))
     library.open(photos, recursive: false)

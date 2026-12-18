@@ -149,7 +149,7 @@ actor LightroomBridge {
                     guard let key = try? EditStore.Key(photo) else { continue }
                     let edit = try db.get(key)
                     let values = CatalogEdit.fields.map { field -> String in
-                        let prefix = edit.pending.contains(field) ? "!" : edit.legacy.contains(field) ? "?" : "-"
+                        let prefix = edit.pending.contains(field) ? "!" : "-"
                         return prefix == "-" ? prefix : prefix + Self.escape(edit.values[field] ?? "")
                     }
                     let columns = [String(entries.count), Self.escape(photo.raw?.path ?? ""), Self.escape(photo.preview.path)]

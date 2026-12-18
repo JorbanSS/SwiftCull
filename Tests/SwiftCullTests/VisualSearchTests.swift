@@ -90,7 +90,7 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     try createVisualTestJPEG(b, seed: 0.24)
     try createVisualTestJPEG(c, seed: 0.85)
 
-    let library = Library(sessionFile: root.appending(path: "Library.json"),
+    let library = Library(sessionFile: root.appending(path: "Edits.sqlite"),
                           disk: DiskCache(root: root.appending(path: "cache")),
                           indexStore: SearchIndexStore(root: root.appending(path: "index")),
                           semantic: SemanticSearchManager(
@@ -176,7 +176,7 @@ private func waitForVisualLibrary(_ library: Library) async throws {
     let folder = root.appending(path: "photos", directoryHint: .isDirectory)
     let a = folder.appending(path: "a.jpg")
     try createVisualTestJPEG(a, seed: 0.3)
-    let library = Library(sessionFile: root.appending(path: "Library.json"),
+    let library = Library(sessionFile: root.appending(path: "Edits.sqlite"),
                           disk: DiskCache(root: root.appending(path: "cache")),
                           indexStore: SearchIndexStore(root: root.appending(path: "index")),
                           semantic: SemanticSearchManager(

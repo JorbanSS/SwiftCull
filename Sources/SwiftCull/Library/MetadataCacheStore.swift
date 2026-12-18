@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 /// Rebuildable cache only. User edits are kept separately in Edits.sqlite. Each connection
-/// is confined to one queue operation, including migration and shutdown writes.
+/// is confined to one queue operation, including shutdown writes.
 final class MetadataCacheStore: @unchecked Sendable {
     let root: URL
     private let queue = DispatchQueue(label: "SwiftCull.metadata", qos: .utility)
@@ -55,23 +55,15 @@ final class MetadataCacheStore: @unchecked Sendable {
             return nil
         }
         SQLiteSupport.configure(db, busyTimeout: 1000, durable: false)
-        // An interrupted migration must leave the plist eligible for another try.
-        if let query = prepare("SELECT 1 FROM metadata LIMIT 0", in: db) {
-            sqlite3_finalize(query)
-            if SQLiteSupport.userVersion(db) < 1 { SQLiteSupport.setUserVersion(db, 1) }
-            connection = db
-            return db
+        if SQLiteSupport.userVersion(db) < 2 {
+            // Version 2 drops records cached from old metadata sources.
+            guard sqlite3_exec(db, "DROP TABLE IF EXISTS metadata", nil, nil, nil) == SQLITE_OK,
+                  write([:], in: db, create: true) else {
+                sqlite3_close(db)
+                return nil
+            }
+            SQLiteSupport.setUserVersion(db, 2)
         }
-        let legacy = root.appending(path: "metadata.plist", directoryHint: .notDirectory)
-        let records = (try? Data(contentsOf: legacy)).flatMap {
-            try? PropertyListDecoder().decode([String: MetadataRecord].self, from: $0)
-        } ?? [:]
-        guard write(records, in: db, create: true) else {
-            sqlite3_close(db)
-            return nil
-        }
-        try? FileManager.default.removeItem(at: legacy)
-        if SQLiteSupport.userVersion(db) < 1 { SQLiteSupport.setUserVersion(db, 1) }
         connection = db
         return db
     }

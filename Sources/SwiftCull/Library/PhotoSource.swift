@@ -420,26 +420,6 @@ struct CollectionDatabase: Sendable {
         }
     }
 
-    /// Used by the one-time legacy JSON import inside a single transaction.
-    func replaceAll(_ collections: [PhotoCollection]) throws {
-        try transaction { db in
-            try db.execute("DELETE FROM collection_items")
-            try db.execute("DELETE FROM collections")
-            let insert = try db.prepare("INSERT INTO collections(id, name, created_at) VALUES(?, ?, ?)")
-            defer { sqlite3_finalize(insert) }
-            for collection in collections {
-                sqlite3_reset(insert)
-                guard sqlite3_bind_text(insert, 1, collection.id.uuidString, -1, db.transient) == SQLITE_OK,
-                      sqlite3_bind_text(insert, 2, collection.name, -1, db.transient) == SQLITE_OK,
-                      sqlite3_bind_double(insert, 3, collection.createdAt.timeIntervalSince1970) == SQLITE_OK else {
-                    throw db.failure
-                }
-                _ = try db.row(insert)
-                try db.addItems(collection.id, paths: collection.paths)
-            }
-        }
-    }
-
     func rename(_ id: UUID, name: String) throws {
         try transaction { db in
             let update = try db.prepare("UPDATE collections SET name = ? WHERE id = ?")
@@ -621,37 +601,6 @@ struct CollectionDatabase: Sendable {
         }
     }
 
-    /// One-time import of the previous `Collections.sqlite` or `Collections.json` files.
-    static func migrateLegacyIfNeeded(databaseURL: URL, legacySQLiteURL: URL,
-                                     legacyJSONURL: URL, database: CollectionDatabase) {
-        let fm = FileManager.default
-        let existing = (try? database.load()) ?? []
-        if existing.isEmpty {
-            if legacySQLiteURL.standardizedFileURL != databaseURL.standardizedFileURL,
-               fm.fileExists(atPath: legacySQLiteURL.path),
-               WorkspaceDatabase.isSQLite(legacySQLiteURL) {
-                let legacy = (try? CollectionDatabase(file: legacySQLiteURL).load()) ?? []
-                let cleaned = legacy.filter { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                if !cleaned.isEmpty { try? database.replaceAll(cleaned) }
-            } else if fm.fileExists(atPath: legacyJSONURL.path) {
-                let decoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .iso8601
-                if let data = try? Data(contentsOf: legacyJSONURL),
-                   let legacy = try? decoder.decode([PhotoCollection].self, from: data) {
-                    let cleaned = legacy.filter { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    if !cleaned.isEmpty { try? database.replaceAll(cleaned) }
-                }
-            }
-        }
-        for url in [legacySQLiteURL, legacyJSONURL] where fm.fileExists(atPath: url.path) {
-            let backup = URL(fileURLWithPath: url.path + ".migrated")
-            if fm.fileExists(atPath: backup.path) {
-                try? fm.removeItem(at: url)
-            } else {
-                try? fm.moveItem(at: url, to: backup)
-            }
-        }
-    }
 }
 
 struct CollectionPrompt: Identifiable {

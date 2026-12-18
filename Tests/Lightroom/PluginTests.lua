@@ -74,13 +74,12 @@ assert(raw.gps.latitude == 24.1 and raw.gps.longitude == -119.5 and raw.gpsAltit
 assert(formatted.location == '新\t地址')
 assert(sync.exchange(catalog, edit, active) == reply and catalog.writes == 1)
 sync.exchange(catalog, request('?5\t?Purple\t?-1\t?old\t?2,3\t?40'), active)
-assert(catalog.writes == 1)
+assert(catalog.writes == 0, 'legacy ? modes must not write')
 local cleared = sync.exchange(catalog, request('!0\t!\t!0\t!\t!\t!'), active)
 assert(cleared:find('\n0\t=0\t=\t=0\t=\t=\t=\n', 1, true), 'empty replies must keep explicit cleared fields')
 assert(not raw.rating and raw.colorNameForLabel == 'none' and raw.pickStatus == 0 and formatted.location == '' and formatted.label == '自定义文本')
 assert(not raw.gps and not raw.gpsAltitude)
-sync.exchange(catalog, request('?5\t?Purple\t?-1\t?old\t?2,3\t?40'), active)
-assert(raw.rating == 5 and raw.gps.latitude == 2 and formatted.location == 'old')
+raw.rating, raw.pickStatus = 5, -1
 raw.isVirtualCopy = true
 assert(sync.exchange(catalog, edit, active) == v2Token .. '\tok\t/test/源.NEF\t/test%0A/test/子目录\n')
 raw.isVirtualCopy = false

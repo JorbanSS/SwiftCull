@@ -26,7 +26,7 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
         try makeCompareJPEG(photos.appending(path: "p\(index).jpg"), seed: 0.2 + CGFloat(index) * 0.12)
     }
     let defaults = UserDefaults(suiteName: "SwiftCullCompare-\(UUID().uuidString)")!
-    let library = Library(sessionFile: root.appending(path: "Library.json"),
+    let library = Library(sessionFile: root.appending(path: "Edits.sqlite"),
                           disk: DiskCache(root: root.appending(path: "cache")),
                           indexStore: SearchIndexStore(root: root.appending(path: "index")),
                           semantic: SemanticSearchManager(

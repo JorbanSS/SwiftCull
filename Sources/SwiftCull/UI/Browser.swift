@@ -131,15 +131,12 @@ struct Browser: View {
             Button("删除收藏夹", role: .destructive) { library.confirmDeleteCollection() }
             Button("取消", role: .cancel) { library.deleteCollectionCandidate = nil }
         } message: {
-            Text("只删除收藏夹本身，不会删除原片，也不会修改原片或 XMP。")
+            Text("只删除收藏夹本身，不会删除或修改原片。")
         }
         .sheet(item: $library.collectionPrompt) { prompt in
             CollectionNameSheet(library: library, prompt: prompt)
         }
         .sheet(isPresented: $library.showCard) { CardPanel(card: library.card, cache: library.cache) }
-        .sheet(isPresented: $library.showMetadataConflicts) {
-            MetadataConflictSheet(library: library)
-        }
         .alert("检测到设备", isPresented: Binding(
             get: { library.insertedDevice != nil },
             set: { if !$0 { library.insertedDevice = nil } }

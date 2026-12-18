@@ -93,9 +93,7 @@ function sync.exchange(catalog, data, current)
         for i = 1, #keys do
             local cell = requests[photo][i+3]
             local mode, value = cell:sub(1,1), decode(cell:sub(2))
-            -- Legacy XMP can seed missing values, but never replace existing catalog data.
-            local empty = values[i] == '' or ((i == 1 or i == 3) and values[i] == '0')
-            if (mode == '!' or (mode == '?' and empty)) and values[i] ~= value then
+            if mode == '!' and values[i] ~= value then
                 changes[#changes+1] = { photo, i, value }
             end
         end

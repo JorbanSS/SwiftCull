@@ -6,10 +6,10 @@ import Testing
 private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> MetadataRecord {
     MetadataRecord(fingerprint: fingerprint, rating: rating,
                    capture: .init(camera: "Test camera", lens: "50mm", day: "2026-12-15"),
-                   sidecarChecked: true, coordinatesChecked: true)
+                   coordinatesChecked: true)
 }
 
-@Test func metadataCacheMigratesOnceAndSerializesDeltas() throws {
+@Test func metadataCacheSerializesDeltas() throws {
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -17,11 +17,13 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
     let fingerprint = FileFingerprint(inode: 4, size: 100, modifiedSeconds: 12, modifiedNanoseconds: 37)
     let record = cachedRecord(fingerprint, rating: 4)
     let first = "/tmp/风景 '1'.jpg"
-    let legacy = [first: record, "other": record, "untouched": record]
-    try PropertyListEncoder().encode(legacy).write(to: root.appending(path: "metadata.plist"))
     var records = MetadataRecords(store.load())
-    #expect(records[first]?.fingerprint == fingerprint)
-    #expect(records.takeChanges().isEmpty)
+    records[first] = record
+    records["other"] = record
+    records["untouched"] = record
+    store.enqueue(records.takeChanges())
+    store.flush()
+    #expect(store.load()[first]?.fingerprint == fingerprint)
     records[first]?.rating = 2
     records[first]?.rating = 1
     let delta = records.takeChanges()
@@ -46,7 +48,7 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
         .appending(path: UUID().uuidString, directoryHint: .isDirectory)
     let folder = root.appending(path: "photos", directoryHint: .isDirectory)
     let cache = root.appending(path: "cache", directoryHint: .isDirectory)
-    let session = root.appending(path: "Library.json", directoryHint: .notDirectory)
+    let session = root.appending(path: "Edits.sqlite", directoryHint: .notDirectory)
     defer { try? FileManager.default.removeItem(at: root) }
     try await Task.detached {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -151,7 +153,7 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
-    let session = root.appending(path: "Library.json")
+    let session = root.appending(path: "Edits.sqlite")
     let folder = root.appending(path: "photos", directoryHint: .isDirectory)
     let photo = folder.appending(path: "a.jpg")
     var workspace = Workspace()
@@ -159,7 +161,7 @@ private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> Metada
     workspace.addresses = [photo.path: PhotoAddress(name: "A", formatted: "B", latitude: 1, longitude: 2)]
     workspace.coordinates = [photo.path: try #require(PhotoCoordinate(latitude: 1, longitude: 2))]
     workspace.position = Workspace.Position(photo: photo, index: 3, inBin: false, discarded: nil, binIndex: 0)
-    let database = WorkspaceDatabase(file: Workspace.databaseFile(for: session))
+    let database = WorkspaceDatabase(file: session)
     try database.overwrite(workspace)
 
     let position = Workspace.Position(photo: photo, index: 7, inBin: true, discarded: photo, binIndex: 2)
