@@ -1,0 +1,196 @@
+import AppKit
+import Foundation
+
+extension Library {
+    func rebuild(keeping id: URL?, fallback: Int, replacingQuery: Bool = false) {
+        matchTask?.cancel()
+        matchTask = nil
+        refreshMatchesAfterPass = false
+        _ = updateBurstVisibility()
+        anchor = nil
+        guard filter.active || searchActive else {
+            matching = false
+            filtered = []
+            searchFallback = false
+            select(restoredIndex(id, fallback: fallback, in: items), remember: false)
+            return
+        }
+        let search = PhotoSearch(scoped: visualSearchActive ? visualResults : source,
+                                 filter: filter, query: visualSearchActive ? nil : parsedSearch,
+                                 queryVector: semanticQuery?.vector, captures: captures,
+                                 pending: pending, ratings: ratings, annotations: annotations,
+                                 addresses: workspace.addresses, semanticVectors: semanticVectors)
+        guard search.scoped.count >= 1_000, !visualSearchActive else {
+            publishMatches(search.evaluate(), keeping: id, fallback: fallback)
+            return
+        }
+        matching = true
+        if replacingQuery {
+            // Targets from an earlier query must not be actionable while the new one runs.
+            filtered = []
+            searchFallback = false
+        }
+        let initial = selected?.id
+        matchTask = Task { [weak self] in
+            let result = await search.run()
+            guard let self, !Task.isCancelled else { return }
+            let navigated = selected?.id != initial
+            publishMatches(result, keeping: navigated ? selected?.id : id, fallback: navigated ? index : fallback)
+            if refreshMatchesAfterPass { updateMatches() }
+        }
+    }
+
+    func publishMatches(_ result: (photos: [Photo], partial: Bool), keeping id: URL?, fallback: Int) {
+        matchTask = nil
+        matching = false
+        filtered = result.photos
+        searchFallback = result.partial
+        if !marked.isEmpty { marked.formIntersection(filtered.lazy.map(\.id)) }
+        select(restoredIndex(id, fallback: fallback, in: items), remember: false)
+    }
+
+    func updateMatches() {
+        if filter.active || searchActive { rebuild(keeping: selected?.id, fallback: index) }
+    }
+
+    // Let an in-flight pass finish even when the indexer produces batches faster
+    // than a full search. At most one more pass is needed for the latest snapshot.
+    func indexContentsChanged() {
+        if matching { refreshMatchesAfterPass = true }
+        else { updateMatches() }
+    }
+
+    /// Jumps to the grid/preview page with the supplied photos marked for follow-up actions.
+    func showPhotos(_ ids: [URL], grid: Bool) {
+        guard !busy, !exporting, !importing, !ids.isEmpty else { return }
+        let wanted = Set(ids)
+        guard let first = allPhotos.first(where: { wanted.contains($0.id) }) else { return }
+        if inBin { toggleBin() }
+        searchQuery = ""
+        filter = PhotoFilter()
+        if workspace.active != nil || currentSource != .allPhotos { browse(nil) }
+        mode = .preview
+        self.grid = grid
+        if let index = items.firstIndex(where: { $0.id == first.id }) {
+            select(index, remember: false)
+        }
+        if grid {
+            selecting = true
+            anchor = index
+            marked = Set(currentResults.filter { wanted.contains($0.id) }.map(\.id))
+        } else {
+            endSelection()
+        }
+    }
+
+    func rememberSelection() {
+        guard !importing else { return }
+        var current = index
+        if !inBin && (filter.active || searchActive || !hiddenBursts.isEmpty) {
+            guard let id = selected?.id else { return }
+            if photoPositions == nil {
+                photoPositions = Dictionary(uniqueKeysWithValues: photos.enumerated().map { ($0.element.id, $0.offset) })
+            }
+            guard let original = photoPositions?[id] else { return }
+            current = original
+        }
+        let normal = inBin ? lastPosition : current
+        var position = workspace.position
+        position.index = normal
+        position.photo = photos.indices.contains(normal) ? photos[normal].id : nil
+        position.inBin = inBin
+        if inBin {
+            position.discarded = selected?.id
+            position.binIndex = current
+        }
+        workspace.position = position
+        schedulePositionSave()
+    }
+
+    func select(_ position: Int, remember: Bool = true) {
+        quickFinished = false
+        decision = nil
+        let previous = selected?.id
+        index = max(0, min(items.count - 1, position))
+        if previous != selected?.id { quickHintPhoto = nil }
+        let visible = items
+        let nearby: [URL] = [0, 1, -1, 2, -2].compactMap { distance in
+            let i = index + distance
+            return visible.indices.contains(i) ? visible[i].id : nil
+        }
+        if !grid && !comparing && (browsing || mode == .export) { cache.focus(nearby) }
+        if remember && !importing { rememberSelection() }
+        if browsing { activateQuickHintIfNeeded() }
+    }
+
+    func toggleBin() {
+        guard !busy, !importing else { return }
+        let previousActive = workspace.active
+        endSelection()
+        comparison = nil
+        clearVisualState()
+        if !inBin {
+            sourceBeforeTrash = currentSource
+            lastPosition = index
+            currentSource = .trash
+            inBin = true
+            workspace.position.inBin = true
+            discarded = allDiscarded
+        } else {
+            let target = sourceBeforeTrash == .trash ? PhotoSource.allPhotos : sourceBeforeTrash
+            currentSource = target
+            inBin = false
+            workspace.position.inBin = false
+            if case .folder(let url) = target { workspace.active = url } else { workspace.active = nil }
+        }
+        searchQuery = ""
+        filter = PhotoFilter()
+        if inBin {
+            refreshOptions()
+            _ = updateBurstVisibility()
+            select(0)
+        } else {
+            applyScope()
+            refreshOptions()
+            rememberSelection()
+        }
+        if workspace.active != previousActive { scheduleWorkspaceSave() }
+        if browsing { activateQuickHintIfNeeded() }
+    }
+
+    func pick(_ position: Int, modifiers: NSEvent.ModifierFlags) {
+        guard items.indices.contains(position) else { select(position); return }
+        if modifiers.contains(.shift) {
+            selecting = true
+            let start = anchor ?? index
+            anchor = start
+            let range = min(start, position)...max(start, position)
+            if !modifiers.contains(.command) { marked.removeAll() }
+            marked.formUnion(items[range].map(\.id))
+        } else if selecting || modifiers.contains(.command) {
+            if !selecting && modifiers.contains(.command), let current = selected, current.id != items[position].id {
+                marked.insert(current.id)
+            }
+            selecting = true
+            let url = items[position].id
+            if !marked.insert(url).inserted { marked.remove(url) }
+            anchor = position
+        } else {
+            anchor = position
+        }
+        select(position)
+    }
+
+    func beginSelection(all: Bool = false) {
+        guard !items.isEmpty else { return }
+        selecting = true
+        anchor = index
+        marked = all ? Set(currentResults.map(\.id)) : []
+    }
+
+    func endSelection() {
+        selecting = false
+        anchor = nil
+        marked.removeAll()
+    }
+}

@@ -1,0 +1,260 @@
+import AppKit
+import Foundation
+
+extension Library {
+    func openCard(for device: CardTransfer.Device) {
+        insertedDevice = nil
+        showCard = true
+        if !card.copying { card.scan(device) }
+    }
+
+    func configureLightroom() {
+        guard sessionFile == Workspace.file else { return }
+        lightroomTask?.cancel()
+        let bridge = lightroom
+        lightroomStatus = lightroomEnabled ? "等待 Lightroom Classic 响应" : "同步已关闭"
+        lightroomTask = Task { [weak self] in
+            await bridge.stop()
+            while !Task.isCancelled, self?.lightroomEnabled == true {
+                await self?.syncLightroom(bridge)
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { break }
+            }
+        }
+    }
+
+    func syncLightroom(_ bridge: LightroomBridge) async {
+        guard !busy, !importing, !readingRatings else { return }
+        let revision = catalogRevision
+        let ids = Array(syncPriority.prefix(64))
+        let priority = ids.compactMap { storage.kept[$0] }
+        do {
+            let result = try await bridge.poll(photos: allPhotos, revision: revision,
+                selected: inBin ? nil : selected, priority: priority)
+            guard !Task.isCancelled, revision == catalogRevision else { return }
+            if lightroomStatus != result.status { lightroomStatus = result.status }
+            syncPriority.subtract(result.submitted)
+            for id in ids where storage.kept[id] == nil { syncPriority.remove(id) }
+            var changed = false
+            var positionsChanged = false
+            for (photo, edit) in result.changes where storage.kept[photo.id] == photo {
+                let id = photo.id
+                let values = edit.applying()
+                if pending[id] == nil, !syncPriority.contains(id), let rating = values.rating, ratings[id] != rating {
+                    ratings[id] = rating
+                    changed = true
+                }
+                if pendingLabels[id] == nil, !syncPriority.contains(id), edit.values["label"] != nil, labels[id] != values.colorLabel {
+                    labels[id] = values.colorLabel
+                    changed = true
+                }
+                let flag = values.flag == .unflagged ? nil : values.flag
+                if pendingFlags[id] == nil, !syncPriority.contains(id), flags[id] != flag {
+                    flags[id] = flag
+                    changed = true
+                }
+                guard !addressWriting, !gpsWriting, !syncPriority.contains(id) else { continue }
+                let coordinate = values.latitude.flatMap { lat in
+                    values.longitude.flatMap { PhotoCoordinate(latitude: lat, longitude: $0) }
+                }
+                let old = address(for: photo)
+                var address = values.address
+                if old?.formatted == address?.formatted { address?.name = old?.name ?? "" }
+                if self.coordinate(for: photo) != coordinate || old != address {
+                    if workspace.addresses == nil { workspace.addresses = [:] }
+                    if workspace.coordinates == nil { workspace.coordinates = [:] }
+                    workspace.addresses?[id.path] = address
+                    workspace.coordinates?[id.path] = coordinate
+                    positionsChanged = true
+                }
+            }
+            if positionsChanged {
+                scheduleWorkspaceSave()
+                previewRevision &+= 1
+                scheduleDerivedRefresh()
+            }
+            if changed || positionsChanged {
+                analyticsDirty = true
+                footprintRevision &+= 1
+                indexContentsChanged()
+            }
+            if lightroomFoldersEnabled, let folders = result.folders {
+                let outcome = workspace.syncLightroomFolders(folders)
+                if outcome.changed { save() }
+                if !outcome.added.isEmpty { scan(analyze: false) }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            lightroomStatus = "同步失败。" + error.localizedDescription
+            await bridge.stop()
+        }
+    }
+
+    func start(arguments: [String]) {
+        guard !started else { return }
+        started = true
+        configureLightroom()
+        do {
+            workspace = try workspaceDatabase.load()
+        } catch {
+            issue = "无法读取图库记录。\n\(error.localizedDescription)"
+            return
+        }
+        if sessionFile == Workspace.file {
+            let database = sessionFile
+            BackgroundTask.launch(priority: .utility) {
+                try? WorkspaceBackup.backupIfNeeded(database: database)
+            }
+        }
+        let restoredSource: PhotoSource = workspace.position.inBin
+            ? .trash
+            : (workspace.active.map { .folder($0) } ?? .allPhotos)
+        currentSource = restoredSource
+        sourceBeforeTrash = workspace.active.map { .folder($0) } ?? .allPhotos
+        inBin = restoredSource == .trash
+        restoringSession = true
+        Task {
+            await semantic.prepare()
+            restoringSession = false
+            if semantic.isReady { prepareSmartCategoryPrototypes() }
+        }
+        let urls = arguments.indices.compactMap { i -> URL? in
+            guard arguments[i] == "--folder", arguments.indices.contains(i + 1) else { return nil }
+            return URL(filePath: arguments[i + 1], directoryHint: .isDirectory)
+        }
+        if !urls.isEmpty { open(urls, recursive: arguments.contains("--recursive")) }
+        else if !folders.isEmpty { scan(analyze: false) }
+    }
+
+    func schedulePositionSave() {
+        saveDebouncer.schedule(after: .milliseconds(200)) { [weak self] in
+            guard let self else { return }
+            let scope = workspace.positionScope
+            let position = workspace.position
+            let database = workspaceDatabase
+            workspaceQueue.async { [weak self] in
+                do { try database.savePosition(position, scope: scope) }
+                catch {
+                    let message = error.localizedDescription
+                    Task { @MainActor in self?.issue = "无法保存图库记录。\n\(message)" }
+                }
+            }
+        }
+    }
+
+    func scheduleWorkspaceSave() {
+        saveDebouncer.schedule(after: .milliseconds(200)) { [weak self] in
+            guard let self else { return }
+            let snapshot = workspace
+            let database = workspaceDatabase
+            workspaceQueue.async { [weak self] in
+                do { try database.save(snapshot) }
+                catch {
+                    let message = error.localizedDescription
+                    Task { @MainActor in self?.issue = "无法保存图库记录。\n\(message)" }
+                }
+            }
+        }
+    }
+
+    func save() {
+        saveDebouncer.cancel()
+        let current = workspace
+        let database = workspaceDatabase
+        do { try workspaceQueue.sync { try database.save(current) } }
+        catch { issue = "无法保存图库记录。\n\(error.localizedDescription)" }
+    }
+
+    /// Jumps to the given photo in preview, switching to the full library if needed.
+    func revealPhoto(_ id: URL) {
+        guard !busy, !exporting, !importing else { return }
+        if inBin { toggleBin() }
+        if filter.active || searchActive {
+            searchQuery = ""
+            filter = PhotoFilter()
+        }
+        guard storage.kept[id] != nil else { return }
+        if !photos.contains(where: { $0.id == id }) { browse(nil) }
+        mode = .preview
+        grid = false
+        if let group = burstGroup(for: Photo(preview: id)), hiddenBursts.contains(id) { toggleBurst(group.id) }
+        if let index = items.firstIndex(where: { $0.id == id }) { select(index) }
+    }
+
+    func warmCache(_ batch: [Photo]) {
+        guard !batch.isEmpty else { return }
+        let disk = cache.disk
+        warmTask = Task(priority: .utility) {
+            // Avoid generating and immediately evicting thousands of 2880px frames.
+            // Budget 2 MiB per frame for speculative work. Navigation still prefetches neighbors.
+            let fits = batch.count <= DiskCache.Kind.previews.limit / (2 << 20)
+            let targets = await disk.missing(batch, includePreviews: fits)
+            guard !Task.isCancelled else { return }
+            guard !targets.isEmpty else {
+                cacheProgress = nil
+                return
+            }
+            let total = targets.count
+            cacheProgress = JobProgress(title: "生成预览缓存", total: total)
+            var done = 0
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                if target.thumbnail {
+                    await disk.warm(target.url, kind: .thumbnails)
+                    guard !Task.isCancelled else { return }
+                }
+                if target.preview {
+                    await disk.warm(target.url, kind: .previews)
+                    guard !Task.isCancelled else { return }
+                }
+                done += 1
+                if done % 4 == 0 || done == total {
+                    cacheProgress = JobProgress(title: "生成预览缓存", done: done, total: total)
+                }
+            }
+            cacheProgress = nil
+        }
+    }
+
+    func finish() {
+        lightroomTask?.cancel()
+        lightroomTask = nil
+        if sessionFile == Workspace.file { Task { [lightroom] in await lightroom.stop() } }
+        gpsTask?.cancel()
+        gpsTask = nil
+        gpsWriting = false
+        gpsProgress = nil
+        scanTask?.cancel()
+        matchTask?.cancel()
+        optionsRefresh.cancel()
+        warmTask?.cancel()
+        readTask?.cancel()
+        indexTask?.cancel()
+        burstTask?.cancel()
+        burstProgress = nil
+        semanticQueryTask?.cancel()
+        visualTask?.cancel()
+        visualTask = nil
+        rankingTask?.cancel()
+        indexGeneration &+= 1
+        analyticsGeneration &+= 1
+        analyticsTask?.cancel()
+        analyticsTask = nil
+        analyticsProgress = nil
+        metadataSave.cancel()
+        derivedRefresh.cancel()
+        smartPrototypeTask?.cancel()
+        smartPrototypeTask = nil
+        smartPrototypesSignature = nil
+        smartFolderTask?.cancel()
+        smartFolderTask = nil
+        smartFolderGeneration &+= 1
+        smartFolderRefreshing = false
+        metadataStore.enqueue(metadataRecords.takeChanges())
+        metadataStore.flush()
+        card.finish()
+        save()
+        workspaceQueue.sync {}
+        cache.disk.flush()
+    }
+}

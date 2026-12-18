@@ -29,7 +29,7 @@ final class GPXMatchModel {
     var plan: GPXMatchPlan?
     var computing = false
 
-    @ObservationIgnored private var computeTask: Task<Void, Never>?
+    @ObservationIgnored private let recompute = DebouncedTask()
 
     init(files: [URL], targets: [Photo]) {
         self.files = files
@@ -57,7 +57,7 @@ final class GPXMatchModel {
         error = nil
         warning = nil
         let files = self.files
-        let outcome = await Task.detached(priority: .userInitiated) {
+        let outcome = await BackgroundTask.perform(priority: .userInitiated) {
             () -> (parsed: [(name: String, tracks: [GPXTrack])], failures: [String]) in
             var parsed: [(name: String, tracks: [GPXTrack])] = []
             var failures: [String] = []
@@ -70,7 +70,7 @@ final class GPXMatchModel {
                 }
             }
             return (parsed, failures)
-        }.value
+        }
         guard !Task.isCancelled else { return }
 
         if outcome.parsed.isEmpty {
@@ -105,16 +105,15 @@ final class GPXMatchModel {
 
     func scheduleRecompute() {
         guard !loading, error == nil else { return }
-        computeTask?.cancel()
         let timeline = self.timeline
         let candidates = self.candidates
         let options = self.options
         computing = true
-        computeTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
+        recompute.schedule { [weak self] in
+            let result = await BackgroundTask.perform(priority: .userInitiated) {
                 GPXMatcher.plan(timeline: timeline, candidates: candidates, options: options)
-            }.value
-            guard !Task.isCancelled, let self else { return }
+            }
+            guard let self, !Task.isCancelled else { return }
             self.plan = result
             self.computing = false
         }

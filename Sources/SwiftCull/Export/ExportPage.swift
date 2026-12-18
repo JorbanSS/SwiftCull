@@ -72,7 +72,7 @@ struct ExportPage: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(library: library)
+                ActivityStatus(activity: library.activity)
                 if report == nil && !library.exporting {
                     Button("分享…", systemImage: "square.and.arrow.up", action: startShare)
                         .help("按当前设置分享").disabled(!canExport)
@@ -165,9 +165,9 @@ struct ExportPage: View {
         }
         .task(id: config.naming.enabled ? sample?.preview : nil) {
             guard config.naming.enabled, let url = sample?.preview else { return }
-            let date = await Task.detached(priority: .utility) {
+            let date = await BackgroundTask.perform(priority: .utility) {
                 try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            }.value
+            }
             guard !Task.isCancelled else { return }
             namingDate = (url, date)
         }

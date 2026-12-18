@@ -151,9 +151,9 @@ struct FootprintView: View {
             defer { busyText = nil }
             do {
                 let data = try await mapPNG(entries: entries)
-                try await Task.detached(priority: .userInitiated) {
+                try await BackgroundTask.run(priority: .userInitiated) {
                     try data.write(to: destination, options: .atomic)
-                }.value
+                }
             } catch {
                 exportIssue = "无法下载地图：\(error.localizedDescription)"
             }
@@ -170,11 +170,11 @@ struct FootprintView: View {
             let file = folder.appending(path: "SwiftCull-足迹地图.png")
             do {
                 let data = try await mapPNG(entries: entries)
-                try await Task.detached(priority: .userInitiated) {
+                try await BackgroundTask.run(priority: .userInitiated) {
                     let fm = FileManager.default
                     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                     try data.write(to: file, options: .atomic)
-                }.value
+                }
                 busyText = nil
                 if !ShareService.shared.present([file], cleanup: folder) {
                     try? FileManager.default.removeItem(at: folder)

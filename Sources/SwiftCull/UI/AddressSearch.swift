@@ -12,7 +12,7 @@ final class AddressSearch {
     }
     private(set) var suggestions: [PhotoAddress] = []
     private(set) var error: String?
-    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private let debounce = DebouncedTask()
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -21,14 +21,10 @@ final class AddressSearch {
     private func updateQuery() {
         error = nil
         suggestions = []
-        task?.cancel()
         let text = trimmedQuery
-        guard !text.isEmpty else {
-            task = nil
-            return
-        }
-        task = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        debounce.cancel()
+        guard !text.isEmpty else { return }
+        debounce.schedule(after: .milliseconds(350)) { [weak self] in
             guard let self else { return }
             let items = await self.search(text)
             guard !Task.isCancelled, self.trimmedQuery == text else { return }
@@ -38,7 +34,7 @@ final class AddressSearch {
 
     func resolve(query: String) async -> PhotoAddress? {
         error = nil
-        task?.cancel()
+        debounce.cancel()
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let items = await search(text)

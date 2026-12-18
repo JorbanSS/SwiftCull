@@ -141,10 +141,10 @@ final class DiskCache {
     func warm(_ url: URL, kind: Kind) async {
         let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
         let generation = generations[kind, default: 0]
-        let hit = await Task.detached(priority: .utility) {
+        let hit = await BackgroundTask.perform(priority: .utility) {
             guard let key = Self.key(for: url, small: kind == .thumbnails) else { return true }
             return FileManager.default.fileExists(atPath: directory.appending(path: key + ".scache").path)
-        }.value
+        }
         guard !hit, !Task.isCancelled, generation == generations[kind, default: 0] else { return }
         _ = await load(url, kind: kind)
         // Keep no more than one speculative image waiting for the disk writer.

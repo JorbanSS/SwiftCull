@@ -388,7 +388,7 @@ struct Browser: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if showsPhotoEditing { PhotoMarkingTools(library: library) }
                 if library.mode == .dashboard {
-                    ActivityStatus(library: library)
+                    ActivityStatus(activity: library.activity)
                     if !library.showsFootprintMap {
                         Button("更新看板", systemImage: "arrow.clockwise") {
                             library.refreshAnalytics()
@@ -409,7 +409,7 @@ struct Browser: View {
                         .help("导出摄影复盘长图（PNG / 分享）")
                     }
                 } else if library.inBin {
-                    ActivityStatus(library: library)
+                    ActivityStatus(activity: library.activity)
                     Button("恢复", systemImage: "arrow.uturn.backward") {
                         library.restoreSelection()
                     }.disabled(!library.canDeletePermanently).help("将所选照片恢复到原文件夹")
@@ -419,13 +419,13 @@ struct Browser: View {
                     .tint(.red)
                     .disabled(!library.canDeletePermanently).help("移到 macOS 系统回收站，可在访达废纸篓中恢复")
                 } else if library.quick {
-                    ActivityStatus(library: library)
+                    ActivityStatus(activity: library.activity)
                 }
                 if !library.inBin && showsWorkspace && !library.quick {
-                    ActivityStatus(library: library)
+                    ActivityStatus(activity: library.activity)
                 }
                 if library.mode == .export && !library.inBin && library.folders.isEmpty {
-                    ActivityStatus(library: library)
+                    ActivityStatus(activity: library.activity)
                 }
             }
             .sharedBackgroundVisibility(.visible)

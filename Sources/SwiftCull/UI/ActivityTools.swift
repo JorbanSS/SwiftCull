@@ -1,13 +1,11 @@
 import SwiftUI
 
 struct ActivityStatus: View {
-    let library: Library
+    let activity: BackgroundActivity
     @ViewState private var details = false
 
     var body: some View {
-        if let current = library.analyticsProgress ?? library.card.progress ?? library.scanProgress
-            ?? library.cacheProgress ?? library.metadataProgress ?? library.gpsProgress
-            ?? library.searchProgress ?? library.burstProgress {
+        if let current = activity.current {
             Button { details.toggle() } label: {
                 HStack(spacing: 5) {
                     ProgressView(value: current.fraction).progressViewStyle(.circular).controlSize(.small)
@@ -20,21 +18,15 @@ struct ActivityStatus: View {
             .accessibilityLabel("后台任务")
             .popover(isPresented: $details) {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let job = library.analyticsProgress { JobStatus(job: job) }
-                    if let job = library.scanProgress { JobStatus(job: job) }
-                    if let job = library.metadataProgress { JobStatus(job: job) }
-                    if let job = library.gpsProgress {
-                        JobStatus(job: job)
-                        if library.gpsWriting {
-                            Button("取消\(job.title)", action: library.cancelGPXWrite)
+                    ForEach(activity.snapshots) { snapshot in
+                        VStack(alignment: .leading, spacing: 8) {
+                            JobStatus(job: snapshot.progress)
+                            if activity.canCancel(snapshot.kind) {
+                                Button("取消\(snapshot.progress.title)") {
+                                    activity.cancel(snapshot.kind)
+                                }
+                            }
                         }
-                    }
-                    if let job = library.cacheProgress { JobStatus(job: job) }
-                    if let job = library.searchProgress { JobStatus(job: job) }
-                    if let job = library.burstProgress { JobStatus(job: job) }
-                    if let job = library.card.progress {
-                        JobStatus(job: job)
-                        Button("取消\(job.title)", action: library.card.stop)
                     }
                 }.padding(16).frame(width: 300)
             }

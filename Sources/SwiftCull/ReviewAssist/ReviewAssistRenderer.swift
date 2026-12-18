@@ -89,7 +89,7 @@ final class ReviewAssistRenderer {
         if let existing = pending[key] {
             task = existing
         } else {
-            task = Task.detached(priority: .userInitiated) {
+            task = BackgroundTask.launch(priority: .userInitiated) {
                 guard !Task.isCancelled else { return nil }
                 return Self.prepare(image)
             }

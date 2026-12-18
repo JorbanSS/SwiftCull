@@ -96,7 +96,7 @@ struct EditorMenu: View {
             do javascript \(Self.appleScriptQuoted(javascript))
         end tell
         """
-        Task.detached(priority: .userInitiated) {
+        BackgroundTask.launch(priority: .userInitiated) {
             var error: NSDictionary?
             NSAppleScript(source: source)?.executeAndReturnError(&error)
             if let error {

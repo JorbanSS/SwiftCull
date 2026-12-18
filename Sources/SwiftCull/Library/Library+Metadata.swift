@@ -1,0 +1,261 @@
+import AppKit
+import Foundation
+
+extension Library {
+    func refreshOptions() {
+        let metadata = captures
+        let values = source.compactMap { metadata[$0.id] }
+        cameras = Set(values.map(\.camera))
+        lenses = Set(values.map(\.lens))
+        days = Set(values.map(\.day))
+        if let camera = filter.camera { cameras.insert(camera) }
+        if let lens = filter.lens { lenses.insert(lens) }
+        days.formUnion(filter.dates)
+    }
+
+    func loadRatings(_ all: [Photo]) {
+        guard !all.isEmpty else {
+            refreshOptions()
+            readingRatings = false
+            metadataProgress = nil
+            return
+        }
+        readingRatings = true
+        let store = metadataStore
+        let catalogStore = editStore
+        let positionVersions = positionVersion
+        // Capture versions before the first suspension, including cache reads and earlier chunks.
+        let labelVersions = labelVersion
+        let flagVersions = flagVersion
+        readTask = Task {
+            var addressesChanged = false
+            var coordinates = workspace.coordinates ?? [:]
+            var coordinatesChanged = false
+            defer {
+                if !Task.isCancelled {
+                    refreshOptions()
+                    readingRatings = false
+                    metadataProgress = nil
+                    finishImportReads()
+                    for (id, revision) in positionVersion where positionVersions[id] != revision {
+                        coordinates[id.path] = workspace.coordinates?[id.path]
+                    }
+                    if coordinatesChanged {
+                        workspace.coordinates = coordinates.isEmpty ? nil : coordinates
+                    }
+                    if addressesChanged || coordinatesChanged { save() }
+                    footprintRevision += 1
+                    refreshDerivedSources()
+                }
+            }
+            if !metadataLoaded {
+                let loaded = await BackgroundTask.perform(priority: .utility) { store.load() }
+                guard !Task.isCancelled else { return }
+                if !metadataLoaded {
+                    metadataRecords = MetadataRecords(loaded)
+                    metadataLoaded = true
+                }
+            }
+            let edits: [EditStore.Key: CatalogEdit]
+            do { edits = try await BackgroundTask.run(priority: .utility) { try catalogStore.load() } }
+            catch { issue = error.localizedDescription; return }
+            let fingerprints = await FileFingerprint.readBatch(all)
+            guard !Task.isCancelled else { return }
+
+            var cachedGroups: [URL: [Photo]] = [:]
+            var misses: [Photo] = []
+            var missFingerprints: [String: FileFingerprint] = [:]
+            for (offset, original) in all.enumerated() {
+                if offset.isMultiple(of: 256) {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                }
+                guard let photo = currentImportPhoto(original) else { continue }
+                let key = photo.preview.path
+                let fingerprint = fingerprints[original.id]
+                let edit = edits.isEmpty ? nil : fingerprint.flatMap { edits[EditStore.Key(original, inode: $0.inode)] }
+                if let edit, !edit.pending.isEmpty { syncPriority.insert(photo.id) }
+                if let fingerprint,
+                   let record = metadataRecords[key],
+                   record.fingerprint == fingerprint,
+                   record.coordinatesChecked == true {
+                    var record = record
+                    if let edit {
+                        let values = edit.applying()
+                        if let rating = values.rating { record.rating = rating }
+                        if edit.values["label"] != nil { record.label = values.colorLabel }
+                        if edit.values["pick"] != nil { record.flag = values.flag }
+                        if edit.values["gps"] != nil {
+                            record.latitude = values.latitude
+                            record.longitude = values.longitude
+                        }
+                        if edit.values["location"] != nil || edit.values["gps"] != nil,
+                           positionVersions[photo.id] == positionVersion[photo.id] {
+                            let old = workspace.addresses?[key]
+                            let text = edit.values["location"] ?? old?.formatted ?? ""
+                            let address = text.isEmpty ? nil : PhotoAddress(name: old?.formatted == text ? old?.name ?? "" : "",
+                                formatted: text, latitude: record.latitude, longitude: record.longitude)
+                            if old != address {
+                                if workspace.addresses == nil { workspace.addresses = [:] }
+                                workspace.addresses?[key] = address
+                                addressesChanged = true
+                            }
+                        }
+                    }
+                    apply(record, to: photo, labelVersionAtStart: labelVersions[photo.id],
+                          flagVersionAtStart: flagVersions[photo.id])
+                    if let latitude = record.latitude, let longitude = record.longitude,
+                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                        if coordinates[photo.id.path] != coordinate {
+                            coordinates[photo.id.path] = coordinate
+                            coordinatesChanged = true
+                        }
+                    } else if coordinates.removeValue(forKey: photo.id.path) != nil {
+                        coordinatesChanged = true
+                    }
+                    if !needsBurstAnalysis, let group = record.burstID {
+                        cachedGroups[group, default: []].append(photo)
+                    }
+                } else {
+                    misses.append(photo)
+                    if let fingerprint { missFingerprints[key] = fingerprint }
+                }
+            }
+            if !cachedGroups.isEmpty {
+                var active: [BurstGroup] = []
+                for (id, group) in cachedGroups {
+                    let members = group.filter { RecycleBin.cachePath(for: $0.id) == $0.id.path }
+                    active.append(BurstGroup(id: id, members: members))
+                    for moved in group where RecycleBin.cachePath(for: moved.id) != moved.id.path {
+                        let original = Photo(preview: URL(filePath: RecycleBin.cachePath(for: moved.id)),
+                                             raw: moved.raw.map { URL(filePath: RecycleBin.cachePath(for: $0)) })
+                        removedGroups[moved.id] = BurstGroup(id: id, members: members + [original])
+                    }
+                }
+                setBursts(active, persist: false)
+            }
+            indexContentsChanged()
+            guard !misses.isEmpty else { return }
+
+            metadataProgress = JobProgress(title: "读取拍摄信息", total: misses.count)
+            var done = 0
+            for start in stride(from: 0, to: misses.count, by: 96) {
+                guard !Task.isCancelled else { return }
+                let chunk = misses[start..<min(start + 96, misses.count)].compactMap { currentImportPhoto($0) }
+                guard !chunk.isEmpty else { continue }
+                let batchURLs = chunk.map(\.preview)
+                do {
+                    let batch = try await BackgroundTask.run(priority: .utility) { try RatingStore.readBatch(batchURLs) }
+                    guard !Task.isCancelled else { return }
+                    done += chunk.count
+                    metadataProgress = JobProgress(title: "读取拍摄信息", done: done, total: misses.count)
+                    var wroteRecords = false
+                    for photo in chunk {
+                        let source = photo.id
+                        let current = currentImportPhoto(photo) ?? photo
+                        let url = current.id
+                        let inode = missFingerprints[url.path]?.inode ?? missFingerprints[photo.preview.path]?.inode
+                        let edit = inode.flatMap { edits[EditStore.Key(photo, inode: $0)] } ?? CatalogEdit()
+                        let address = batch.addresses[source]
+                        let meta = edit.applying(to: SidecarMetadata(location: address?.location,
+                            latitude: address?.latitude, longitude: address?.longitude))
+                        if let capture = batch.captures[source] { captures[url] = capture }
+                        if !written.contains(url) {
+                            ratings[url] = min(5, max(0, meta.rating ?? 0))
+                        }
+                        if labelVersion[source] == labelVersions[source] {
+                            labels[url] = meta.colorLabel
+                        }
+                        if flagVersion[source] == flagVersions[source] {
+                            let flag = meta.flag == .unflagged ? nil : meta.flag
+                            flags[url] = flag
+                        }
+                        if positionVersions[source] == positionVersion[source] {
+                            if let latitude = meta.latitude, let longitude = meta.longitude,
+                               let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                                if coordinates[url.path] != coordinate {
+                                    coordinates[url.path] = coordinate
+                                    coordinatesChanged = true
+                                }
+                            } else if coordinates.removeValue(forKey: url.path) != nil {
+                                coordinatesChanged = true
+                            }
+                            if edit.values["location"] != nil {
+                                let existing = workspace.addresses?[url.path]
+                                var merged: PhotoAddress?
+                                if let location = meta.location, !location.isEmpty {
+                                    merged = PhotoAddress(name: existing?.formatted == location ? existing?.name ?? "" : "",
+                                                          formatted: location, latitude: meta.latitude, longitude: meta.longitude)
+                                }
+                                if merged != existing {
+                                    if let merged {
+                                        if workspace.addresses == nil { workspace.addresses = [:] }
+                                        workspace.addresses?[url.path] = merged
+                                    } else {
+                                        workspace.addresses?.removeValue(forKey: url.path)
+                                        if workspace.addresses?.isEmpty == true { workspace.addresses = nil }
+                                    }
+                                    addressesChanged = true
+                                }
+                            }
+                        }
+                        guard pending[photo.id] == nil, !written.contains(photo.id),
+                              pendingLabels[photo.id] == nil, pendingFlags[photo.id] == nil,
+                              labelVersion[photo.id] == labelVersions[photo.id],
+                              flagVersion[photo.id] == flagVersions[photo.id],
+                              positionVersion[photo.id] == positionVersions[photo.id],
+                              let fingerprint = missFingerprints[photo.preview.path] ?? missFingerprints[source.path],
+                              let capture = batch.captures[source],
+                              let rating = ratings[url] else { continue }
+                        metadataRecords[url.path] = MetadataRecord(fingerprint: fingerprint, rating: rating,
+                            capture: capture, label: labels[url], flag: flags[url],
+                            latitude: meta.latitude, longitude: meta.longitude,
+                            coordinatesChecked: true)
+                        wroteRecords = true
+                    }
+                    if wroteRecords { saveMetadataCache() }
+                    indexContentsChanged()
+                } catch {
+                    if !Task.isCancelled { issue = error.localizedDescription }
+                    return
+                }
+            }
+        }
+    }
+
+    func apply(_ record: MetadataRecord, to photo: Photo,
+                       labelVersionAtStart: Int?, flagVersionAtStart: Int?) {
+        captures[photo.id] = record.capture
+        if pending[photo.id] == nil, !written.contains(photo.id) {
+            ratings[photo.id] = record.rating
+        }
+        if labelVersion[photo.id] == labelVersionAtStart, pendingLabels[photo.id] == nil {
+            labels[photo.id] = record.label
+        }
+        if flagVersion[photo.id] == flagVersionAtStart, pendingFlags[photo.id] == nil {
+            flags[photo.id] = record.flag == .unflagged ? nil : record.flag
+        }
+    }
+
+    func saveMetadataCache() {
+        guard metadataLoaded, !metadataSave.isScheduled else { return }
+        metadataSave.schedule(after: .milliseconds(150)) { [weak self] in
+            guard let self else { return }
+            metadataStore.enqueue(metadataRecords.takeChanges())
+        }
+    }
+
+    func invalidateMetadataRecord(for photo: Photo) {
+        guard metadataLoaded else { return }
+        if metadataRecords.removeValue(forKey: photo.preview.path) != nil {
+            saveMetadataCache()
+        }
+    }
+
+    func moveMetadataRecord(from old: Photo, to new: Photo) {
+        guard metadataLoaded else { return }
+        guard let record = metadataRecords.removeValue(forKey: old.preview.path) else { return }
+        metadataRecords[new.preview.path] = record
+        saveMetadataCache()
+    }
+}

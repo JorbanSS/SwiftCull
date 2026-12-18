@@ -119,9 +119,9 @@ final class SemanticModelDownloader: @unchecked Sendable {
             } else {
                 preparing?()
                 try Task.checkCancellation()
-                let compiled = try await Task.detached(priority: .userInitiated) {
+                let compiled = try await BackgroundTask.run(priority: .userInitiated) {
                     try MLModel.compileModel(at: extracted)
-                }.value
+                }
                 try Task.checkCancellation()
                 let moved = staging.appending(path: file.name + ".mlmodelc", directoryHint: .isDirectory)
                 try fm.moveItem(at: compiled, to: moved)
@@ -138,10 +138,10 @@ final class SemanticModelDownloader: @unchecked Sendable {
               let textModel = staged[manifest.files.textEncoder.name] else {
             throw SemanticModelError.incompleteDownload
         }
-        try await Task.detached(priority: .utility) {
+        try await BackgroundTask.run(priority: .utility) {
             try SemanticTokenizer.prepareCache(tokenizerFolder: tokenizerFolder,
                                                contextLength: manifest.contextLength)
-        }.value
+        }
         try Task.checkCancellation()
 
         let dir = installDir(for: manifest)
@@ -474,7 +474,7 @@ final class SemanticSearchManager {
             guard let self else { return }
             let manager = self
             do {
-                let installed = try await Task.detached(priority: .userInitiated) {
+                let installed = try await BackgroundTask.run(priority: .userInitiated) {
                     try await downloader.install(manifest: manifest, baseURL: baseURL) { fraction in
                         Task { @MainActor in
                             manager.setDownloadProgress(fraction, generation: current)
@@ -484,12 +484,12 @@ final class SemanticSearchManager {
                             manager.setPreparing(generation: current)
                         }
                     }
-                }.value
+                }
                 guard manager.generation == current else { return }
                 _ = installed
-                manager.installedBytes = await Task.detached(priority: .utility) {
+                manager.installedBytes = await BackgroundTask.perform(priority: .utility) {
                     downloader.usageBytes(for: manifest)
-                }.value
+                }
                 await manager.beginLoad(generation: current)
             } catch is CancellationError {
                 guard manager.generation == current else { return }
@@ -526,9 +526,9 @@ final class SemanticSearchManager {
         persistEnabled()
         let manifest = self.manifest
         let downloader = self.downloader
-        await Task.detached(priority: .utility) {
+        await BackgroundTask.perform(priority: .utility) {
             try? downloader.removeInstalled(for: manifest)
-        }.value
+        }
         installedBytes = 0
         state = .notInstalled
         notifyAvailability()
@@ -542,20 +542,20 @@ final class SemanticSearchManager {
         state = .preparing
         let manifest = self.manifest
         do {
-            let loaded = try await Task.detached(priority: .userInitiated) {
+            let loaded = try await BackgroundTask.run(priority: .userInitiated) {
                 let model = try SemanticEmbedder(installed: installed, manifest: manifest)
                 _ = try model.encode(text: "warm up")
                 return model
-            }.value
+            }
             guard current == generation, enabled else { return }
             embedder = loaded
             state = .ready
             loadTask = nil
             if installedBytes == 0 {
                 let downloader = self.downloader
-                installedBytes = await Task.detached(priority: .utility) {
+                installedBytes = await BackgroundTask.perform(priority: .utility) {
                     downloader.usageBytes(for: manifest)
-                }.value
+                }
             }
             notifyAvailability()
         } catch {

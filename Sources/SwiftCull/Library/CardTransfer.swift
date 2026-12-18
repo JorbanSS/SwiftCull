@@ -3,14 +3,6 @@ import CoreGraphics
 import ImageCaptureCore
 import Observation
 
-struct JobProgress: Sendable {
-    let title: String
-    var done = 0
-    var total = 0
-    var detail = ""
-    var fraction: Double? { total > 0 ? min(1, Double(done) / Double(total)) : nil }
-}
-
 @Observable @MainActor
 final class CardTransfer {
     struct Device: Identifiable, Sendable {
@@ -70,7 +62,10 @@ final class CardTransfer {
     /// Automatically skip photos whose files were already copied using this ledger.
     var onlyNew = true { didSet { guard oldValue != onlyNew else { return }; updateMatches() } }
     private(set) var skippedCopied = 0
-    var progress: JobProgress?
+    var progress: JobProgress? {
+        get { activity.progress(for: .card) }
+        set { activity[.card] = newValue }
+    }
     var result: String?
     var copying = false
     var verifyHash = false
@@ -108,12 +103,16 @@ final class CardTransfer {
     @ObservationIgnored private var sourceSignature: String?
     @ObservationIgnored private var lastDestination: URL?
     @ObservationIgnored private var photoSequences: [URL: Int] = [:]
+
+    @ObservationIgnored let activity: BackgroundActivity
     @ObservationIgnored private var cameraSequences: [String: Int] = [:]
     @ObservationIgnored var ejectAction: @MainActor (URL) async -> (success: Bool, message: String) = { url in
         await CardTransfer.systemEject(url)
     }
 
-    init(ledgerFile: URL? = nil, historyURL: URL = CardHistoryStore.file) {
+    init(ledgerFile: URL? = nil, historyURL: URL = CardHistoryStore.file,
+         activity: BackgroundActivity? = nil) {
+        self.activity = activity ?? BackgroundActivity()
         self.ledgerFile = ledgerFile
         ledger = ledgerFile.map { CardLedger.read(from: $0) } ?? CardLedger()
         self.historyURL = historyURL
@@ -278,11 +277,12 @@ final class CardTransfer {
         work = Task {
             defer { if !Task.isCancelled { progress = nil; work = nil } }
             do {
-                let worker = Task.detached(priority: .utility) { try Catalog.scan(url, recursive: true) }
-                let index = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let index = try await BackgroundTask.run(priority: .utility) {
+                    try Catalog.scan(url, recursive: true)
+                }
                 try Task.checkCancellation()
                 let photos = index.photos
-                let entries = await Task.detached(priority: .utility) {
+                let entries = await BackgroundTask.perform(priority: .utility) {
                     var map: [URL: [(name: String, size: Int64)]] = [:]
                     for photo in photos {
                         map[photo.id] = photo.files.compactMap { file in
@@ -292,21 +292,21 @@ final class CardTransfer {
                         }
                     }
                     return map
-                }.value
+                }
                 try Task.checkCancellation()
                 fileEntries = entries
                 for start in stride(from: 0, to: photos.count, by: 96) {
                     let end = min(start + 96, photos.count)
                     let files = photos[start..<end].map(\.preview)
                     progress = JobProgress(title: "读取拍摄信息", done: start, total: photos.count)
-                    let batch = try await Task.detached(priority: .utility) { try RatingStore.readBatch(files) }.value
+                    let batch = try await BackgroundTask.run(priority: .utility) { try RatingStore.readBatch(files) }
                     try Task.checkCancellation()
                     captures.merge(batch.captures) { _, new in new }
                     progress = JobProgress(title: "读取拍摄信息", done: end, total: photos.count)
                 }
-                let signature = await Task.detached(priority: .utility) {
+                let signature = await BackgroundTask.perform(priority: .utility) {
                     CardTransfer.signature(for: index)
-                }.value
+                }
                 try Task.checkCancellation()
                 catalog = index
                 sourceSignature = signature
@@ -876,7 +876,7 @@ final class CardTransfer {
     }
 
     private nonisolated static func systemEject(_ volume: URL) async -> (success: Bool, message: String) {
-        await Task.detached(priority: .utility) {
+        await BackgroundTask.perform(priority: .utility) {
             let task = Process()
             task.executableURL = URL(filePath: "/usr/sbin/diskutil")
             task.arguments = ["eject", volume.path]
@@ -893,7 +893,7 @@ final class CardTransfer {
             if task.terminationStatus == 0 { return (true, "") }
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return (false, text.isEmpty ? "退出码 \(task.terminationStatus)" : text)
-        }.value
+        }
     }
 
     var namingExample: String? {
