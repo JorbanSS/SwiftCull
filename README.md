@@ -33,7 +33,7 @@ open dist/SwiftCull.app
 
 ## 自动化接口
 
-`Scripts/build.sh` 产出 `dist/SwiftCull.app`，命令行工具随 App 一起分发（`Contents/Helpers/swiftcull`）。在 App 的「设置 → 自动化」中可以启用 MCP 服务、允许写入，并一键安装或卸载命令行工具（安装会创建 `/usr/local/bin/swiftcull` 符号链接）。`swiftcull` 以命令行直接调用工具（如 `swiftcull list_photos --json`），或以 `swiftcull mcp` 在标准输入输出上运行 MCP Server，工具定义同源。MCP 与写入默认关闭；设置页同时提供 Claude Desktop、Cursor、Claude Code 的配置片段、调用演示和全部工具列表。所有操作只改 `Edits.sqlite`，不修改原片，也不写 XMP 侧车。
+`Scripts/build.sh` 产出 `dist/SwiftCull.app`；命令行与 App 共用 `Contents/MacOS/SwiftCull`，`Contents/Helpers/swiftcull` 是指向它的符号链接。在 App 的「设置 → 自动化」中可以启用 MCP 服务、允许写入，并一键安装或卸载命令行工具（安装会创建 `/usr/local/bin/swiftcull` 符号链接）。`swiftcull` 以命令行直接调用工具（如 `swiftcull list_photos --json`），或以 `swiftcull mcp` 在标准输入输出上运行 MCP Server，工具定义同源。MCP 与写入默认关闭；设置页同时提供 Claude Desktop、Cursor、Claude Code 的配置片段、调用演示和全部工具列表。所有操作只改 `Edits.sqlite`，不修改原片，也不写 XMP 侧车。
 
 ## 文档
 

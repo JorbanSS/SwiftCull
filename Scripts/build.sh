@@ -10,9 +10,9 @@ vendor=.build/vendor/Image-ExifTool-13.68
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$assets/ExifTool"
 bin="$(swift build -c release --show-bin-path)"
 cp "$bin/SwiftCull" "$contents/MacOS/"
-# Command-line helper ships inside the app bundle and is installed as a symlink from 设置 → 自动化.
-cp "$bin/SwiftCullCLI" "$contents/Helpers/swiftcull"
-codesign --force --sign - "$contents/Helpers/swiftcull"
+# CLI/MCP share the main executable; keep the helper path as a relative symlink.
+rm -f "$contents/Helpers/swiftcull"
+ln -s ../MacOS/SwiftCull "$contents/Helpers/swiftcull"
 # Older builds dropped a standalone binary next to the app; remove it so only the bundle remains.
 rm -f "$(dirname "$app")/swiftcull"
 cp Resources/Info.plist "$contents/"

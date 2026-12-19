@@ -443,3 +443,12 @@ private func mcpRequest(_ json: String, service: AgentService,
     #expect(helper.hasSuffix("/Contents/Helpers/swiftcull") && helper.contains("SwiftCull.app"))
     #expect(AgentCLIInstaller.installPath == "/usr/local/bin/swiftcull")
 }
+
+
+@Test func agentEntryDispatchesSingleBinaryByInvocationName() {
+    #expect(SwiftCullEntry.isCommandLineInvocation(arguments: ["/usr/local/bin/swiftcull", "tools"]))
+    #expect(SwiftCullEntry.isCommandLineInvocation(arguments: ["/Applications/SwiftCull.app/Contents/Helpers/swiftcull", "mcp"]))
+    #expect(SwiftCullEntry.isCommandLineInvocation(arguments: ["/Applications/SwiftCull.app/Contents/MacOS/SwiftCull", "--cli", "list_photos"]))
+    #expect(!SwiftCullEntry.isCommandLineInvocation(arguments: ["/Applications/SwiftCull.app/Contents/MacOS/SwiftCull"]))
+    #expect(!SwiftCullEntry.isCommandLineInvocation(arguments: ["/Applications/SwiftCull.app/Contents/MacOS/SwiftCull", "--folder", "/tmp/photos"]))
+}

@@ -6,13 +6,11 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "SwiftCullKit", targets: ["SwiftCullKit"]),
-        .executable(name: "SwiftCull", targets: ["SwiftCull"]),
-        .executable(name: "SwiftCullCLI", targets: ["SwiftCullCLI"])
+        .executable(name: "SwiftCull", targets: ["SwiftCull"])
     ],
     targets: [
         .target(name: "SwiftCullKit"),
         .executableTarget(name: "SwiftCull", dependencies: ["SwiftCullKit"]),
-        .executableTarget(name: "SwiftCullCLI", dependencies: ["SwiftCullKit"]),
         .testTarget(name: "SwiftCullTests", dependencies: ["SwiftCullKit"])
     ]
 )

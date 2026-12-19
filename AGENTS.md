@@ -69,10 +69,10 @@
 
 ## 包结构与 Agent 接口
 
-- SwiftPM 三目标：`SwiftCullKit`（库：全部业务核心与 UI）、`SwiftCull`（App 可执行入口，调用 `SwiftCullEntry.runApp()`）、`SwiftCullCLI`（终端可执行入口，调用 `SwiftCullEntry.runCLI()`）。业务逻辑不要写进两个可执行目标。
+- SwiftPM 两目标：`SwiftCullKit`（库：全部业务核心与 UI）、`SwiftCull`（唯一可执行入口：按进程名 `swiftcull` 或参数 `--cli` 调用 `SwiftCullEntry.runCLI()`，否则调用 `SwiftCullEntry.runApp()`）。不要新增独立 CLI 目标或复制第二份可执行文件。
 - 命令行与 MCP Server 共用 `Sources/SwiftCullKit/Agent/AgentTools.swift` 的工具目录（参数 schema、描述、处理器）。新增或修改工具必须同步 CLI 帮助、MCP `tools/list` 与 `Tests/SwiftCullTests/AgentTests.swift`，不要在两边各写一份。
 - Agent 接口通过 `AgentLibrary` / `AgentService` 直接读取 `Edits.sqlite`、`Workspace`、`MetadataCacheStore`、`SearchIndexStore`，不复用 `Library`（`@MainActor` 且依赖 AppKit）。元数据合并规则必须与 `Library+Metadata.swift` 保持一致。
 - 设置 → 自动化（`UI/AgentPreferencesView.swift`）读写共享偏好 `AgentPreferences`（图库支持目录的 `AgentSettings.json`）：`mcpEnabled` 控制 `swiftcull mcp` 是否允许启动（默认关闭，关闭时 CLI 报错并退出）；`allowWrites` 控制写入工具（默认关闭，优先级为 `--allow-writes` > `SWIFTCULL_ALLOW_WRITES` > 共享开关）。写操作只改 `Edits.sqlite` 与收藏夹表，不修改原片、不写 XMP，也不提供系统回收站或彻底删除。写入响应需提示运行中的 App 要重启或重新扫描后才能看到改动。
-- 命令行工具随 App 一起分发，位于 `SwiftCull.app/Contents/Helpers/swiftcull`；`AgentCLIInstaller` 在 `/usr/local/bin/swiftcull` 创建或移除符号链接，由设置页的一键安装/卸载按钮调用。不要再在 `dist/` 额外产出独立可执行文件。
+- 命令行工具与 App 共用 `SwiftCull.app/Contents/MacOS/SwiftCull`，`SwiftCull.app/Contents/Helpers/swiftcull` 是指向它的相对符号链接；`AgentCLIInstaller` 在 `/usr/local/bin/swiftcull` 创建或移除符号链接，由设置页的一键安装/卸载按钮调用。不要再在 `dist/` 额外产出独立可执行文件或复制第二份 CLI 二进制。
 - 路径解析不依赖 `Bundle.main` 的进程身份：`Workspace.appDirectory` 对非 `.app` 进程固定为 `SwiftCull`；`PhotoMetadata.executable` 按 `SWIFTCULL_EXIFTOOL` → App 包内资源（含经 `/usr/local/bin` 符号链接启动的 `Contents/Helpers/swiftcull`）→ 可执行文件旁的 `SwiftCull.app` → `.build/vendor/Image-ExifTool-13.68/exiftool` 顺序解析。
-- `Scripts/build.sh` 产出 `dist/SwiftCull.app`（内含 `Contents/Helpers/swiftcull`）。
+- `Scripts/build.sh` 产出 `dist/SwiftCull.app`（`Contents/Helpers/swiftcull` 为指向主可执行文件的相对符号链接）。
