@@ -291,7 +291,10 @@ final class Library {
     @ObservationIgnored var syncPriority = Set<URL>()
 
     @ObservationIgnored var lightroomTask: Task<Void, Never>?
+    @ObservationIgnored var lightroomPendingAdds: [String] = []
+    @ObservationIgnored var lightroomAddsRevision = -1
 
+    var lightroomMembers: [String: Set<String>] = [:]
     var lightroomStatus = "等待 Lightroom Classic 响应"
 
     var lightroomEnabled = UserDefaults.standard.object(forKey: "lightroomSync") as? Bool ?? true {
@@ -302,7 +305,10 @@ final class Library {
     }
 
     var lightroomFoldersEnabled = UserDefaults.standard.object(forKey: "lightroomFoldersSync") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(lightroomFoldersEnabled, forKey: "lightroomFoldersSync") }
+        didSet {
+            UserDefaults.standard.set(lightroomFoldersEnabled, forKey: "lightroomFoldersSync")
+            configureLightroom()
+        }
     }
 
     @ObservationIgnored var metadataRecords = MetadataRecords()

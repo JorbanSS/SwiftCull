@@ -76,7 +76,8 @@ struct AgentLibrary: Sendable {
             do {
                 catalog = try Catalog.scan(workspace.folders, active: workspace.active,
                                            excluded: workspace.excluded ?? [],
-                                           store: hasDatabase ? editStore : nil)
+                                           store: hasDatabase ? editStore : nil,
+                                           lightroomRemoved: workspace.lightroomRemoved ?? [:])
             } catch {
                 throw AgentError.failed("扫描图库失败：\(error.localizedDescription)")
             }

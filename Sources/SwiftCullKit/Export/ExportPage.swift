@@ -22,6 +22,7 @@ struct ExportSheet: View {
         let format: PhotoExporter.Format
         let options: ImageEncoder.Options
         let transform: PhotoTransform
+        let metadata: WatermarkContext?
     }
 
     private struct Batch: Equatable {
@@ -78,7 +79,12 @@ struct ExportSheet: View {
         let sample = photos.first { $0.id == previewPhotoID }
             ?? photos.first { $0.id == library.selected?.id }
             ?? photos.first
-        let request = sample.map { Request(id: $0.id, format: format, options: settings, transform: library.transform(for: $0)) }
+        let request = sample.map { photo in
+            let capture = library.captures[photo.id] ?? library.captures[photo.preview]
+            let metadata = capture.map { WatermarkContext(capture: $0, filename: photo.name) }
+            return Request(id: photo.id, format: format, options: settings,
+                           transform: library.transform(for: photo), metadata: metadata)
+        }
         let namingExample: String? = {
             guard config.naming.enabled, let sample else { return nil }
             let date = namingDate?.url == sample.preview ? namingDate?.date : nil
@@ -162,7 +168,8 @@ struct ExportSheet: View {
             if request.format.converts {
                 let result = try await ImageEncoder.compare(photo, transform: request.transform,
                                                             format: request.format,
-                                                            options: previewOptions(request.options))
+                                                            options: previewOptions(request.options),
+                                                            metadata: request.metadata)
                 try Task.checkCancellation()
                 pair = result
                 original = nil
@@ -441,4 +448,5 @@ struct ExportSheet: View {
             }
         }
     }
+
 }

@@ -8,6 +8,8 @@ actor LightroomBridge {
         var changes: [(Photo, CatalogEdit)] = []
         var submitted: [URL] = []
         var folders: [URL]? = nil
+        var members: [String: Set<String>]?
+        var addResults: [(path: String, skipped: Bool)] = []
     }
     private struct Entry {
         let photo: Photo
@@ -22,6 +24,10 @@ actor LightroomBridge {
     private var issued = Date.distantPast
     private var entries: [Entry] = []
     private var cursor = 0
+    private var lastInventory = Date.distantPast
+    private var legacyFolders = false
+    private var requestLegacyList = false
+    private var supportsAdd = false
     private var status = Result().status
     private var revision = -1
     private var byPath: [String: Int] = [:]
@@ -38,6 +44,10 @@ actor LightroomBridge {
         token = ""
         status = Result().status
         issued = .distantPast
+        lastInventory = .distantPast
+        legacyFolders = false
+        requestLegacyList = false
+        supportsAdd = false
     }
 
     static func escape(_ text: String) -> String {
@@ -95,7 +105,33 @@ actor LightroomBridge {
         }
     }
 
-    func poll(photos: [Photo], revision: Int, selected: Photo?, priority: [Photo]) throws -> Result {
+    private static func inventory(_ lines: ArraySlice<Substring>) throws -> [String: Set<String>] {
+        let error = FileIssue("Lightroom Classic 照片清单不完整，已保留上次同步结果。")
+        var members: [String: Set<String>] = [:]
+        var folder: String?
+        for line in lines {
+            try Task.checkCancellation()
+            let row = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard row.count == 2, let value = String(row[1]).removingPercentEncoding,
+                  !value.isEmpty, !value.contains("\0") else { throw error }
+            switch row[0] {
+            case "F":
+                guard value.hasPrefix("/"), value != "/", members[value] == nil,
+                      URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL.path == value else { throw error }
+                let canonical = PhotoPath.canonical(value)
+                folder = canonical
+                members[canonical] = []
+            case "P":
+                guard let folder, !value.contains("/"), value != ".", value != ".." else { throw error }
+                members[folder, default: []].insert(value)
+            default: throw error
+            }
+        }
+        return members
+    }
+
+    func poll(photos: [Photo], revision: Int, selected: Photo?, priority: [Photo],
+              syncFolders: Bool = true, additions: [String] = []) throws -> Result {
         try Task.checkCancellation()
         var result = Result(status: status)
         var page: [Photo] = []
@@ -103,16 +139,55 @@ actor LightroomBridge {
            text.hasPrefix(token + "\t") {
             let lines = text.split(separator: "\n")
             let header = lines[0].split(separator: "\t", omittingEmptySubsequences: false)
-            guard (3...4).contains(header.count) else { throw FileIssue("Lightroom Classic 插件版本不匹配。") }
-            if header.count == 4, let text = String(header[3]).removingPercentEncoding {
+            var rows = lines.dropFirst()
+            guard (3...6).contains(header.count) else { throw FileIssue("Lightroom Classic 插件版本不匹配。") }
+            if header.count == 5 || header.count == 6 {
+                guard token.hasSuffix("-af"), header[1] == "ok", header[3] == "manifest",
+                      let count = Int(header[4]), (0...rows.count).contains(count), text.hasSuffix("\n") else {
+                    throw FileIssue("Lightroom Classic 照片清单不完整。")
+                }
+                if header.count == 6 {
+                    guard header[5] == "add" else { throw FileIssue("Lightroom Classic 插件版本不匹配。") }
+                    supportsAdd = true
+                } else {
+                    supportsAdd = false
+                }
+                if syncFolders {
+                    let members = try Self.inventory(rows.prefix(count))
+                    result.members = members
+                    result.folders = members.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
+                }
+                rows = rows.dropFirst(count)
+                if header.count == 6, header[1] == "ok" {
+                    while let line = rows.first, line.hasPrefix("A\t") {
+                        let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+                        guard columns.count == 3, let path = String(columns[1]).removingPercentEncoding,
+                              path.hasPrefix("/"), !path.contains("\0"), columns[2] == "ok" || columns[2] == "skip" else {
+                            throw FileIssue("Lightroom Classic 返回了无效的照片结果。")
+                        }
+                        result.addResults.append((path, columns[2] == "skip"))
+                        rows = rows.dropFirst()
+                    }
+                }
+                legacyFolders = false
+            } else if header.count == 3, token.hasSuffix("-af"), header[1] == "ok" {
+                legacyFolders = true
+                requestLegacyList = true
+                lastInventory = .distantPast
+            } else if syncFolders, header[1] == "ok", header.count == 4, let text = String(header[3]).removingPercentEncoding {
                 result.folders = text.split(separator: "\n", omittingEmptySubsequences: true).compactMap { value in
                     let path = String(value)
                     guard path.hasPrefix("/"), !path.contains("\0") else { return nil }
                     return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
                 }
             }
-            if self.revision == revision { result.changes = try accept(lines.dropFirst()) }
-            status = header[1] == "ok" ? "已连接 Lightroom Classic" : "部分更改未同步，将自动重试"
+            if self.revision == revision, header[1] == "ok" { result.changes = try accept(rows) }
+            if header[1] != "ok" { status = "部分更改未同步，将自动重试" }
+            else if legacyFolders { status = "已连接，请更新 Lightroom 插件以双向同步" }
+            else if syncFolders && !supportsAdd { status = "已连接，请更新 Lightroom 插件以双向同步" }
+            else if result.addResults.contains(where: \.skipped) { status = "已连接，有照片未加入 Lightroom" }
+            else { status = "已连接 Lightroom Classic" }
+            result.status = status
             if self.revision != revision {
                 byPath.removeAll(keepingCapacity: true)
                 for (index, photo) in photos.enumerated() {
@@ -139,8 +214,25 @@ actor LightroomBridge {
                                                     attributes: [.posixPermissions: 0o700])
         }
         try Task.checkCancellation()
-        token = UUID().uuidString + "-f"
+        token = UUID().uuidString
+        let wantsAdds = syncFolders && supportsAdd && !additions.isEmpty
+        if syncFolders {
+            if Date().timeIntervalSince(lastInventory) >= 20 || wantsAdds {
+                token += requestLegacyList ? "-f" : "-af"
+                requestLegacyList = false
+                lastInventory = Date()
+            }
+        }
         var payload = token + "\n"
+        if token.hasSuffix("-af"), supportsAdd, syncFolders {
+            var sent = Set<String>()
+            var count = 0
+            for path in additions where count < 64 {
+                guard path.hasPrefix("/"), !path.contains("\0"), sent.insert(path).inserted else { continue }
+                payload += "A\t" + Self.escape(path) + "\n"
+                count += 1
+            }
+        }
         entries = []
         if !page.isEmpty {
             try store.transaction { db in

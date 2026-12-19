@@ -783,8 +783,19 @@ private struct FolderBranch: View {
         .listRowSeparator(.hidden)
         .contextMenu {
             if let imported {
+                if imported.lightroomFiles != nil {
+                    Button("停止跟随 Lightroom，显示全部本地照片") { library.open(url, recursive: false) }
+                        .disabled(!library.canImport)
+                } else if !imported.recursive, library.lightroomMembers[PhotoPath.canonical(url)] != nil {
+                    Button("跟随 Lightroom，隐藏其中移除的照片") { library.followLightroom(url) }
+                        .disabled(!library.canImport)
+                }
                 Button(imported.recursive ? "仅显示本层" : "包括子文件夹") {
                     library.open(url, recursive: !imported.recursive)
+                }
+                if library.hasLightroomRemoved(under: url) {
+                    Button("重新加入 Lightroom") { library.retryLightroom(url) }
+                        .disabled(!library.canImport)
                 }
             }
             Button("在访达中打开", systemImage: "folder") {
