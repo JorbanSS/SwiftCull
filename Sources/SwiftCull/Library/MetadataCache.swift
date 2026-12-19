@@ -22,6 +22,12 @@ struct FileFingerprint: Codable, Equatable, Sendable {
     }
 
     static func read(_ url: URL) -> FileFingerprint? {
+        // Virtual Photos assets have stable identities before an original is materialized.
+        if PhotoLibraryPath.isVirtual(url) {
+            let digest = FileHash.digest(PhotoPath.canonical(url).precomposedStringWithCanonicalMapping)
+            let inode = UInt64(digest.prefix(16), radix: 16) ?? 1
+            return FileFingerprint(inode: inode, size: 0, modifiedSeconds: 0, modifiedNanoseconds: 0)
+        }
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         let time = info.st_mtimespec

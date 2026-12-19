@@ -84,6 +84,7 @@ enum PhotoExporter {
                     verifyHash: Bool = false,
                     skipExisting: Bool = false,
                     sequences: [URL: Int] = [:],
+                    photoLibrary: any PhotoLibraryProviding = SystemPhotoLibraryProvider.shared,
                     progress: @MainActor @Sendable (Int) -> Void = { _ in },
                     cardProgress: (@MainActor @Sendable (Int, Int64) -> Void)? = nil) async -> Report {
         var report = Report()
@@ -94,6 +95,19 @@ enum PhotoExporter {
         }
         for (i, photo) in photos.enumerated() {
             if Task.isCancelled { report.cancelled = true; break }
+            if photo.isPhotoLibraryAsset {
+                do {
+                    _ = try await photoLibrary.materialize(photo)
+                } catch is CancellationError {
+                    report.cancelled = true
+                    break
+                } catch {
+                    report.failures.append("\(photo.name) · \(error.localizedDescription)")
+                    report.failedPhotos.append(photo)
+                    await progress(i + 1)
+                    continue
+                }
+            }
             let outputs = outputs(for: photo, format: format, transform: transforms[photo.id.path] ?? PhotoTransform(), recompress: options != nil)
             if format.requiresRaw && photo.rawSource == nil { report.missingRaw += 1 }
             if !outputs.isEmpty {

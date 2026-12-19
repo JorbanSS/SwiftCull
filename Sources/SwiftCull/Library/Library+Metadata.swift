@@ -74,6 +74,11 @@ extension Library {
                     if addressesChanged || coordinatesChanged { save() }
                     footprintRevision += 1
                     refreshDerivedSources()
+                    if !pendingPhotoLibraryRatings.isEmpty {
+                        let pending = pendingPhotoLibraryRatings
+                        pendingPhotoLibraryRatings = []
+                        loadRatings(pending)
+                    }
                 }
             }
             if !metadataLoaded {
@@ -103,6 +108,59 @@ extension Library {
                 let fingerprint = fingerprints[original.id]
                 let edit = edits.isEmpty ? nil : fingerprint.flatMap { edits[EditStore.Key(original, inode: $0.inode)] }
                 if let edit, !edit.pending.isEmpty { syncPriority.insert(photo.id) }
+                if photo.isPhotoLibraryAsset {
+                    guard let fingerprint else { continue }
+                    let capture = photoLibraryCaptures[photo.id] ?? PhotoFilter.Capture(camera: "", lens: "", day: "")
+                    let values = edit?.applying() ?? SidecarMetadata()
+                    let rating = min(5, max(0, values.rating ?? 0))
+                    if pending[photo.id] == nil, !written.contains(photo.id) { ratings[photo.id] = rating }
+                    if labelVersion[photo.id] == labelVersions[photo.id], pendingLabels[photo.id] == nil {
+                        labels[photo.id] = values.colorLabel
+                    }
+                    if flagVersion[photo.id] == flagVersions[photo.id], pendingFlags[photo.id] == nil {
+                        flags[photo.id] = values.flag == .unflagged ? nil : values.flag
+                    }
+                    captures[photo.id] = capture
+                    let assetCoordinate = photoLibraryCoordinates[photo.id]
+                    let latitude = values.latitude ?? assetCoordinate?.latitude
+                    let longitude = values.longitude ?? assetCoordinate?.longitude
+                    if let latitude, let longitude,
+                       let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                        if coordinates[photo.id.path] != coordinate {
+                            coordinates[photo.id.path] = coordinate
+                            coordinatesChanged = true
+                        }
+                    } else if coordinates.removeValue(forKey: photo.id.path) != nil {
+                        coordinatesChanged = true
+                    }
+                    if let edit, edit.values["location"] != nil || edit.values["gps"] != nil,
+                       positionVersions[photo.id] == positionVersion[photo.id] {
+                        let old = workspace.addresses?[key]
+                        let text = edit.values["location"] ?? old?.formatted ?? ""
+                        let address = text.isEmpty ? nil : PhotoAddress(
+                            name: old?.formatted == text ? old?.name ?? "" : "",
+                            formatted: text, latitude: latitude, longitude: longitude)
+                        if old != address {
+                            if workspace.addresses == nil { workspace.addresses = [:] }
+                            workspace.addresses?[key] = address
+                            addressesChanged = true
+                        }
+                    }
+                    let record = MetadataRecord(fingerprint: fingerprint, rating: rating, capture: capture,
+                        label: labels[photo.id], flag: flags[photo.id],
+                        latitude: latitude, longitude: longitude, coordinatesChecked: true)
+                    if let old = metadataRecords[key], old.fingerprint == fingerprint,
+                       old.rating == (ratings[photo.id] ?? rating), old.capture.day == capture.day,
+                       old.capture.taken == capture.taken, old.label == record.label,
+                       old.flag == record.flag, old.latitude == latitude, old.longitude == longitude,
+                       old.coordinatesChecked == true {
+                        // Cached record already matches the current Photos asset and edits.
+                    } else {
+                        metadataRecords[key] = record
+                        saveMetadataCache()
+                    }
+                    continue
+                }
                 if let fingerprint,
                    let record = metadataRecords[key],
                    record.fingerprint == fingerprint,

@@ -20,6 +20,14 @@ final class Preview: Sendable {
         preparedCard = card
     }
 
+    /// Used for PhotoKit thumbnails and for lightweight placeholders.
+    init(image: CGImage? = nil, info: PhotoInfo? = nil, histogram: Histogram? = nil) {
+        preparedCard = nil
+        self.image = image
+        self.info = info
+        self.histogram = histogram
+    }
+
     func preparingCard(pixelLimit: Int? = nil) -> Preview {
         guard !Task.isCancelled, preparedCard == nil, let image, image.bitsPerComponent == 8,
               let space = image.colorSpace, space.model == .rgb,
@@ -67,6 +75,26 @@ final class Preview: Sendable {
         self.image = image
         self.info = entry.info
         self.histogram = entry.histogram
+    }
+
+    init?(data: Data, small: Bool) {
+        preparedCard = nil
+        guard let source = CGImageSourceCreateWithData(data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let jpeg = CGImageSourceGetType(source) as String? == "public.jpeg"
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: small ? 220 : 2880,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: jpeg,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: !jpeg
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        self.image = image
+        info = small ? nil : PhotoInfo(source: source)
+        histogram = small ? nil : Histogram(image: image)
     }
 
     init(url: URL, small: Bool) {

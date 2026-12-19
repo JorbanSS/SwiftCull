@@ -64,8 +64,8 @@ struct EditorMenu: View {
     }
 
     private func open(_ app: URL) {
-        let file = photo.rawSource ?? photo.preview
         Task {
+            guard let file = await library.materialize(photo) ?? photo.rawSource else { return }
             do {
                 _ = try await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init())
             } catch { library.issue = "无法打开 \(file.lastPathComponent)\n\(error.localizedDescription)" }
@@ -73,6 +73,10 @@ struct EditorMenu: View {
     }
 
     private func openInCameraRaw(_ app: URL) {
+        guard photo.rawSource != nil || !photo.isPhotoLibraryAsset else {
+            open(app)
+            return
+        }
         let file = photo.rawSource ?? photo.preview
         guard !Photo.rawTypes.contains(file.pathExtension.lowercased()) else {
             // Photoshop already sends RAW documents straight into Camera Raw.

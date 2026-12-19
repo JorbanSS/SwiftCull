@@ -25,7 +25,11 @@ extension Library {
         anchor = nil
         if animate { deletion += 1 }
         if let allSlot { allPhotos.remove(at: allSlot) }
+        if photo.isPhotoLibraryAsset {
+            photoLibraryPhotos.removeAll { $0.id == photo.id }
+        }
         if currentSource == .allPhotos { photos = allPhotos }
+        else if currentSource == .photoLibrary { photos = includeICloudPhotos ? photoLibraryPhotos : [] }
         else if let slot { photos.remove(at: slot) }
         if !visualResults.isEmpty { visualResults.removeAll { $0.id == photo.id } }
         if visualScores[photo.id] != nil { visualScores.removeValue(forKey: photo.id) }
@@ -82,9 +86,15 @@ extension Library {
                     storage.setDiscarded(true, for: photo)
                 }
                 allDiscarded.insert(contentsOf: batch.reversed(), at: 0)
+                let libraryDiscarded = batch.filter(\.isPhotoLibraryAsset)
+                if !libraryDiscarded.isEmpty {
+                    photoLibraryDiscarded.insert(contentsOf: libraryDiscarded.reversed(), at: 0)
+                }
                 if case .folder = currentSource {
                     let local = removals.prefix(batch.count).filter { $0.slot != nil }.map(\.photo)
                     discarded.insert(contentsOf: local.reversed(), at: 0)
+                } else if currentSource == .photoLibrary {
+                    discarded = includeICloudPhotos ? allDiscarded.filter(\.isPhotoLibraryAsset) : []
                 } else { discarded = allDiscarded }
                 removals.removeFirst(batch.count)
                 removed.append(contentsOf: batch)
@@ -101,6 +111,10 @@ extension Library {
                     }
                     if let allSlot = entry.allSlot, allSlot <= allPhotos.count {
                         allPhotos.insert(entry.photo, at: allSlot)
+                    }
+                    if entry.photo.isPhotoLibraryAsset,
+                       !photoLibraryPhotos.contains(where: { $0.id == entry.photo.id }) {
+                        photoLibraryPhotos.append(entry.photo)
                     }
                     if selecting && entry.marked { marked.insert(entry.photo.id) }
                     if let group = entry.group { reattach(group) }
@@ -210,10 +224,52 @@ extension Library {
         Task {
             defer { exclusiveMove = false }
             let store = editStore, snapshot = storage
-            let result: TrashResult
+            let localBatch = batch.filter { !$0.isPhotoLibraryAsset }
+            let libraryBatch = batch.filter(\.isPhotoLibraryAsset)
+            var result = TrashResult(storage: snapshot)
             do {
-                result = try await BackgroundTask.run(priority: .userInitiated) {
-                    try store.processTrash(batch, restoring: restoring, storage: snapshot)
+                if restoring {
+                    result = try await BackgroundTask.run(priority: .userInitiated) {
+                        var combined = TrashResult(storage: snapshot)
+                        if !localBatch.isEmpty {
+                            combined = try store.processTrash(localBatch, restoring: true, storage: snapshot)
+                        }
+                        if !libraryBatch.isEmpty {
+                            let virtual = try store.processTrash(libraryBatch, restoring: true, storage: combined.storage)
+                            combined.storage = virtual.storage
+                            combined.completed += virtual.completed
+                            combined.failures += virtual.failures
+                            combined.restored += virtual.restored
+                            combined.merged += virtual.merged
+                        }
+                        return combined
+                    }
+                } else {
+                    if !localBatch.isEmpty {
+                        result = try await BackgroundTask.run(priority: .userInitiated) {
+                            try store.processTrash(localBatch, restoring: false, storage: snapshot)
+                        }
+                    }
+                    if !libraryBatch.isEmpty {
+                        do {
+                            try await deletePhotoLibraryAssets(libraryBatch)
+                            let index = try await BackgroundTask.run(priority: .utility) {
+                                try store.trashIndex(for: libraryBatch)
+                            }
+                            let ids = libraryBatch.compactMap { index[TrashMark.path($0.id)]?.order }
+                            try await BackgroundTask.run(priority: .userInitiated) {
+                                try store.removeTrashMarks(ids)
+                            }
+                            for photo in libraryBatch {
+                                result.storage.remove(photo, discarded: true)
+                            }
+                            result.completed += libraryBatch
+                            let identifiers = Set(libraryBatch.compactMap { PhotoLibraryPath.assetID(from: $0.id) })
+                            forgetPhotoLibraryCache(identifiers: identifiers)
+                        } catch {
+                            result.failures.append("照片图库删除失败：\(error.localizedDescription)")
+                        }
+                    }
                 }
             } catch {
                 issue = error.localizedDescription
@@ -227,6 +283,9 @@ extension Library {
                 storage = result.storage
                 if restoring {
                     allPhotos = result.restored
+                    if includeICloudPhotos {
+                        photoLibraryPhotos = result.restored.filter(\.isPhotoLibraryAsset)
+                    }
                     for photo in result.completed {
                         if let group = removedGroups.removeValue(forKey: photo.id) { reattach(group) }
                     }
@@ -246,6 +305,7 @@ extension Library {
                 }
                 discarded.removeAll { completed.contains($0.id) }
                 allDiscarded.removeAll { completed.contains($0.id) }
+                photoLibraryDiscarded.removeAll { completed.contains($0.id) }
                 marked.subtract(completed)
                 if marked.isEmpty { endSelection() }
                 if restoring {

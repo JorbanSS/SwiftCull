@@ -40,11 +40,14 @@ extension Library {
                 self.allDiscarded.append(contentsOf: catalog.allDiscarded.filter { !existingDiscarded.contains($0.id) })
                 self.unavailable = catalog.unavailable
                 self.allPhotos.append(contentsOf: addedAll)
+                self.mergePhotoLibraryStorage()
                 switch self.currentSource {
                 case .smartFolder, .collection:
                     self.refreshDerivedSources()
-                case .allPhotos, .folder, .trash:
+                case .allPhotos, .localPhotos, .folder, .trash:
                     self.photos.append(contentsOf: added)
+                    self.refreshDerivedSources(sync: false)
+                case .photoLibrary:
                     self.refreshDerivedSources(sync: false)
                 }
                 self.scheduleAnalytics()
@@ -137,9 +140,12 @@ extension Library {
         case .folder(let url):
             sourceBeforeTrash = source
             workspace.active = url
-        case .allPhotos, .smartFolder, .collection:
+        case .allPhotos, .localPhotos, .photoLibrary, .smartFolder, .collection:
             sourceBeforeTrash = source
             workspace.active = nil
+            if case .photoLibrary = source, includeICloudPhotos, photoLibraryStatus == .off {
+                loadPhotoLibrary()
+            }
         }
         workspace.position.inBin = source == .trash
         currentSource = source
@@ -162,6 +168,10 @@ extension Library {
         switch source {
         case .allPhotos:
             return allPhotos
+        case .localPhotos:
+            return allPhotos.filter { !$0.isPhotoLibraryAsset }
+        case .photoLibrary:
+            return includeICloudPhotos ? photoLibraryPhotos : []
         case .folder(let root):
             return allPhotos.filter { storage.includes($0, root: root) }
         case .smartFolder(let id):
@@ -180,6 +190,12 @@ extension Library {
         case .allPhotos:
             photos = allPhotos
             discarded = allDiscarded
+        case .localPhotos:
+            photos = allPhotos.filter { !$0.isPhotoLibraryAsset }
+            discarded = allDiscarded.filter { !$0.isPhotoLibraryAsset }
+        case .photoLibrary:
+            photos = includeICloudPhotos ? photoLibraryPhotos : []
+            discarded = includeICloudPhotos ? allDiscarded.filter { $0.isPhotoLibraryAsset } : []
         case .folder(let root):
             photos = allPhotos.filter { catalog.includes($0, root: root) }
             discarded = allDiscarded.filter { catalog.includes($0, root: root) }
@@ -297,8 +313,9 @@ extension Library {
                 hiddenBursts = []
                 burstProgress = nil
                 searchFallback = false
-                allPhotos = catalog.allPhotos
-                allDiscarded = catalog.allDiscarded
+                allPhotos = catalog.allPhotos + (includeICloudPhotos ? photoLibraryPhotos : [])
+                allDiscarded = catalog.allDiscarded + (includeICloudPhotos ? photoLibraryDiscarded : [])
+                mergePhotoLibraryStorage()
                 analyticsDirty = true
                 footprintRevision += 1
                 removedGroups = [:]

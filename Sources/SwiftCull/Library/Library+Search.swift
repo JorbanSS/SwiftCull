@@ -293,8 +293,10 @@ extension Library {
         indexGeneration &+= 1
         let generation = indexGeneration
         let embedder = semantic.activeEmbedder
-        let photos = allPhotos + allDiscarded
-        let keptCount = allPhotos.count
+        // Photos library assets are not indexed in the background: fetching every
+        // iCloud thumbnail would download the whole library without user intent.
+        let photos = (allPhotos + allDiscarded).filter { !$0.isPhotoLibraryAsset }
+        let keptCount = allPhotos.filter { !$0.isPhotoLibraryAsset }.count
         let existing = annotations
         let existingVectors = semanticVectors
         let existingFeatures = featureVectors

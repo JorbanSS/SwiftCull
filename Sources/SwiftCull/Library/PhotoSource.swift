@@ -5,6 +5,8 @@ import SQLite3
 /// export, dashboard and creation entry points.
 enum PhotoSource: Hashable, Codable, Sendable {
     case allPhotos
+    case localPhotos
+    case photoLibrary
     case folder(URL)
     case smartFolder(SmartFolderID)
     case collection(UUID)
@@ -12,6 +14,11 @@ enum PhotoSource: Hashable, Codable, Sendable {
 
     var isTrash: Bool {
         if case .trash = self { return true }
+        return false
+    }
+
+    var isPhotoLibrary: Bool {
+        if case .photoLibrary = self { return true }
         return false
     }
 }

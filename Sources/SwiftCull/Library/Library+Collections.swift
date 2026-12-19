@@ -265,11 +265,19 @@ extension Library {
     }
 
     func copySelection() {
-        PhotoClipboard.write(copyTargets)
+        copy(copyTargets)
     }
 
     func copy(_ photos: [Photo]) {
-        PhotoClipboard.write(photos)
+        guard !photos.isEmpty else { return }
+        if photos.allSatisfy({ !$0.isPhotoLibraryAsset }) {
+            PhotoClipboard.write(photos)
+            return
+        }
+        Task { @MainActor in
+            let files = await materialize(photos)
+            PhotoClipboard.writeFiles(files)
+        }
     }
 
     func dragPaths(for photo: Photo) -> [String] {

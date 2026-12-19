@@ -98,10 +98,44 @@ struct FolderList: View {
     private var libraryRows: some View {
         collection("全部照片", icon: "photo.stack", usage: library.storage.total,
                    selected: library.currentSource == .allPhotos && !library.showsFootprintMap) { library.browse(nil) }
+        if library.includeICloudPhotos {
+            libraryRow("本机照片", icon: "photo.on.rectangle", count: library.localPhotoCount,
+                       help: "本机文件夹中的 \(library.localPhotoCount) 张照片",
+                       selected: library.currentSource == .localPhotos && !library.showsFootprintMap) {
+                library.selectSource(.localPhotos)
+            }
+            libraryRow("iCloud 照片", icon: "icloud.and.arrow.down", count: library.photoLibraryCount,
+                       help: "系统照片图库 · \(library.photoLibraryCount) 张",
+                       selected: library.currentSource == .photoLibrary && !library.showsFootprintMap) {
+                library.selectSource(.photoLibrary)
+            }
+        }
         footprintRow
         collection("回收站", icon: "trash", usage: library.storage.bin,
                    selected: library.currentSource == .trash && !library.showsFootprintMap,
                    action: library.browseBin)
+    }
+
+    private func libraryRow(_ title: String, icon: String, count: Int, help: String,
+                            selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                SidebarRowLabel(title, icon: icon)
+                Spacer()
+                if library.photoLibraryStatus == .loading && library.includeICloudPhotos && title == "iCloud 照片" {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }.contentShape(.rect)
+        }
+        .help(help)
+        .onHover { hovering in
+            if hovering { hoveredCollection = title }
+            else if hoveredCollection == title { hoveredCollection = nil }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(selectionBackground(selected, hovered: hoveredCollection == title))
     }
 
     @ViewBuilder

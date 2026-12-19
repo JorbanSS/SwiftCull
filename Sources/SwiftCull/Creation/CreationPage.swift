@@ -187,7 +187,11 @@ private struct CreationGallery: View {
         .task {
             guard covers.isEmpty else { return }
             let source = library.inBin ? [] : library.exportPhotos
-            let items = source.prefix(18).map { WallPhoto(url: $0.id, transform: library.transform(for: $0)) }
+            let preview = Array(source.prefix(18))
+            let materialized = preview.contains(where: \.isPhotoLibraryAsset)
+                ? await library.materialize(preview) : []
+            _ = materialized
+            let items = preview.map { WallPhoto(url: $0.id, transform: library.transform(for: $0)) }
             covers = await Self.makeCovers(items)
         }
     }

@@ -9,7 +9,9 @@ struct EmptyResults: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            if loading {
+            if library.currentSource == .photoLibrary && !library.searchActive && !library.filter.active {
+                photoLibraryEmpty
+            } else if loading {
                 ProgressView().controlSize(.small)
                 Text(library.visualSearchActive ? "正在查找视觉相似照片…" : "正在分析照片…")
                     .font(.callout).foregroundStyle(.secondary)
@@ -36,5 +38,39 @@ struct EmptyResults: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var photoLibraryEmpty: some View {
+        if !library.includeICloudPhotos {
+            Text("未开启 iCloud 照片").font(.headline)
+            Text("开启「包含 iCloud 照片」后，系统照片图库会并入全部照片，并可在这里浏览。")
+                .font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("包含 iCloud 照片") { library.includeICloudPhotos = true }
+        } else {
+            switch library.photoLibraryStatus {
+            case .loading, .off:
+                ProgressView().controlSize(.small)
+                Text("正在读取照片图库…").font(.callout).foregroundStyle(.secondary)
+            case .denied, .restricted:
+                Text(library.photoLibraryStatus.title).font(.headline)
+                Text("请在系统设置中允许 SwiftCull 访问照片，然后重新读取照片图库。")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 8) {
+                    Button("打开系统设置") { library.openPhotoLibrarySettings() }
+                    Button("重新读取") { library.loadPhotoLibrary() }
+                }
+            case .failed(let message):
+                Text("无法读取照片图库").font(.headline)
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                Button("重新读取") { library.loadPhotoLibrary() }
+            case .ready:
+                Text("照片图库中没有照片").font(.headline)
+                Text("在系统「照片」应用中添加照片后会显示在这里。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 }

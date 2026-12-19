@@ -206,6 +206,19 @@ final class CreationStudio {
     }
 
     func add(_ items: [Photo], library: Library) {
+        if items.contains(where: \.isPhotoLibraryAsset) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let files = await library.materialize(items)
+                guard !Task.isCancelled else { return }
+                self.addResolved(files.map { Photo(preview: $0) }, library: library)
+            }
+            return
+        }
+        addResolved(items, library: library)
+    }
+
+    private func addResolved(_ items: [Photo], library: Library) {
         var ids = Set(project.photos.map(\.url))
         let added = items.filter { ids.insert($0.id).inserted }
         guard ids.count <= StudioAsset.limit else { issue = "每个作品最多使用 \(StudioAsset.limit) 张照片。可在导出页多选或筛选后再加入。"; return }

@@ -94,6 +94,7 @@ extension Library {
         guard !started else { return }
         started = true
         configureLightroom()
+        if includeICloudPhotos { beginObservingPhotoLibrary() }
         do {
             workspace = try workspaceDatabase.load()
         } catch {
@@ -112,6 +113,7 @@ extension Library {
         currentSource = restoredSource
         sourceBeforeTrash = workspace.active.map { .folder($0) } ?? .allPhotos
         inBin = restoredSource == .trash
+        if includeICloudPhotos { loadPhotoLibrary() }
         restoringSession = true
         Task {
             await semantic.prepare()
@@ -227,6 +229,9 @@ extension Library {
         gpsProgress = nil
         scanTask?.cancel()
         matchTask?.cancel()
+        photoLibraryTask?.cancel()
+        photoLibraryRefresh.cancel()
+        photoLibrary.stopObserving()
         optionsRefresh.cancel()
         warmTask?.cancel()
         readTask?.cancel()

@@ -40,11 +40,6 @@ struct FootprintView: View {
                                    selectedClusterIDs = []
                                    selectingCluster = false
                                })
-                .overlay(alignment: .topTrailing) {
-                    if !library.gpxTracks.isEmpty {
-                        trackControls.padding(10)
-                    }
-                }
 
             if !clusterPhotos.isEmpty {
                 VStack {
@@ -106,6 +101,9 @@ struct FootprintView: View {
     @ToolbarContentBuilder
     private var mapToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            if !library.gpxTracks.isEmpty {
+                trackControls
+            }
             Button {
                 beginShare()
             } label: {
@@ -216,12 +214,7 @@ struct FootprintView: View {
         } label: {
             Label("轨迹", systemImage: "map")
                 .labelStyle(.iconOnly)
-                .frame(width: 32, height: 32)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .background(.regularMaterial, in: Circle())
         .help("管理轨迹")
         .accessibilityLabel("管理轨迹")
     }

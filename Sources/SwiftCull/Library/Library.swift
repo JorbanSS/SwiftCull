@@ -25,7 +25,11 @@ enum PhotoClipboard {
     /// Writes the original photo files (including paired RAW) to the pasteboard as file URLs.
     @MainActor
     static func write(_ photos: [Photo], to pasteboard: NSPasteboard = .general) {
-        let files = photos.flatMap(\.files)
+        writeFiles(photos.flatMap(\.files), to: pasteboard)
+    }
+
+    @MainActor
+    static func writeFiles(_ files: [URL], to pasteboard: NSPasteboard = .general) {
         guard !files.isEmpty else { return }
         pasteboard.clearContents()
         pasteboard.writeObjects(files.map { $0 as NSURL })
@@ -67,6 +71,63 @@ final class Library {
 
     /// Unified source of truth for the sidebar, preview, quick filter, export, dashboard and creation.
     var currentSource: PhotoSource = .allPhotos
+
+    @ObservationIgnored let photoLibrary: any PhotoLibraryProviding
+
+    /// Whether the system Photos library is part of 全部照片 and may fetch iCloud originals on demand.
+    var includeICloudPhotos: Bool = false {
+        didSet {
+            guard oldValue != includeICloudPhotos else { return }
+            if sessionFile == Workspace.file { PhotoLibraryPath.includeICloud = includeICloudPhotos }
+            if includeICloudPhotos {
+                beginObservingPhotoLibrary()
+                loadPhotoLibrary()
+            } else {
+                photoLibraryTask?.cancel()
+                photoLibraryGeneration &+= 1
+                photoLibraryStatus = .off
+                photoLibraryPhotos = []
+                photoLibraryDiscarded = []
+                photoLibraryCaptures = [:]
+                photoLibraryCoordinates = [:]
+                photoLibrarySizes = [:]
+                photoLibraryAssetMap = [:]
+                photoLibraryCacheLoaded = false
+                if currentSource == .localPhotos || currentSource == .photoLibrary {
+                    currentSource = .allPhotos
+                    sourceBeforeTrash = .allPhotos
+                    workspace.active = nil
+                }
+                applyPhotoLibraryChange()
+            }
+        }
+    }
+
+    var photoLibraryStatus: PhotoLibraryStatus = .off
+
+    var photoLibraryPhotos: [Photo] = []
+
+    @ObservationIgnored var photoLibraryDiscarded: [Photo] = []
+
+    @ObservationIgnored var photoLibraryCaptures: [URL: PhotoFilter.Capture] = [:]
+
+    @ObservationIgnored var photoLibraryCoordinates: [URL: PhotoCoordinate] = [:]
+
+    @ObservationIgnored var photoLibrarySizes: [URL: Int64] = [:]
+
+    @ObservationIgnored var photoLibraryAssetMap: [String: PhotoLibraryAsset] = [:]
+
+    @ObservationIgnored var photoLibraryCacheLoaded = false
+
+    @ObservationIgnored var pendingPhotoLibraryRatings: [Photo] = []
+
+    @ObservationIgnored let photoLibraryCatalog: PhotoLibraryCatalogStore
+
+    @ObservationIgnored var photoLibraryGeneration = 0
+
+    @ObservationIgnored var photoLibraryTask: Task<Void, Never>?
+
+    @ObservationIgnored let photoLibraryRefresh = DebouncedTask()
 
     @ObservationIgnored var sourceBeforeTrash: PhotoSource = .allPhotos
 
@@ -615,8 +676,13 @@ final class Library {
     init(sessionFile: URL = Workspace.file, disk: DiskCache = DiskCache(),
          indexStore: SearchIndexStore = SearchIndexStore(),
          semantic: SemanticSearchManager = SemanticSearchManager(),
-         cardHistoryURL: URL = CardHistoryStore.file) {
+         cardHistoryURL: URL = CardHistoryStore.file,
+         photoLibrary: any PhotoLibraryProviding = SystemPhotoLibraryProvider.shared) {
+        self.photoLibrary = photoLibrary
         self.sessionFile = sessionFile
+        self.photoLibraryCatalog = PhotoLibraryCatalogStore(
+            file: sessionFile.deletingLastPathComponent().appending(path: "PhotoLibraryCatalog.plist"))
+        self.includeICloudPhotos = sessionFile == Workspace.file ? PhotoLibraryPath.includeICloud : false
         self.workspaceDatabase = WorkspaceDatabase(file: sessionFile)
         self.editStore = EditStore(session: sessionFile)
         let directory = sessionFile.deletingLastPathComponent()
@@ -640,7 +706,9 @@ final class Library {
         self.indexStore = indexStore
         self.semantic = semantic
         self.metadataStore = MetadataCacheStore(root: disk.root.appending(path: "Metadata", directoryHint: .isDirectory))
-        cache = PreviewCache(disk: disk)
+        let previewCache = PreviewCache(disk: disk)
+        previewCache.disk.photoProvider = photoLibrary
+        cache = previewCache
         let activity = BackgroundActivity()
         self.activity = activity
         card = CardTransfer(ledgerFile: sessionFile.deletingLastPathComponent()
@@ -671,6 +739,10 @@ final class Library {
     var title: String {
         if inBin { return "回收站" }
         switch currentSource {
+        case .localPhotos:
+            return "本机照片"
+        case .photoLibrary:
+            return "iCloud 照片"
         case .folder(let active):
             return active.lastPathComponent
         case .smartFolder(let id):

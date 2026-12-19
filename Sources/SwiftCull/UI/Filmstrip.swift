@@ -55,12 +55,21 @@ struct Filmstrip: View {
     }
 
     private func share(_ item: Photo) {
-        let files = item.files
         Task { @MainActor in
+            let files = await library.materialize([item])
+            guard !files.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(80))
             if !ShareService.shared.present(files) {
                 library.issue = "无法打开分享面板。"
             }
+        }
+    }
+
+    private func revealInFinder(_ item: Photo) {
+        Task { @MainActor in
+            let files = await library.materialize([item])
+            guard !files.isEmpty else { return }
+            NSWorkspace.shared.activateFileViewerSelecting(files)
         }
     }
 
@@ -75,7 +84,7 @@ struct Filmstrip: View {
         Button("分享", systemImage: "square.and.arrow.up") { share(item) }
         Divider()
         Button("在访达中显示", systemImage: "folder") {
-            NSWorkspace.shared.activateFileViewerSelecting(item.files)
+            revealInFinder(item)
         }
         EditorMenu(photo: item, library: library)
         if !library.inBin {

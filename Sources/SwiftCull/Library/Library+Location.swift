@@ -171,6 +171,7 @@ extension Library {
     }
 
     func loadGPXPhotoInfo(for photos: [Photo]) async throws -> [URL: GPXPhotoInfo] {
+        _ = await materialize(photos.filter(\.isPhotoLibraryAsset))
         let store = editStore
         return try await BackgroundTask.run(priority: .userInitiated) {
             var info = try GPXPhotoTimingReader.read(photos)

@@ -12,6 +12,8 @@ final class DiskCache {
     }
 
     let root: URL
+    /// Supplies thumbnails/previews for virtual Photos library assets.
+    var photoProvider: (any PhotoLibraryProviding)?
     private let queue = DispatchQueue(label: "SwiftCull.disk-cache", qos: .utility)
     private var generations: [Kind: Int] = [:]
     private var writes: [Kind: Int] = [:]
@@ -79,7 +81,8 @@ final class DiskCache {
 
     private func decode(_ url: URL, kind: Kind, generation: Int) async -> Preview? {
         let directory = root.appending(path: kind.rawValue, directoryHint: .isDirectory)
-        guard let result = await Self.read(url, directory: directory, small: kind == .thumbnails),
+        guard let result = await Self.read(url, directory: directory, small: kind == .thumbnails,
+                                          provider: photoProvider),
               !Task.isCancelled else { return nil }
         if result.hit { hits[kind, default: 0] += 1 }
         guard loading[Request(url: url, kind: kind, generation: generation)]?.isEmpty == false,
@@ -125,6 +128,8 @@ final class DiskCache {
         for photo in photos {
             guard !Task.isCancelled else { return [] }
             let url = photo.id
+            // Never warm the whole Photos library: iCloud assets are fetched on demand.
+            if PhotoLibraryPath.isVirtual(url) { continue }
             guard let fingerprint = FileFingerprint.read(url) else { continue }
             func absent(_ directory: URL, small: Bool) -> Bool {
                 let key = Self.key(for: url, fingerprint: fingerprint, small: small)
@@ -158,13 +163,19 @@ final class DiskCache {
     }
 
     @concurrent
-    private static func read(_ url: URL, directory: URL, small: Bool) async -> Result? {
+    private static func read(_ url: URL, directory: URL, small: Bool,
+                             provider: (any PhotoLibraryProviding)?) async -> Result? {
         guard !Task.isCancelled else { return nil }
+        let file = key(for: url, small: small).map { directory.appending(path: $0 + ".scache", directoryHint: .notDirectory) }
+        if let file, let bytes = try? Data(contentsOf: file), let preview = Preview(record: bytes) {
+            return Result(preview: preview, file: file, hit: true)
+        }
+        if PhotoLibraryPath.isVirtual(url) {
+            let preview = await provider?.preview(for: url, small: small) ?? Preview()
+            guard !Task.isCancelled else { return nil }
+            return Result(preview: preview, file: file, hit: false)
+        }
         return autoreleasepool {
-            let file = key(for: url, small: small).map { directory.appending(path: $0 + ".scache", directoryHint: .notDirectory) }
-            if let file, let bytes = try? Data(contentsOf: file), let preview = Preview(record: bytes) {
-                return Result(preview: preview, file: file, hit: true)
-            }
             return Result(preview: Preview(url: url, small: small), file: file, hit: false)
         }
     }

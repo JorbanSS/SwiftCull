@@ -143,6 +143,36 @@ struct Preferences: View {
                 Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组；重新计算会忽略旧缓存并按当前算法提取特征。移入 SwiftCull 回收站后，原片仍在原文件夹中，访达和其他应用仍可访问。只有确认移到系统回收站才会移动文件。")
             }
             Section {
+                Toggle("包含 iCloud 照片", isOn: Binding(
+                    get: { library.includeICloudPhotos }, set: { library.includeICloudPhotos = $0 }))
+                if library.includeICloudPhotos {
+                    HStack(spacing: 8) {
+                        if library.photoLibraryStatus == .loading {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: library.photoLibraryStatus == .ready ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                                .foregroundStyle(library.photoLibraryStatus == .ready ? .green : .orange)
+                                .accessibilityHidden(true)
+                        }
+                        Text(library.photoLibraryStatus.title).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("重新读取") { library.loadPhotoLibrary() }
+                            .disabled(library.photoLibraryStatus == .loading)
+                    }
+                    if library.photoLibraryStatus == .denied || library.photoLibraryStatus == .restricted {
+                        Button("打开系统设置") { library.openPhotoLibrarySettings() }
+                    }
+                }
+            } header: {
+                Text("照片图库")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("开启后，系统「照片」图库会并入全部照片，并新增「iCloud 照片」数据源。浏览、评分、旗标、颜色标签、收藏夹、智能文件夹、搜索和导出均可像本机照片一样使用。")
+                    Text("SwiftCull 只读取照片图库；编辑保存在本机，不写回照片.app。需要原件的操作（导出、分享、创建工坊等）会按需下载并缓存原片，可在「缓存」中清除。")
+                    Text("关闭后不读取照片图库，全部照片只包含本机文件夹；「彻底删除」照片图库资产会同时从照片.app 和 iCloud 设备中删除。")
+                }
+            }
+            Section {
                 Toggle("与 Lightroom Classic 双向同步", isOn: Binding(
                     get: { library.lightroomEnabled }, set: { library.lightroomEnabled = $0 }))
                 if library.lightroomEnabled {
@@ -462,10 +492,17 @@ struct Preferences: View {
                     Button("清理缩略图与预览") { Task { await update(Set(DiskCache.Kind.allCases)) } }
                         .disabled(working || sizes.values.allSatisfy { $0 == 0 })
                 }
+                HStack {
+                    Text("照片图库原件缓存")
+                    Spacer()
+                    Button("清理") { library.clearPhotoLibraryMaterializedCache() }
+                        .accessibilityLabel("清理照片图库原件缓存")
+                        .disabled(working)
+                }
             } header: {
                 Text("本地缓存")
             } footer: {
-                Text("清理会保留照片、星级、回收站和浏览位置，缩略图和预览会在再次浏览时按需重建。搜索索引请在「搜索」中管理。")
+                Text("清理会保留照片、星级、回收站和浏览位置，缩略图和预览会在再次浏览时按需重建。照片图库原件缓存只保存为导出、分享等临时落地的副本，清理不会影响照片.app 中的原件。搜索索引请在「搜索」中管理。")
             }
             if let error { Text(error).foregroundStyle(.red) }
         }

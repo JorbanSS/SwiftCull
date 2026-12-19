@@ -23,6 +23,27 @@ struct PhotoInfo: Codable, Sendable {
         return values.joined(separator: " · ")
     }
 
+    /// Lightweight metadata for Photos library assets before their original is fetched.
+    init(creationDate: Date?, pixelWidth: Int, pixelHeight: Int,
+         latitude: Double?, longitude: Double?) {
+        if let creationDate {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.dateFormat = "yyyy年M月d日 EEEE HH:mm"
+            date = formatter.string(from: creationDate)
+        }
+        if pixelWidth > 0, pixelHeight > 0 {
+            dimensions = "\(pixelWidth) × \(pixelHeight)"
+            let mp = Double(pixelWidth) * Double(pixelHeight) / 1_000_000
+            if mp >= 0.1 { megapixels = mp.formatted(.number.precision(.fractionLength(0...1))) + " MP" }
+        }
+        if let latitude, let longitude, abs(latitude) <= 90, abs(longitude) <= 180 {
+            self.latitude = latitude
+            self.longitude = longitude
+        }
+    }
+
     init(source: CGImageSource) {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return }
         let tiff = props["{TIFF}"] as? [String: Any] ?? [:]

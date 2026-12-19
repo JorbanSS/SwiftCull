@@ -12,6 +12,7 @@
     <key>CFBundleVersion</key><string>40</string>
     <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSPhotoLibraryUsageDescription</key><string>读取系统照片图库，将照片作为 SwiftCull 的数据源进行浏览、整理和导出。</string>
     <key>NSPhotoLibraryAddUsageDescription</key><string>将你选择导出的实况照片添加到系统照片图库。</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
