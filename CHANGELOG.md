@@ -1,5 +1,11 @@
 # 版本更新
 
+## 1.34.1
+
+- CLI/MCP 与 App 合并为单一可执行文件：通过 `swiftcull` 进程名或 `--cli` 启动命令行，否则启动 App；移除独立的 `SwiftCullCLI` target。
+- `Contents/Helpers/swiftcull` 改为指向 `Contents/MacOS/SwiftCull` 的相对符号链接，避免重复打包约 21 MB 可执行文件；App 包体约 54 MB 降至 33 MB，DMG 约 17 MB 降至 11 MB。
+- 补充单二进制分发测试，并同步更新 README 与 AGENTS 打包约定。
+
 ## 1.34.0
 
 - 新增系统「照片」图库数据源：侧栏在「全部照片」下提供「本机照片」「iCloud 照片」，可在设置中切换「包含 iCloud 照片」；关闭后隐藏两个来源，不读取也不下载照片图库。图库照片支持评分、旗标、颜色标签、收藏夹、智能文件夹、筛选、对比、回收站与彻底删除、导出、分享和创建工坊。
