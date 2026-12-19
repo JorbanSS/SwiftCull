@@ -15,6 +15,7 @@ extension Library {
             value.apply(action)
             workspace.transforms?[photo.id.path] = value == PhotoTransform() ? nil : value
         }
+        qualityTransformsChanged(targets)
         rememberSelection()
     }
 

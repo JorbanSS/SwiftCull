@@ -102,7 +102,8 @@ extension Library {
                                   annotations: annotations, semanticVectors: semanticVectors,
                                   semanticPrototypes: smartCategoryPrototypes,
                                   thresholds: smartFolderThresholds,
-                                  customCategories: customSmartCategories)
+                                  customCategories: customSmartCategories,
+                                  qualityFindings: qualityFindings, qualityChecks: QualityCheck.selected(qualityMask))
     }
 
     // Folder results follow catalog order. A single rating affects only four rules,

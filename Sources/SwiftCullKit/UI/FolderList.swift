@@ -11,6 +11,7 @@ struct FolderList: View {
     @AppStorage("sidebarPinnedExpanded") private var pinnedExpanded = true
     @AppStorage("sidebarSmartFolderCommonExpanded") private var smartCommonExpanded = true
     @AppStorage("sidebarSmartFolderCategoryExpanded") private var smartCategoryExpanded = true
+    @AppStorage("sidebarSmartFolderQualityExpanded") private var smartQualityExpanded = true
     @AppStorage("sidebarFavoritesExpanded") private var favoritesExpanded = true
     @AppStorage("sidebarDevicesExpanded") private var devicesExpanded = true
     @AppStorage("sidebarFoldersExpanded") private var foldersExpanded = true
@@ -43,12 +44,14 @@ struct FolderList: View {
     private var expansionMask: Int {
         (pinnedExpanded ? 1 : 0) | (smartCommonExpanded ? 2 : 0) | (smartCategoryExpanded ? 4 : 0)
             | (favoritesExpanded ? 8 : 0) | (devicesExpanded ? 16 : 0) | (foldersExpanded ? 32 : 0)
+            | (smartQualityExpanded ? 64 : 0)
     }
 
     private func isSmartGroupExpanded(_ group: SmartFolderGroup) -> Bool {
         switch group {
         case .common: smartCommonExpanded
         case .category: smartCategoryExpanded
+        case .quality: smartQualityExpanded
         }
     }
 
@@ -56,6 +59,7 @@ struct FolderList: View {
         switch group {
         case .common: $smartCommonExpanded
         case .category: $smartCategoryExpanded
+        case .quality: $smartQualityExpanded
         }
     }
 
@@ -262,7 +266,13 @@ struct FolderList: View {
             let ids = visibleSmartFolders.filter { $0.group == group }
             if !ids.isEmpty {
                 SidebarSectionHeader(title: group.title, expanded: smartGroupBinding(group)) {
-                    if showSmartProgress && library.smartFolderRefreshing {
+                    if group == .quality, let progress = library.activity.progress(for: .quality) {
+                        ProgressView(value: progress.fraction).controlSize(.small).progressViewStyle(.circular)
+                            .help(progress.detail).accessibilityLabel("正在检查照片质量")
+                    } else if group == .quality, library.qualityPaused {
+                        Button("继续质量检查", systemImage: "play.fill") { library.resumeQualityScan() }
+                            .labelStyle(.iconOnly).help("继续质量检查")
+                    } else if showSmartProgress && library.smartFolderRefreshing {
                         ProgressView()
                             .controlSize(.small)
                             .help("正在计算智能文件夹")
@@ -777,8 +787,19 @@ private struct FolderBranch: View {
         .listRowSeparator(.hidden)
         .contextMenu {
             if let imported {
+                if imported.lightroomFiles != nil {
+                    Button("停止跟随 Lightroom，显示全部本地照片") { library.open(url, recursive: false) }
+                        .disabled(!library.canImport)
+                } else if !imported.recursive, library.lightroomMembers[PhotoPath.canonical(url)] != nil {
+                    Button("跟随 Lightroom，隐藏其中移除的照片") { library.followLightroom(url) }
+                        .disabled(!library.canImport)
+                }
                 Button(imported.recursive ? "仅显示本层" : "包括子文件夹") {
                     library.open(url, recursive: !imported.recursive)
+                }
+                if library.hasLightroomRemoved(under: url) {
+                    Button("重新加入 Lightroom") { library.retryLightroom(url) }
+                        .disabled(!library.canImport)
                 }
             }
             Button("在访达中打开", systemImage: "folder") {

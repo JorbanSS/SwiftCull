@@ -10,9 +10,12 @@ final class PreviewCache {
     private var prefetching: Set<URL> = []
     private var generation = 0
     let disk: DiskCache
+    let quality: PhotoQualityAnalyzer
+    var onQualityResult: ((Photo, PhotoTransform, Set<QualityCheck>, Set<QualityCheck>) -> Void)?
 
     init(disk: DiskCache = DiskCache()) {
         self.disk = disk
+        quality = PhotoQualityAnalyzer(root: PhotoQualityAnalyzer.cacheRoot(disk.root))
         small.totalCostLimit = 40 * 1024 * 1024
         frames.totalCostLimit = 192 * 1024 * 1024
     }

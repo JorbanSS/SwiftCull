@@ -81,7 +81,7 @@ struct Stage: View {
             : Color(red: 240/255, green: 240/255, blue: 242/255)
     }
 
-    private func photoContent(_ image: CGImage?) -> some View {
+    private func photoContent(_ image: CGImage?, width: CGFloat) -> some View {
         ZStack {
             if !card { canvas } else { Color.clear }
             if let image {
@@ -93,22 +93,36 @@ struct Stage: View {
                                 .opacity(min(0.66, abs(displacement) * 1.15))
                         }
                     }
-                    .overlay(alignment: .topLeading) {
-                        if card && showOverlay {
-                            PhotoOverlay(name: photo.name, info: preview?.info)
-                                .padding(16).allowsHitTesting(false)
-                        }
-                    }
                     .overlay {
                         if card && swipeHints {
                             QuickSwipeHints(progress: displacement)
                         }
                     }
                     .clipShape(.rect(cornerRadius: card ? 16 : 0))
-                    .padding(card ? 22 : 0)
                     .scaleEffect(zoom.scale)
                     .offset(zoom.offset)
                     .accessibilityLabel(photo.name)
+                    .overlay {
+                        GeometryReader { bounds in
+                            let gap = (width - bounds.size.width) / 2
+                            let avoidCompare = burstCount > 1 && onCompareBurst != nil && gap < 88
+                            HStack(alignment: .top, spacing: 6) {
+                                if card && showOverlay {
+                                    PhotoOverlay(name: photo.name, info: preview?.info)
+                                        .allowsHitTesting(false)
+                                }
+                                Spacer(minLength: 0)
+                                if active, let frame = preview?.image {
+                                    QualityHint(photo: photo, image: frame, transform: transform, cache: cache,
+                                                compact: bounds.size.width < (card ? 300 : 240))
+                                        .layoutPriority(1)
+                                        .padding(.top, avoidCompare ? (card ? 14 : 36) : 0)
+                                }
+                            }
+                            .padding(card ? 16 : 20)
+                        }
+                    }
+                    .padding(card ? 22 : 0)
             } else if preview == nil {
                 ProgressView().controlSize(.small)
             } else {
@@ -120,6 +134,7 @@ struct Stage: View {
         .overlay(alignment: .topLeading) {
             if !card, showOverlay, image != nil {
                 PhotoOverlay(name: photo.name, info: preview?.info)
+                    .frame(maxWidth: width * 0.52, alignment: .leading)
                     .padding(20)
                     .allowsHitTesting(false)
             }
@@ -141,7 +156,7 @@ struct Stage: View {
             // The next photo gets a fresh transform. Keep the gesture recognizers
             // on a stable container so a new drag can interrupt the previous exit.
             ZStack {
-                photoContent(image)
+                photoContent(image, width: proxy.size.width)
                     .rotationEffect(.degrees(12 * displacement))
                     .offset(x: displacement * proxy.size.width * 1.12,
                             y: displacement * displacement * proxy.size.height * 0.74)

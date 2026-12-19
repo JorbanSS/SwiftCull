@@ -22,9 +22,9 @@
 
 - ~/Library/Application Support/SwiftCull/CardLedger.json 保存已拷贝文件的拍摄时间戳、原始文件名和字节大小指纹，用于增量拷卡时跳过已导入照片。它不保存照片内容或路径；删除该文件可重置防重记录。退出应用后可删除此文件。
 - ~/Library/Application Support/SwiftCull/CardHistory.json 保存最近 100 条拷卡记录，包括来源名称与路径、目标路径、卷 UUID 或来源标识、照片清单签名、数量、字节数、耗时、校验与推出状态和失败原因。开启 SHA-256 校验时文件哈希仅用于当次源文件与目标副本比对，不写入该记录；记录本身不会上传。退出应用后可删除该文件清空拷卡记录。
-- ~/Library/Application Support/SwiftCull/Edits.sqlite 保存图库编辑、导入目录、上次同步的 Lightroom 文件夹路径清单、浏览位置、地址和旋转翻转记录。1.25.0 起不导入旧版 Library.json / Library.sqlite / Collections.* / metadata.plist 等数据，也不读取旧 XMP 中的编辑值。移除文件夹会停止对该目录的单独跟踪，但其他已导入目录仍可能包含它。退出应用后可删除该文件来重置图库和本地编辑。
+- ~/Library/Application Support/SwiftCull/Edits.sqlite 保存图库编辑、导入目录、上次同步的 Lightroom 文件夹路径、照片文件名、Lightroom 中移除或未导入的文件名和手动移除的同步目录、浏览位置、地址和旋转翻转记录。1.25.0 起不导入旧版 Library.json / Library.sqlite / Collections.* / metadata.plist 等数据，也不读取旧 XMP 中的编辑值。移除文件夹会停止对该目录的单独跟踪，但其他已导入目录仍可能包含它。退出应用后可删除该文件来重置图库和本地编辑。
 - `~/Library/Application Support/SwiftCull/Edits.sqlite` 保存照片路径、文件标识、编辑值和待同步字段。清空图片缓存不会移除这些数据。删除此文件会丢失尚未同步的编辑。
-- Lightroom Classic 双向同步默认开启，可在「设置 → 通用」中关闭。安装并启用插件后，两款应用通过本机 `~/Library/Application Support/SwiftCull/Lightroom/` 中的临时文件交换照片路径、星级、旗标、标准颜色标签、文字地址、GPS 位置（含海拔）以及 Lightroom 目录中的文件夹路径列表。不通过网络传输。Lightroom 自身的云同步、元数据写入和备份受 Adobe 软件设置控制。
+- Lightroom Classic 双向同步默认开启，可在「设置 → 通用」中关闭。安装并启用插件后，两款应用通过本机 `~/Library/Application Support/SwiftCull/Lightroom/` 中的临时文件交换照片路径、星级、旗标、标准颜色标签、文字地址、GPS 位置（含海拔）以及开启文件夹和照片同步后 Lightroom 当前目录中的文件夹路径和照片文件名；SwiftCull 会把导入目录中的现有照片路径交给插件，由 Lightroom 添加而不移动原文件。同步不会要求另一款应用删除原片。不通过网络传输。Lightroom 自身的云同步、元数据写入和备份受 Adobe 软件设置控制。
 - 导入后在后台为照片生成缓存。~/Library/Caches/SwiftCull/ 保存缩略图和大图预览，可能含拍摄参数和位置。应用按容量清理旧缓存。可在设置中随时清理，或退出应用后删除该缓存目录。
 - ~/Library/Application Support/SwiftCull/PhotoLibrary/ 保存从系统照片图库按需获取的原片副本，仅用于 ExifTool 读取、导出、分享、外部编辑和创建工坊等需要文件的操作；原件仍以照片.app 与 iCloud 为准。可在「设置 → 缓存」中清理，清理不会删除照片.app 中的照片。
 - ~/Library/Application Support/SwiftCull/PhotoLibraryCatalog.plist 保存上一次读取的照片图库资产缓存（资产标识、文件名、拍摄时间、尺寸、位置和资源修改时间），用于启动时先显示缓存再增量同步；不包含照片内容。关闭「包含 iCloud 照片」后停止使用，可在退出应用后删除此文件。

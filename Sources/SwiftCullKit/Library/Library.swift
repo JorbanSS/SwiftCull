@@ -196,6 +196,14 @@ final class Library {
 
     var smartFolderRefreshing = false
 
+    @ObservationIgnored var qualityFindings: [URL: Set<QualityCheck>] = [:]
+    @ObservationIgnored var qualityScanned: Set<URL> = []
+    var qualityMask = 0
+    var qualityPaused = false
+    @ObservationIgnored var qualityTask: Task<Void, Never>?
+    @ObservationIgnored var qualityGeneration = 0
+    @ObservationIgnored let qualityRefresh = DebouncedTask()
+
     @ObservationIgnored let derivedRefresh = DebouncedTask()
 
     var storage = StorageIndex()
@@ -205,6 +213,7 @@ final class Library {
         didSet {
             catalogRevision &+= 1
             people.catalogChanged(self)
+            scheduleQualityScan()
         }
     }
 
@@ -285,7 +294,10 @@ final class Library {
     @ObservationIgnored var syncPriority = Set<URL>()
 
     @ObservationIgnored var lightroomTask: Task<Void, Never>?
+    @ObservationIgnored var lightroomPendingAdds: [String] = []
+    @ObservationIgnored var lightroomAddsRevision = -1
 
+    var lightroomMembers: [String: Set<String>] = [:]
     var lightroomStatus = "等待 Lightroom Classic 响应"
 
     var lightroomEnabled = UserDefaults.standard.object(forKey: "lightroomSync") as? Bool ?? true {
@@ -296,7 +308,10 @@ final class Library {
     }
 
     var lightroomFoldersEnabled = UserDefaults.standard.object(forKey: "lightroomFoldersSync") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(lightroomFoldersEnabled, forKey: "lightroomFoldersSync") }
+        didSet {
+            UserDefaults.standard.set(lightroomFoldersEnabled, forKey: "lightroomFoldersSync")
+            configureLightroom()
+        }
     }
 
     @ObservationIgnored var metadataRecords = MetadataRecords()
@@ -756,7 +771,7 @@ final class Library {
     var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
 
     var burstCollapseApplies: Bool {
-        collapseBursts && !inBin && !filter.active && !searchActive && !currentSource.isPeople
+        collapseBursts && !inBin && !filter.active && !searchActive && !currentSource.isPeople && !isQualitySource
     }
 
     @ObservationIgnored var lastPosition = 0
@@ -829,6 +844,7 @@ final class Library {
             self.shutterBodies = ShutterBody.merged(snapshot.bodies)
             self.shutterSkippedCount = snapshot.skippedCount
         }
+        activity.setCancelHandler(.quality) { [weak self] in self?.pauseQualityScan() }
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
         activity.setCancelHandler(.duplicates) { [weak self] in self?.cancelDuplicateScan() }

@@ -37,11 +37,11 @@ struct Thumbnail: View {
                     Image(systemName: "photo").foregroundStyle(.secondary)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                Text("\(index + 1)").font(.caption.weight(.bold)).monospacedDigit().foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1)
-                    .shadow(color: .black.opacity(0.45), radius: 5, x: 0, y: 2)
-                    .padding(5)
+            .accessibilityHidden(true)
+            .overlay {
+                GeometryReader { bounds in
+                    topRow(image: thumbnail, stackIcons: selecting && bounds.size.width < 76)
+                }
             }
             .overlay(alignment: .bottomLeading) {
                 if similarity != nil || rating > 0 || flag != nil {
@@ -67,18 +67,37 @@ struct Thumbnail: View {
                                 .padding(.horizontal, 5).padding(.vertical, 2)
                                 .background(.black.opacity(0.78), in: .capsule)
                         }
-                    }.padding(4)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if selecting {
-                    Image(systemName: marked ? "checkmark.circle.fill" : "circle")
-                        .font(.title3).symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color(nsColor: .systemBlue))
-                        .background(.black.opacity(0.45), in: .circle).padding(4)
+                    }.padding(4).accessibilityHidden(true)
                 }
             }
             .contentShape(.rect)
+    }
+
+    private func topRow(image: CGImage?, stackIcons: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text("\(index + 1)").font(.caption.weight(.bold)).monospacedDigit().foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1)
+                .shadow(color: .black.opacity(0.45), radius: 5, x: 0, y: 2)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .accessibilityLabel(accessibilityText)
+            Spacer(minLength: 0)
+            ZStack(alignment: .topTrailing) {
+                if let image {
+                    QualityHint(photo: photo, image: image, transform: transform, cache: cache,
+                                thumbnail: true)
+                        .padding(.trailing, selecting && !stackIcons ? 20 : 0)
+                        .padding(.top, stackIcons ? 16 : 0)
+                }
+                if selecting {
+                    Image(systemName: marked ? "checkmark.circle.fill" : "circle")
+                        .font(stackIcons ? .body : .title3).symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color(nsColor: .systemBlue))
+                        .background(.black.opacity(0.45), in: .circle)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .padding(stackIcons ? 2 : 4)
     }
 
     private var burstBadge: some View {
@@ -108,7 +127,6 @@ struct Thumbnail: View {
             Button(action: action) { label(image: thumbnail) }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .accessibilityLabel(accessibilityText)
                 .accessibilityAddTraits((selecting ? marked : selected) ? .isSelected : [])
             if burstCount > 1 {
                 if let onToggleBurst {
@@ -121,6 +139,7 @@ struct Thumbnail: View {
             }
         }
         .task(id: photo.id) {
+            thumbnail = nil
             let image = await cache.thumbnail(photo.id)
             guard !Task.isCancelled else { return }
             thumbnail = image

@@ -7,6 +7,8 @@ struct Workspace: Codable, Equatable, Sendable {
     struct Folder: Codable, Identifiable, Equatable, Sendable {
         let url: URL
         var recursive: Bool
+        /// nil for local imports (including older imports with unknown provenance).
+        var lightroomFiles: Set<String>?
         var id: URL { url }
     }
 
@@ -23,6 +25,11 @@ struct Workspace: Codable, Equatable, Sendable {
     var excluded: Set<URL>?
     /// Folder paths last reported by Lightroom. Used to add newly created folders without re-adding manual removals.
     var lightroomFolders: [String]?
+    /// Last Lightroom membership per actual directory, including directories imported manually.
+    var lightroomKnown: [String: Set<String>]?
+    /// Files removed in Lightroom or rejected by its importer. These are not pushed again automatically.
+    var lightroomRemoved: [String: Set<String>]?
+    var ignoredLightroomFolders: Set<String>?
 
     mutating func exclude(_ url: URL) {
         if excluded == nil { excluded = [] }
@@ -61,8 +68,10 @@ struct Workspace: Codable, Equatable, Sendable {
         for url in urls {
             let directory = URL(filePath: url.path, directoryHint: .isDirectory)
             excluded?.remove(directory)
+            ignoredLightroomFolders?.remove(directory.path)
             if let i = folders.firstIndex(where: { $0.url == directory }) {
                 folders[i].recursive = recursive
+                folders[i].lightroomFiles = nil
             } else {
                 folders.append(Folder(url: directory, recursive: recursive))
             }
@@ -71,26 +80,134 @@ struct Workspace: Codable, Equatable, Sendable {
         position.inBin = false
     }
 
-    mutating func syncLightroomFolders(_ urls: [URL]) -> (added: [URL], changed: Bool) {
-        let normalized = Set(urls.map { URL(fileURLWithPath: $0.path, isDirectory: true).standardizedFileURL })
+    mutating func syncLightroomFolders(_ urls: [URL], members: [String: Set<String>]? = nil,
+                                      keepingTrashIn protected: Set<String> = [], skipped: [String] = [])
+        -> (added: [URL], changed: Bool, needsScan: Bool) {
+        let normalized = Set(urls.map { URL(fileURLWithPath: PhotoPath.canonical($0), isDirectory: true) })
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         let paths = normalized.map(\.path)
-        let previous = Set(lightroomFolders ?? [])
-        var added: [URL] = []
-        for url in normalized where !previous.contains(url.path) {
-            if excluded?.contains(url) == true || folders.contains(where: { $0.id == url }) { continue }
-            if folders.contains(where: { $0.recursive && url.pathComponents.starts(with: $0.id.pathComponents) }) {
-                continue
+        let previous = Set((lightroomFolders ?? []).map(PhotoPath.canonical))
+        let before = folders
+        let oldKnown = lightroomKnown
+        let oldRemoved = lightroomRemoved
+        let followedBefore = Set(folders.filter { $0.lightroomFiles != nil }.map { PhotoPath.canonical($0.url) })
+        let protected = Set(protected.map(PhotoPath.canonical))
+        let incoming = members.map { source in
+            Dictionary(uniqueKeysWithValues: source.map { (PhotoPath.canonical($0.key), $0.value) })
+        }
+        if let incoming {
+            if lightroomKnown == nil { lightroomKnown = [:] }
+            if lightroomRemoved == nil { lightroomRemoved = [:] }
+            let missingDirectories = (lightroomKnown ?? [:]).keys.filter { incoming[$0] == nil }
+            for directory in Array(missingDirectories) {
+                let previous = lightroomKnown?[directory] ?? []
+                if !previous.isEmpty, !protected.contains(where: { $0 == directory || $0.hasPrefix(directory + "/") }) {
+                    lightroomRemoved?[directory, default: []].formUnion(previous)
+                }
+                lightroomKnown?[directory] = []
             }
-            folders.append(Folder(url: url, recursive: false))
+            for (directory, current) in incoming {
+                let previous = lightroomKnown?[directory] ?? []
+                let dropped = previous.subtracting(current)
+                if !dropped.isEmpty, !protected.contains(where: { $0 == directory || $0.hasPrefix(directory + "/") }) {
+                    lightroomRemoved?[directory, default: []].formUnion(dropped)
+                }
+                if var removed = lightroomRemoved?[directory], !removed.isDisjoint(with: current) {
+                    removed.subtract(current)
+                    lightroomRemoved?[directory] = removed.isEmpty ? nil : removed
+                }
+                lightroomKnown?[directory] = current
+            }
+            folders.removeAll { folder in
+                guard folder.lightroomFiles != nil, incoming[folder.url.path] == nil else { return false }
+                let path = PhotoPath.canonical(folder.url)
+                return !protected.contains { $0 == path || $0.hasPrefix(path + "/") }
+            }
+            for i in folders.indices where folders[i].lightroomFiles != nil {
+                folders[i].lightroomFiles = incoming[folders[i].url.path] ?? []
+            }
+        }
+        if !skipped.isEmpty, lightroomRemoved == nil { lightroomRemoved = [:] }
+        for path in skipped {
+            let url = URL(filePath: PhotoPath.canonical(path))
+            let directory = PhotoPath.canonical(url.deletingLastPathComponent())
+            lightroomRemoved?[directory, default: []].insert(url.lastPathComponent)
+        }
+        let existing = Set(folders.map(\.id))
+        let recursive = folders.filter(\.recursive)
+        var added: [URL] = []
+        for url in normalized where !previous.contains(url.path) && !existing.contains(url) {
+            if ignoredLightroomFolders?.contains(where: { PhotoPath.canonical($0) == url.path }) == true { continue }
+            if excluded?.contains(where: { url.pathComponents.starts(with: $0.pathComponents) }) == true { continue }
+            if recursive.contains(where: { url.pathComponents.starts(with: $0.id.pathComponents) }) { continue }
+            folders.append(Folder(url: url, recursive: false, lightroomFiles: incoming?[url.path]))
+            if let current = incoming?[url.path] { lightroomKnown?[url.path] = current }
             added.append(url)
         }
-        let changed = lightroomFolders != paths
+        let followedAfter = Set(folders.filter { $0.lightroomFiles != nil }.map { PhotoPath.canonical($0.url) })
+        let followed = followedBefore.union(followedAfter)
+        let changedRemoved = Set((oldRemoved ?? [:]).keys).union((lightroomRemoved ?? [:]).keys).contains { directory in
+            let affects = followed.contains { directory == $0 || directory.hasPrefix($0 + "/") }
+            return affects && oldRemoved?[directory] != lightroomRemoved?[directory]
+        }
+        let layoutChanged = folders.map { [$0.url.absoluteString, $0.recursive ? "1" : "0"] }
+            != before.map { [$0.url.absoluteString, $0.recursive ? "1" : "0"] }
+        let needsScan = layoutChanged || changedRemoved
+        if needsScan, active != nil, sources.isEmpty { active = nil }
+        let changed = lightroomFolders != paths || folders != before || oldKnown != lightroomKnown || oldRemoved != lightroomRemoved
         if changed { lightroomFolders = paths }
-        return (added, changed)
+        return (added, changed, needsScan)
+    }
+
+    mutating func markLightroomSkipped(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        if lightroomRemoved == nil { lightroomRemoved = [:] }
+        for path in paths {
+            let url = URL(filePath: PhotoPath.canonical(path))
+            let directory = PhotoPath.canonical(url.deletingLastPathComponent())
+            lightroomRemoved?[directory, default: []].insert(url.lastPathComponent)
+        }
+    }
+
+    mutating func clearLightroomRemoved(under root: URL) {
+        guard let removed = lightroomRemoved else { return }
+        let base = PhotoPath.canonical(root)
+        let prefix = base + "/"
+        for key in removed.keys where key == base || key.hasPrefix(prefix) {
+            lightroomRemoved?[key] = nil
+        }
+        if lightroomRemoved?.isEmpty == true { lightroomRemoved = nil }
+    }
+
+    func lightroomAdditions(for photos: [Photo], storage: StorageIndex) -> [String] {
+        let roots = folders.map(\.url)
+        var result: [String] = []
+        for photo in photos where roots.contains(where: { storage.includes(photo, root: $0) }) {
+            for file in photo.files {
+                let directory = PhotoPath.canonical(file.deletingLastPathComponent())
+                let name = file.lastPathComponent
+                if lightroomKnown?[directory]?.contains(name) == true { continue }
+                if lightroomRemoved?[directory]?.contains(name) == true { continue }
+                result.append(PhotoPath.canonical(file))
+            }
+        }
+        return result
+    }
+
+    func hasLightroomRemoved(under root: URL) -> Bool {
+        guard let removed = lightroomRemoved else { return false }
+        let base = PhotoPath.canonical(root)
+        let prefix = base + "/"
+        return removed.keys.contains { key in
+            (key == base || key.hasPrefix(prefix)) && removed[key]?.isEmpty == false
+        }
     }
 
     mutating func remove(_ folder: Folder) {
+        if folder.lightroomFiles != nil || lightroomFolders?.contains(folder.url.path) == true {
+            if ignoredLightroomFolders == nil { ignoredLightroomFolders = [] }
+            ignoredLightroomFolders?.insert(folder.url.path)
+        }
         folders.removeAll { $0.id == folder.id }
         positions[folder.url.path] = nil
         if active == folder.url || sources.isEmpty { active = nil }
@@ -251,6 +368,19 @@ final class WorkspaceDatabase: @unchecked Sendable {
             folders.append(Workspace.Folder(url: url,
                                             recursive: sqlite3_column_int(folderRows, 1) != 0))
         }
+        if let json = try db.scalarText("SELECT value FROM app_state WHERE key = 'lightroomFiles'") {
+            let members = try JSONDecoder().decode([String: Set<String>].self, from: Data(json.utf8))
+            for i in folders.indices { folders[i].lightroomFiles = members[folders[i].url.path] }
+        }
+        if let json = try db.scalarText("SELECT value FROM app_state WHERE key = 'lightroomKnown'") {
+            workspace.lightroomKnown = try JSONDecoder().decode([String: Set<String>].self, from: Data(json.utf8))
+        }
+        if let json = try db.scalarText("SELECT value FROM app_state WHERE key = 'lightroomRemoved'") {
+            workspace.lightroomRemoved = try JSONDecoder().decode([String: Set<String>].self, from: Data(json.utf8))
+        }
+        if let json = try db.scalarText("SELECT value FROM app_state WHERE key = 'ignoredLightroomFolders'") {
+            workspace.ignoredLightroomFolders = try JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))
+        }
         workspace.folders = folders
 
         if let active = try db.scalarText("SELECT value FROM app_state WHERE key = 'active'") {
@@ -364,11 +494,32 @@ final class WorkspaceDatabase: @unchecked Sendable {
 
     private func writeSections(_ db: Connection, from old: Workspace?, to new: Workspace) throws {
         if old == nil || old?.folders != new.folders {
+            let members = Dictionary(uniqueKeysWithValues: new.folders.compactMap { folder in
+                folder.lightroomFiles.map { (folder.url.path, $0) }
+            })
+            let json = try JSONEncoder().encode(members)
+            try db.run("INSERT OR REPLACE INTO app_state(key, value) VALUES('lightroomFiles', ?)",
+                       [.text(String(decoding: json, as: UTF8.self))])
             try db.execute("DELETE FROM folders")
             for (index, folder) in new.folders.enumerated() {
                 try db.run("INSERT INTO folders(position, path, recursive) VALUES(?, ?, ?)",
                            [.int(index), .text(folder.url.absoluteString), .int(folder.recursive ? 1 : 0)])
             }
+        }
+        if old?.lightroomKnown != new.lightroomKnown {
+            let json = try JSONEncoder().encode(new.lightroomKnown ?? [:])
+            try db.run("INSERT OR REPLACE INTO app_state(key, value) VALUES('lightroomKnown', ?)",
+                       [.text(String(decoding: json, as: UTF8.self))])
+        }
+        if old?.lightroomRemoved != new.lightroomRemoved {
+            let json = try JSONEncoder().encode(new.lightroomRemoved ?? [:])
+            try db.run("INSERT OR REPLACE INTO app_state(key, value) VALUES('lightroomRemoved', ?)",
+                       [.text(String(decoding: json, as: UTF8.self))])
+        }
+        if old?.ignoredLightroomFolders != new.ignoredLightroomFolders {
+            let json = try JSONEncoder().encode(new.ignoredLightroomFolders ?? [])
+            try db.run("INSERT OR REPLACE INTO app_state(key, value) VALUES('ignoredLightroomFolders', ?)",
+                       [.text(String(decoding: json, as: UTF8.self))])
         }
         if old == nil || old?.active != new.active {
             if let active = new.active {

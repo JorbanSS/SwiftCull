@@ -63,7 +63,7 @@ enum PhotoPath {
 // MARK: - Smart folders
 
 enum SmartFolderGroup: String, CaseIterable, Identifiable, Sendable {
-    case common, category
+    case common, category, quality
 
     var id: String { rawValue }
 
@@ -71,6 +71,7 @@ enum SmartFolderGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .common: "常用"
         case .category: "类别"
+        case .quality: "质量检查"
         }
     }
 }
@@ -108,11 +109,26 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     static let wideAperture = SmartFolderID("wideAperture")
     static let rawCleanup = SmartFolderID("rawCleanup")
 
-    static let allCases: [SmartFolderID] = [
+    static let qualityIssues = SmartFolderID("qualityIssues")
+    static let qualityFolders = [qualityIssues] + QualityCheck.allCases.map(quality)
+
+    static func quality(_ check: QualityCheck) -> SmartFolderID {
+        SmartFolderID("quality:\(check.rawValue)")
+    }
+
+    var qualityCheck: QualityCheck? {
+        guard rawValue.hasPrefix("quality:"), let value = Int(rawValue.dropFirst(8)) else { return nil }
+        return QualityCheck(rawValue: value)
+    }
+
+    var isQuality: Bool { self == .qualityIssues || qualityCheck != nil }
+
+    static let standardFolders: [SmartFolderID] = [
         .fiveStar, .fourPlus, .picked, .yesterday, .lastSevenDays, .onThisDay, .unrated, .exported,
         .landscape, .portrait, .street, .starry, .architecture, .night, .food, .pet,
         .longExposure, .wideAperture, .rawCleanup
     ]
+    static let allCases = standardFolders + qualityFolders
 
     static func custom(_ id: UUID) -> SmartFolderID {
         SmartFolderID("custom:\(id.uuidString)")
@@ -129,6 +145,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
 
     var group: SmartFolderGroup {
         if isCustom { return .category }
+        if isQuality { return .quality }
         switch rawValue {
         case Self.fiveStar.rawValue, Self.fourPlus.rawValue, Self.picked.rawValue,
              Self.yesterday.rawValue, Self.lastSevenDays.rawValue, Self.onThisDay.rawValue,
@@ -145,7 +162,9 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     }
 
     var title: String {
-        switch rawValue {
+        if self == .qualityIssues { return "全部疑似问题" }
+        if let qualityCheck { return qualityCheck.finding }
+        return switch rawValue {
         case Self.fiveStar.rawValue: "五星级"
         case Self.fourPlus.rawValue: "四星级及以上"
         case Self.picked.rawValue: "已选取"
@@ -170,7 +189,9 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     }
 
     var systemImage: String {
-        switch rawValue {
+        if self == .qualityIssues { return "exclamationmark.triangle" }
+        if let qualityCheck { return qualityCheck.symbol }
+        return switch rawValue {
         case Self.fiveStar.rawValue: "star.fill"
         case Self.fourPlus.rawValue: "star.leadinghalf.filled"
         case Self.picked.rawValue: "flag.fill"
@@ -310,6 +331,8 @@ struct SmartFolderContext: Sendable {
     var semanticPrototypes: [SmartFolderID: [Float]] = [:]
     var thresholds: SmartFolderThresholds = .default
     var customCategories: [CustomSmartCategory] = []
+    var qualityFindings: [URL: Set<QualityCheck>] = [:]
+    var qualityChecks: Set<QualityCheck> = []
     let yesterdayDay: String
     let recentDays: Set<String>
     let todayMonthDay: String
@@ -322,6 +345,7 @@ struct SmartFolderContext: Sendable {
          semanticPrototypes: [SmartFolderID: [Float]] = [:],
          thresholds: SmartFolderThresholds = .default,
          customCategories: [CustomSmartCategory] = [],
+         qualityFindings: [URL: Set<QualityCheck>] = [:], qualityChecks: Set<QualityCheck> = [],
          now: Date = Date(), calendar: Calendar = .current) {
         self.ratings = ratings
         self.flags = flags
@@ -334,6 +358,8 @@ struct SmartFolderContext: Sendable {
         self.semanticPrototypes = semanticPrototypes
         self.thresholds = thresholds
         self.customCategories = customCategories
+        self.qualityFindings = qualityFindings
+        self.qualityChecks = qualityChecks
         let today = calendar.startOfDay(for: now)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
         self.yesterdayDay = Self.dayString(yesterday, calendar: calendar)
@@ -445,8 +471,13 @@ enum SmartFolderEngine {
         let custom = context.customCategories.map { ResolvedCustomCategory($0) }
         for (slot, photo) in deduplicated(photos).enumerated() {
             if slot.isMultiple(of: 128), Task.isCancelled { return [:] }
-            for id in SmartFolderID.allCases where matches(id, photo: photo, context: context) {
+            for id in SmartFolderID.standardFolders where matches(id, photo: photo, context: context) {
                 result[id, default: []].append(photo)
+            }
+            if let findings = context.qualityFindings[photo.id] {
+                let enabled = findings.intersection(context.qualityChecks)
+                if !enabled.isEmpty { result[.qualityIssues, default: []].append(photo) }
+                for check in enabled { result[.quality(check), default: []].append(photo) }
             }
             guard !custom.isEmpty else { continue }
             let labels = labelsFor(photo, context: context)
@@ -464,6 +495,11 @@ enum SmartFolderEngine {
         if let customID = id.customID {
             guard let category = context.customCategories.first(where: { $0.id == customID }) else { return false }
             return matchesCustom(category, photo: photo, context: context)
+        }
+        if id.isQuality {
+            guard let findings = context.qualityFindings[photo.id] else { return false }
+            if let check = id.qualityCheck { return context.qualityChecks.contains(check) && findings.contains(check) }
+            return !findings.isDisjoint(with: context.qualityChecks)
         }
         let rating = context.ratings[photo.id] ?? 0
         let flag = context.flags[photo.id] ?? .unflagged
@@ -588,6 +624,7 @@ enum SmartFolderEngine {
 
     static func ruleDescription(for id: SmartFolderID,
                                 thresholds: SmartFolderThresholds = .default) -> String {
+        if id.isQuality { return "包含质量检查发现的疑似问题照片。" }
         switch id.rawValue {
         case SmartFolderID.fiveStar.rawValue:
             return "照片星级为 5 星。"

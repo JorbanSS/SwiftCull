@@ -124,10 +124,12 @@ enum PhotoExporter {
                     } else {
                         stem = originalStem
                     }
+                    let capture = captures[photo.id] ?? captures[photo.preview]
+                    let metadata = capture.map { WatermarkContext(capture: $0, filename: photo.name) }
                     let written: Written = try autoreleasepool {
                         try write(outputs, stem: stem, to: destination,
                                   options: options ?? .init(quality: 92), cardCopy: cardProgress != nil,
-                                  verifyHash: verifyHash, skipExisting: skipExisting)
+                                  verifyHash: verifyHash, skipExisting: skipExisting, metadata: metadata)
                     }
                     report.bytes += written.bytes
                     report.created.append(contentsOf: written.files)
@@ -167,7 +169,8 @@ enum PhotoExporter {
     }
 
     private static func write(_ outputs: [Output], stem: String, to folder: URL, options: ImageEncoder.Options,
-                              cardCopy: Bool, verifyHash: Bool, skipExisting: Bool) throws -> Written {
+                              cardCopy: Bool, verifyHash: Bool, skipExisting: Bool,
+                              metadata: WatermarkContext? = nil) throws -> Written {
         let fm = FileManager.default
         let base = candidateTargets(outputs, stem: stem, to: folder, suffix: 1)
         var skipIndices = Set<Int>()
@@ -265,7 +268,8 @@ enum PhotoExporter {
             case .render(let source, let format, let transform):
                 let image = try ImageEncoder.load(source, transform: transform)
                 let raw = Photo.rawTypes.contains(source.pathExtension.lowercased())
-                let result = try ImageEncoder.encode(image, format: format, raw: raw, options: options, original: source)
+                let result = try ImageEncoder.encode(image, format: format, raw: raw, options: options,
+                                                 original: source, metadata: metadata)
                 try result.data.write(to: file)
             }
             staged.append((file, targets[i]))

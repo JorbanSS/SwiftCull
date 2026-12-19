@@ -10,6 +10,8 @@ struct Browser: View {
     @ViewState private var slideshowFullScreen = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
+    @AppStorage(QualityCheck.enabledKey) private var qualityEnabled = true
+    @AppStorage(QualityCheck.selectionKey) private var qualitySelection = QualityCheck.all
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var sidebarAnimation: Animation? {
@@ -44,6 +46,7 @@ struct Browser: View {
     var body: some View {
         BrowserContent(library: library, studio: studio, compact: $compact, inspector: $inspector)
         .frame(minWidth: 680, minHeight: 490)
+        .qualityHintOverlay()
         .navigationTitle(navigationTitle)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }
@@ -66,6 +69,9 @@ struct Browser: View {
         }
         .background {
             WindowAccessor { window = $0 }
+        }
+        .onChange(of: qualityEnabled ? qualitySelection : 0, initial: true) { _, mask in
+            library.configureQualityScan(mask: mask)
         }
         .onChange(of: library.slideshowActive) { _, active in
             syncSlideshowFullScreen(active)

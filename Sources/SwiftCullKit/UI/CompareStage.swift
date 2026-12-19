@@ -164,6 +164,13 @@ private struct CompareCell: View {
                         .scaleEffect(zoom.scale)
                         .offset(zoom.offset)
                         .accessibilityLabel(photo.name)
+                        .overlay(alignment: .topTrailing) {
+                            if let frame = preview?.image {
+                                QualityHint(photo: photo, image: frame, transform: library.transform(for: photo),
+                                            cache: library.cache, compact: bounds.size.width < 420)
+                                    .padding(12)
+                            }
+                        }
                 } else {
                     ProgressView().controlSize(.regular)
                 }
@@ -195,6 +202,7 @@ private struct CompareCell: View {
                             .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
                             .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                     }
+                    .frame(maxWidth: bounds.size.width * 0.54, alignment: .leading)
                     .padding(12)
                     .allowsHitTesting(false)
                 }

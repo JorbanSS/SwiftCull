@@ -15,6 +15,7 @@ struct Catalog: Sendable {
         let url: URL
         var photos: [Photo] = []
         var children: [URL] = []
+        var hidesLightroomRemoved = false
     }
 
     static func scan(_ root: URL, recursive: Bool) throws -> Self {
@@ -24,26 +25,34 @@ struct Catalog: Sendable {
     }
 
     static func scan(_ folders: [Workspace.Folder], active: URL? = nil, excluded: Set<URL> = [],
-                     store: EditStore? = nil, progress: @Sendable (Int) -> Void = { _ in }) throws -> Self {
+                     store: EditStore? = nil, lightroomRemoved: [String: Set<String>] = [:],
+                     progress: @Sendable (Int) -> Void = { _ in }) throws -> Self {
         var result = Catalog()
         var directories: [URL: Directory] = [:]
         var order: [URL] = []
         // Walk shared directories once, while recording every imported root that includes them.
         for folder in folders {
-            var stack = [folder.url]
-            while let url = stack.popLast() {
+            let follows = folder.lightroomFiles != nil
+            var stack = [(folder.url, follows)]
+            while let (url, followsRoot) = stack.popLast() {
                 try Task.checkCancellation()
                 if excluded.contains(url) { continue }
                 do {
                     let key = url.resolvingSymlinksInPath()
                     if directories[key] == nil {
-                        directories[key] = try result.readDirectory(url)
+                        var directory = try result.readDirectory(url)
+                        directory.hidesLightroomRemoved = followsRoot
+                        directories[key] = directory
                         order.append(key)
                         if order.count % 32 == 1 { progress(order.count) }
                     }
+                    // A manual recursive import takes precedence over a nested Lightroom folder.
+                    if !followsRoot { directories[key]?.hidesLightroomRemoved = false }
                     guard let entry = directories[key] else { continue }
                     result.storage.register(entry.url, in: folder.url)
-                    if folder.recursive { stack += entry.children }
+                    if folder.recursive {
+                        for child in entry.children { stack.append((child, followsRoot)) }
+                    }
                 } catch {
                     if url == folder.url { result.unavailable.insert(folder.url) }
                     else { result.warnings.append(error.localizedDescription) }
@@ -55,7 +64,18 @@ struct Catalog: Sendable {
         var trashOrder: [URL: Int64] = [:]
         for key in order {
             guard let entry = directories[key] else { continue }
-            for photo in entry.photos {
+            var photos = entry.photos
+            if entry.hidesLightroomRemoved, let removed = lightroomRemoved[PhotoPath.canonical(entry.url)], !removed.isEmpty {
+                photos = entry.photos.compactMap { photo in
+                    if Self.markOrder(photo, in: trash) != nil { return photo }
+                    let files = photo.files.filter {
+                        !removed.contains($0.lastPathComponent) || Self.markOrder(Photo(preview: $0), in: trash) != nil
+                    }
+                    if files.count == photo.files.count { return photo }
+                    return files.first.map { Photo(preview: $0) }
+                }
+            }
+            for photo in photos {
                 try Task.checkCancellation()
                 result.storage.scanOrder.append(photo)
                 // A RAW companion and JPEG can have independent marks. Match a

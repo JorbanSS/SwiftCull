@@ -24,6 +24,7 @@ final class BackgroundActivity {
         case bursts
         case people
         case backup
+        case quality
     }
 
     struct Snapshot: Identifiable, Sendable {

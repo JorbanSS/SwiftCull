@@ -154,6 +154,13 @@ struct Preferences: View {
                 }
             }
             Section {
+                QualityControls()
+            } header: {
+                Text("质量检查")
+            } footer: {
+                Text("在本机自动检查照片。右上角优先显示最严重的疑似问题，悬停可展开其余问题。")
+            }
+            Section {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Picker("幻灯片间隔", selection: slideshowIntervalBinding) {
@@ -228,18 +235,21 @@ struct Preferences: View {
                             }
                         }
                     }
-                    Toggle("同步 Lightroom 中的文件夹", isOn: Binding(
+                    Toggle("双向同步文件夹和照片", isOn: Binding(
                         get: { library.lightroomFoldersEnabled }, set: { library.lightroomFoldersEnabled = $0 }))
                 }
             } header: {
-                Text("元数据")
+                Text("Lightroom Classic")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("编辑保存在本机图库中，SwiftCull 不修改原片，也不生成 XMP。")
                     if library.lightroomEnabled {
                         Text("插件在 Lightroom Classic 的「工具 → 增效工具管理器」中启用；点「显示插件位置…」可定位 SwiftCull.lrplugin。")
-                        Text("同步同路径照片的星级、旗标、颜色标签、文字地址、GPS 和海拔；自动加入 Lightroom 中新增的文件夹，不改变手动移除记录。")
-                        Text("删除不会跨应用执行：Lightroom 删除原片后需在 SwiftCull 重新读取，SwiftCull 删除只移入自己的回收站。")
+                        Text("同路径照片双向同步星级、旗标、标准颜色标签、地址、GPS 和海拔。")
+                        Text("开启文件夹和照片同步后，Lightroom 新增的文件夹和照片会加入 SwiftCull；SwiftCull 导入目录中的现有照片会以「添加而不移动」加入 Lightroom。")
+                        Text("Lightroom 中移除的照片在跟随 Lightroom 的文件夹中隐藏，不会自动重新加入；它们不会进入 SwiftCull 回收站。可在文件夹右键选择「重新加入 Lightroom」恢复推送。")
+                        Text("Lightroom 从磁盘删除的照片不会自动从系统废纸篓找回。SwiftCull 中移除或移入回收站不会移除 Lightroom 目录条目；移到系统回收站后，Lightroom 可能提示原片丢失。")
+                        Text("切换 Lightroom 目录时，SwiftCull 不会分别记录各目录的同步清单。")
                     }
                 }
             }
@@ -379,6 +389,16 @@ struct Preferences: View {
                 Text("类别")
             } footer: {
                 Text("打开右侧开关可在左侧栏显示；点名称右侧 ⓘ 查看类别判定规则。")
+            }
+            Section("质量检查") {
+                ForEach(library.smartFolderIDs(in: .quality)) { id in
+                    HStack(spacing: 8) {
+                        AppIconView(icon: library.smartFolderIcon(id), size: 16)
+                        Text(library.smartFolderTitle(id))
+                        Spacer(minLength: 8)
+                        smartFolderSwitch(id)
+                    }
+                }
             }
         }
         .formStyle(.grouped)

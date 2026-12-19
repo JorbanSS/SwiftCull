@@ -54,6 +54,41 @@ local function folders(catalog)
     return folderCache
 end
 
+-- A complete, counted inventory. Missing SDK data must never look like a deletion.
+local function inventory(catalog, current)
+    local lines, seen, checked = {}, {}, 0
+    local function walk(items)
+        for _, folder in ipairs(assert(items)) do
+            local path = assert(folder:getPath()):gsub('/+$', '')
+            assert(path:sub(1, 1) == '/')
+            if not seen[path] then
+                seen[path] = true
+                lines[#lines+1] = 'F\t' .. escape(path)
+                local photos = assert(folder:getPhotos(false))
+                for first = 1, #photos, 1024 do
+                    if first > 1 then assert(current()) end
+                    local batch = {}
+                    for i = first, math.min(first + 1023, #photos) do batch[#batch+1] = photos[i] end
+                    local raw = catalog:batchGetRawMetadata(batch, { 'path', 'isVirtualCopy' })
+                    for _, photo in ipairs(batch) do
+                        local r = assert(raw[photo])
+                        if not r.isVirtualCopy then
+                            local parent, name = r.path:match('^(.*)/([^/]+)$')
+                            assert(parent == path)
+                            lines[#lines+1] = 'P\t' .. escape(name)
+                        end
+                    end
+                end
+                checked = checked + 1
+                if checked % 64 == 0 then assert(current()) end
+                walk(folder:getChildren())
+            end
+        end
+    end
+    walk(catalog:getFolders())
+    return lines
+end
+
 local function snapshot(catalog, photos)
     local rows = {}
     if #photos == 0 then return rows end
@@ -75,16 +110,26 @@ function sync.exchange(catalog, data, current)
     local lines = data:gmatch('[^\n]+')
     local token = lines()
     local withFolders = token and #token == 38 and token:sub(-2) == '-f'
-    local photos, requests = {}, {}
+    local supportsInventory = token and #token == 39 and token:sub(-3) == '-af'
+    local photos, requests, additions, queued = {}, {}, {}, {}
     for line in lines do
-        local columns = {}
-        for s in (line .. '\t'):gmatch('([^\t]*)\t') do columns[#columns+1] = s end
-        assert(#columns == 9 and columns[1]:match('^%d+$'))
-        local raw, preview = decode(columns[2]), decode(columns[3])
-        local photo = raw ~= '' and catalog:findPhotoByPath(raw) or catalog:findPhotoByPath(preview)
-        if photo and not requests[photo] then
-            photos[#photos+1] = photo
-            requests[photo] = columns
+        if line:sub(1, 2) == 'A\t' then
+            local path = decode(line:sub(3))
+            assert(path:sub(1, 1) == '/' and not path:find('%z', 1, true), 'invalid addition path')
+            if not queued[path] then
+                queued[path] = true
+                additions[#additions + 1] = path
+            end
+        else
+            local columns = {}
+            for s in (line .. '\t'):gmatch('([^\t]*)\t') do columns[#columns+1] = s end
+            assert(#columns == 9 and columns[1]:match('^%d+$'))
+            local raw, preview = decode(columns[2]), decode(columns[3])
+            local photo = raw ~= '' and catalog:findPhotoByPath(raw) or catalog:findPhotoByPath(preview)
+            if photo and not requests[photo] then
+                photos[#photos+1] = photo
+                requests[photo] = columns
+            end
         end
     end
     local rows = snapshot(catalog, photos)
@@ -98,20 +143,41 @@ function sync.exchange(catalog, data, current)
             end
         end
     end
-    if #changes > 0 then
+    local addStatus, pendingAdds = {}, {}
+    for _, path in ipairs(additions) do
+        if catalog:findPhotoByPath(path) then
+            addStatus[path] = 'ok'
+        else
+            pendingAdds[#pendingAdds+1] = path
+        end
+    end
+    if #changes > 0 or #pendingAdds > 0 then
         assert(current())
         local status = catalog:withWriteAccessDo('SwiftCull', function()
             assert(current())
             for _, change in ipairs(changes) do set(change[1], change[2], change[3]) end
-        end, { timeout=2 })
+            for _, path in ipairs(pendingAdds) do
+                assert(current())
+                local ok = pcall(catalog.addPhoto, catalog, path)
+                addStatus[path] = ok and 'ok' or 'skip'
+            end
+        end, { timeout=10 })
         assert(status == 'executed')
-        rows = snapshot(catalog, photos)
+        if #changes > 0 then rows = snapshot(catalog, photos) end
     end
     local active = catalog:getTargetPhoto()
     local path = active and active:getRawMetadata('path') or ''
     local header = token .. '\tok\t' .. escape(path)
     if withFolders then header = header .. '\t' .. folders(catalog) end
     local reply = { header }
+    if supportsInventory then
+        local items = inventory(catalog, current)
+        reply[1] = header .. '\tmanifest\t' .. #items .. '\tadd'
+        for _, line in ipairs(items) do reply[#reply+1] = line end
+    end
+    for _, added in ipairs(additions) do
+        reply[#reply+1] = 'A\t' .. escape(added) .. '\t' .. assert(addStatus[added])
+    end
     for photo, values in pairs(rows) do
         local columns = { requests[photo][1] }
         for i = 1, #keys do columns[#columns+1] = values[i] and ('=' .. escape(values[i])) or '-' end

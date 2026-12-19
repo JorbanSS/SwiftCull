@@ -51,6 +51,7 @@ struct CardPreview: View {
             }
         }
         .frame(minWidth: 560, idealWidth: 870, minHeight: 360, idealHeight: 570)
+        .qualityHintOverlay()
         .onChange(of: card.matchCount) {
             if card.matchCount == 0 { dismiss() }
             index = min(index, max(0, card.matchCount - 1))
