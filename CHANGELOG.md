@@ -1,5 +1,13 @@
 # 版本更新
 
+## 1.29.0
+
+- 新增命令行工具与 MCP Server（stdio）：与 App 共用同一套 Swift 核心和工具目录，提供 10 个只读工具（图库状态、文件夹、照片列表、单张详情、自然语言搜索、视觉相似、看板统计、收藏夹、智能文件夹、连拍组）和 7 个写入工具（评分、颜色标签、旗标、收藏夹增删、移入/恢复虚拟回收站）。
+- 新增「设置 → 自动化」：启用 MCP 服务开关、写入权限开关、命令行工具一键安装/卸载（创建或移除 `/usr/local/bin/swiftcull` 符号链接）、Claude Desktop / Cursor / Claude Code 配置片段与复制、调用演示和按读取/写入分组的完整工具列表。
+- 写入只修改 `Edits.sqlite` 与收藏夹表，不修改原片、不写 XMP；MCP 与写入默认关闭，也可用 `--allow-writes` 或 `SWIFTCULL_ALLOW_WRITES` 临时控制。
+- 命令行工具随 App 打包在 `SwiftCull.app/Contents/Helpers/swiftcull`，不再单独产出 `dist/swiftcull`；支持 `swiftcull mcp`、`swiftcull tools`、`swiftcull help` 以及 `--home` / `--cache` 覆盖图库路径。
+- SwiftPM 拆分为 `SwiftCullKit` 库、`SwiftCull` App 与 `SwiftCullCLI` 三个目标；补充命令行、MCP 协议与设置开关的自动化测试。
+
 ## 1.28.2
 
 - 调整侧栏分组与智能文件夹列表：「常用」「类别」下的智能文件夹改用普通列表行，与其他文件夹保持相同行高和选中背景。
