@@ -23,29 +23,26 @@ struct QualityPixels {
     }
 
     func findings(_ checks: Set<QualityCheck>) -> Set<QualityCheck> {
+        guard !Task.isCancelled else { return [] }
         var result: Set<QualityCheck> = []
         if checks.contains(.exposure) {
-            var dark = 0, bright = 0
-            for value in values {
-                if value <= 10 { dark += 1 }
-                if value >= 248 { bright += 1 }
-            }
-            if dark > values.count / 2 || bright > values.count / 3 { result.insert(.exposure) }
-        }
-        guard !Task.isCancelled, min(width, height) >= 64 else { return result }
-        if !checks.isDisjoint(with: [.blur, .motion]) {
-            let frame = CGRect(x: 0, y: 0, width: width, height: height)
-            let scores = sharpness(frame, step: 2)
-            if let high = scores.max(), let low = scores.min() {
-                if checks.contains(.blur), high < 0.20 { result.insert(.blur) }
-                // Natural textures can be slightly soft even across the direction of travel.
-                // Require a clear directional difference as well as one strongly smeared axis.
-                if checks.contains(.motion), scores.count >= 3, low < 0.16, high > 0.21, high > low * 1.65 {
-                    result.insert(.motion)
-                }
+            let clippedShadows = values.lazy.filter { $0 <= 8 }.count
+            let clippedHighlights = values.lazy.filter { $0 >= 250 }.count
+            if clippedShadows * 4 >= values.count * 3 || clippedHighlights * 5 >= values.count * 3 {
+                result.insert(.exposure)
             }
         }
-        if checks.contains(.spot), !Task.isCancelled, hasSpot() { result.insert(.spot) }
+        guard min(width, height) >= 64 else { return result }
+        guard !checks.isDisjoint(with: [.blur, .motion]) else { return result }
+        let frame = CGRect(x: 0, y: 0, width: width, height: height)
+        let scores = sharpness(frame, step: 2)
+        guard let high = scores.max(), let low = scores.min() else { return result }
+        if checks.contains(.blur), high < 0.20 { result.insert(.blur) }
+        // Motion blur loses detail mainly along one direction; defocus softens edges
+        // similarly in every direction. Require both diffuse detail and anisotropy.
+        if checks.contains(.motion), scores.count >= 3, low < 0.16, high > 0.21, high > low * 1.65 {
+            result.insert(.motion)
+        }
         return result
     }
 
@@ -104,41 +101,4 @@ struct QualityPixels {
         return ((high - low) / span, span >= 24 && (focus ?? 1) < 0.22)
     }
 
-    /// Look for a diffuse, approximately circular dark patch on a smooth field.
-    /// A hard-edged black object or a shadow gradient fails the inner-ring test.
-    private func hasSpot() -> Bool {
-        for radius in [5, 9, 15, 24] where radius * 6 < min(width, height) {
-            let outer = ringOffsets(radius)
-            let inner = ringOffsets(radius / 2)
-            let step = max(1, radius / 3)
-            for y in stride(from: radius, to: height - radius, by: step) {
-                if Task.isCancelled { return false }
-                for x in stride(from: radius, to: width - radius, by: step) {
-                    let i = y * width + x
-                    let center = Int(values[i])
-                    guard center >= 45, Int(values[i + radius]) >= center + 10,
-                          Int(values[i - radius]) >= center + 10 else { continue }
-                    var matches = true
-                    for j in outer.indices {
-                        let drop = Int(values[i + outer[j]]) - center
-                        let rise = Int(values[i + inner[j]]) - center
-                        if !(10...85).contains(drop) || rise < 2 || rise * 5 >= drop * 4 {
-                            matches = false
-                            break
-                        }
-                    }
-                    if matches {
-                        let rim = outer.map { Int(values[i + $0]) }
-                        if let min = rim.min(), let max = rim.max(), max - min <= 12 { return true }
-                    }
-                }
-            }
-        }
-        return false
-    }
-
-    private func ringOffsets(_ r: Int) -> [Int] {
-        let d = Int((Double(r) / 2.squareRoot()).rounded())
-        return [r, -r, width * r, -width * r, d * (width + 1), -d * (width + 1), d * (width - 1), -d * (width - 1)]
-    }
 }

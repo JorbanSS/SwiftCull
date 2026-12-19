@@ -3,17 +3,14 @@ import ImageIO
 import Vision
 
 enum QualityCheck: Int, CaseIterable, Codable, Sendable {
-    case blur = 1, eyeFocus = 2, closedEyes = 4, exposure = 8
-    case horizon = 16, crop = 32, motion = 64, spot = 128
+    case blur = 1, eyeFocus = 2, closedEyes = 4, exposure = 8, motion = 64
 
     static let enabledKey = "photoQuality.enabled"
     static let selectionKey = "photoQuality.checks"
     static let all = allCases.reduce(0) { $0 | $1.rawValue }
 
     // Fixed across photos. Prioritize damage that is difficult to repair in post.
-    static let severityOrder: [Self] = [
-        .blur, .motion, .closedEyes, .eyeFocus, .crop, .exposure, .spot, .horizon
-    ]
+    static let severityOrder: [Self] = [.blur, .motion, .closedEyes, .eyeFocus, .exposure]
 
     static func ranked(_ findings: Set<Self>) -> [Self] {
         severityOrder.filter(findings.contains)
@@ -25,10 +22,7 @@ enum QualityCheck: Int, CaseIterable, Codable, Sendable {
         case .eyeFocus: "眼睛清晰度"
         case .closedEyes: "闭眼检测"
         case .exposure: "曝光异常"
-        case .horizon: "地平线倾斜"
-        case .crop: "主体裁切"
         case .motion: "运动模糊"
-        case .spot: "镜头污点"
         }
     }
 
@@ -37,8 +31,8 @@ enum QualityCheck: Int, CaseIterable, Codable, Sendable {
         case .blur: "画面模糊"
         case .eyeFocus: "眼睛不清晰"
         case .closedEyes: "闭眼"
-        case .crop: "主体被裁切"
-        default: title
+        case .exposure: "曝光异常"
+        case .motion: "运动模糊"
         }
     }
 
@@ -48,10 +42,7 @@ enum QualityCheck: Int, CaseIterable, Codable, Sendable {
         case .eyeFocus: "eye"
         case .closedEyes: "eye.slash"
         case .exposure: "sun.max"
-        case .horizon: "level"
-        case .crop: "crop"
         case .motion: "wind"
-        case .spot: "circle.dotted"
         }
     }
 
@@ -69,7 +60,7 @@ enum QualityCheck: Int, CaseIterable, Codable, Sendable {
 /// reports, never the image or the face landmarks, between visits.
 actor PhotoQualityAnalyzer {
     struct Report: Codable, Sendable {
-        static let version = 1
+        static let version = 2
         var version = Self.version
         let fingerprint: FileFingerprint
         let orientation: UInt32
@@ -179,42 +170,16 @@ actor PhotoQualityAnalyzer {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         // Keep capabilities independent if one of the Vision models is unavailable.
         let inspectEyes = !checks.isDisjoint(with: [.eyeFocus, .closedEyes])
-        if !Task.isCancelled, inspectEyes || checks.contains(.crop) {
+        if !Task.isCancelled, inspectEyes {
             let request = VNDetectFaceLandmarksRequest()
             try? handler.perform([request])
             for face in request.results ?? [] where face.confidence >= 0.65 {
-                if checks.contains(.crop), isCropped(face.boundingBox) { findings.insert(.crop) }
                 guard inspectEyes, let left = face.landmarks?.leftEye, let right = face.landmarks?.rightEye else { continue }
                 let size = CGSize(width: image.width, height: image.height)
                 let eyes = pixels.eyeFindings(left.pointsInImage(imageSize: size), right.pointsInImage(imageSize: size))
                 findings.formUnion(eyes.intersection(checks))
             }
         }
-        if !Task.isCancelled, checks.contains(.horizon) {
-            let request = VNDetectHorizonRequest()
-            try? handler.perform([request])
-            if let horizon = request.results?.first, isTilted(angle: horizon.angle, confidence: horizon.confidence) {
-                findings.insert(.horizon)
-            }
-        }
-        if !Task.isCancelled, checks.contains(.crop), !findings.contains(.crop) {
-            let request = VNGenerateObjectnessBasedSaliencyImageRequest()
-            try? handler.perform([request])
-            if let subject = request.results?.first?.salientObjects?.first,
-               subject.confidence >= 0.6, isCropped(subject.boundingBox) {
-                findings.insert(.crop)
-            }
-        }
         return findings
-    }
-
-    static func isTilted(angle: CGFloat, confidence: Float) -> Bool {
-        confidence >= 0.6 && (3...25).contains(abs(angle) * 180 / .pi)
-    }
-
-    static func isCropped(_ box: CGRect) -> Bool {
-        // Ignore tiny background objects and saliency maps covering the whole frame.
-        let area = box.width * box.height
-        return (0.04...0.85).contains(area) && min(box.minX, box.minY, 1 - box.maxX, 1 - box.maxY) <= 0.008
     }
 }
