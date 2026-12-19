@@ -159,6 +159,13 @@ struct Preferences: View {
                 }
             }
             Section {
+                QualityControls()
+            } header: {
+                Text("质量检查")
+            } footer: {
+                Text("浏览时在本机检查照片。将指针停在右上角的提示上，可查看所有疑似问题。")
+            }
+            Section {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
                 Toggle("显示叠加信息", isOn: $showOverlay)
                 Picker("幻灯片间隔", selection: slideshowIntervalBinding) {
@@ -406,6 +413,16 @@ struct Preferences: View {
                 Text("类别")
             } footer: {
                 Text("打开右侧开关可在左侧栏显示；点名称右侧 ⓘ 查看类别判定规则。")
+            }
+            Section("质量检查") {
+                ForEach(library.smartFolderIDs(in: .quality)) { id in
+                    HStack(spacing: 8) {
+                        AppIconView(icon: library.smartFolderIcon(id), size: 16)
+                        Text(library.smartFolderTitle(id))
+                        Spacer(minLength: 8)
+                        smartFolderSwitch(id)
+                    }
+                }
             }
         }
         .formStyle(.grouped)

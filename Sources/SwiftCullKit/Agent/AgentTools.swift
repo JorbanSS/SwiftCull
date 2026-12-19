@@ -269,7 +269,7 @@ enum AgentToolCatalog {
         ),
         AgentTool(
             name: "list_smart_folders", summary: "列出智能文件夹及数量",
-            description: "列出内置与自定义智能文件夹的 ID、标题、分组和当前照片数量。ID 可用于 list_photos 的 smart_folder 参数。",
+            description: "列出内置与自定义智能文件夹的 ID、标题、分组和当前照片数量。质量检查分组基于桌面应用已缓存的本地照片检查结果。ID 可用于 list_photos 的 smart_folder 参数。",
             parameters: [], writes: false,
             handler: { input, service in try service.listSmartFolders(input) }
         ),

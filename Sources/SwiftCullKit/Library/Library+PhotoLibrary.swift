@@ -222,6 +222,7 @@ extension Library {
                 storage.scanOrder.append(photo)
             }
         }
+        for photo in changedPhotos { qualityFindings[photo.id] = nil }
         refreshPhotoLibraryScope(preserving: previousID)
         if include, !changedPhotos.isEmpty {
             if readingRatings {

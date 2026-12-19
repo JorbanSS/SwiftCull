@@ -337,13 +337,24 @@ struct AgentLibrary: Sendable {
             if let flag = meta.flag { flags[photo.id] = flag }
             captures[photo.id] = meta.capture
         }
+        let qualityChecks = QualityCheck.selected(QualityCheck.mask())
+        var qualityFindings: [URL: Set<QualityCheck>] = [:]
+        if !qualityChecks.isEmpty {
+            let root = PhotoQualityAnalyzer.cacheRoot(environment.cacheDirectory)
+            for photo in kept {
+                let transform = workspace.transforms?[photo.id.path] ?? .init()
+                if let findings = PhotoQualityAnalyzer.cachedFindings(photo.id, transform: transform, root: root), !findings.isEmpty {
+                    qualityFindings[photo.id] = findings
+                }
+            }
+        }
         return SmartFolderContext(ratings: ratings, flags: flags, captures: captures,
                                   exportedPaths: exportedPaths,
                                   coordinates: workspace.coordinates ?? [:],
                                   addresses: workspace.addresses ?? [:],
                                   annotations: annotations(for: kept),
                                   thresholds: SmartFolderThresholds.default,
-                                  customCategories: customCategories)
+                                  customCategories: customCategories, qualityFindings: qualityFindings, qualityChecks: qualityChecks)
     }
 
     func smartFolder(id: String, context: SmartFolderContext) throws -> SmartFolderID {

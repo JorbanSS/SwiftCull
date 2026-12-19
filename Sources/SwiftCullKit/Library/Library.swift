@@ -196,12 +196,25 @@ final class Library {
 
     var smartFolderRefreshing = false
 
+    @ObservationIgnored var qualityFindings: [URL: Set<QualityCheck>] = [:]
+    @ObservationIgnored var qualityScanned: Set<URL> = []
+    var qualityMask = 0
+    var qualityPaused = false
+    @ObservationIgnored var qualityTask: Task<Void, Never>?
+    @ObservationIgnored var qualityGeneration = 0
+    @ObservationIgnored let qualityRefresh = DebouncedTask()
+
     @ObservationIgnored let derivedRefresh = DebouncedTask()
 
     var storage = StorageIndex()
 
     /// Every imported photo/discarded photo across all folders, used by the analytics board.
-    var allPhotos: [Photo] = [] { didSet { catalogRevision &+= 1 } }
+    var allPhotos: [Photo] = [] {
+        didSet {
+            catalogRevision &+= 1
+            scheduleQualityScan()
+        }
+    }
 
     @ObservationIgnored var catalogRevision = 0
 
@@ -749,7 +762,7 @@ final class Library {
     var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
 
     var burstCollapseApplies: Bool {
-        collapseBursts && !inBin && !filter.active && !searchActive
+        collapseBursts && !inBin && !filter.active && !searchActive && !isQualitySource
     }
 
     @ObservationIgnored var lastPosition = 0
@@ -821,6 +834,7 @@ final class Library {
             self.shutterBodies = ShutterBody.merged(snapshot.bodies)
             self.shutterSkippedCount = snapshot.skippedCount
         }
+        activity.setCancelHandler(.quality) { [weak self] in self?.pauseQualityScan() }
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
         activity.setCancelHandler(.duplicates) { [weak self] in self?.cancelDuplicateScan() }

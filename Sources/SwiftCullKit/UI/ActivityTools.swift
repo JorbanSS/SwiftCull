@@ -49,6 +49,7 @@ struct DisplayMenuContent: View {
 
     var body: some View {
         Toggle("显示叠加信息", isOn: $showOverlay)
+        Menu("质量检查") { QualityControls() }
         Divider()
         Toggle("过曝与欠曝警告", isOn: Binding(
             get: { clippingWarning },

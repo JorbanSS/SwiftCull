@@ -2,6 +2,8 @@ import SwiftUI
 
 struct EmptyResults: View {
     let library: Library
+    @AppStorage(QualityCheck.enabledKey) private var qualityEnabled = true
+    @AppStorage(QualityCheck.selectionKey) private var qualitySelection = QualityCheck.all
 
     private var loading: Bool {
         library.matching || (library.searchActive && (library.searchIndexing || library.visualSearching || library.semanticQueryEncoding))
@@ -11,6 +13,8 @@ struct EmptyResults: View {
         VStack(spacing: 10) {
             if library.currentSource == .photoLibrary && !library.searchActive && !library.filter.active {
                 photoLibraryEmpty
+            } else if library.isQualitySource && !library.searchActive && !library.filter.active {
+                qualityEmpty
             } else if loading {
                 ProgressView().controlSize(.small)
                 Text(library.visualSearchActive ? "正在查找视觉相似照片…" : "正在分析照片…")
@@ -38,6 +42,34 @@ struct EmptyResults: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var qualityEmpty: some View {
+        if !qualityEnabled || qualitySelection == 0 {
+            Text("质量检查已关闭").font(.headline)
+            Button("开启质量检查") {
+                if qualitySelection == 0 { qualitySelection = QualityCheck.all }
+                qualityEnabled = true
+            }
+        } else if case .smartFolder(let id) = library.currentSource, let check = id.qualityCheck,
+                  qualitySelection & check.rawValue == 0 {
+            Text("(check.title)已关闭").font(.headline)
+            Button("开启(check.title)") { qualitySelection |= check.rawValue }
+        } else if let progress = library.activity.progress(for: .quality) {
+            ProgressView(value: progress.fraction).progressViewStyle(.circular).controlSize(.small)
+            Text("正在检查照片质量…").font(.headline)
+            Text(progress.detail).font(.callout).foregroundStyle(.secondary)
+        } else if library.qualityPaused {
+            Text("质量检查已暂停").font(.headline)
+            Button("继续检查") { library.resumeQualityScan() }
+        } else {
+            Text("暂未发现疑似问题").font(.headline)
+            if library.includeICloudPhotos {
+                Text("iCloud 照片在浏览时检查。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder

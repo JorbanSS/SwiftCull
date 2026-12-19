@@ -238,6 +238,7 @@ extension Library {
         scanGeneration &+= 1
         let generation = scanGeneration
         importing = true
+        cancelQualityScan()
         warmTask?.cancel()
         indexTask?.cancel()
         burstTask?.cancel()
@@ -254,7 +255,9 @@ extension Library {
         scanTask = Task {
             defer {
                 if generation == self.scanGeneration {
+                    let incomplete = importing
                     importing = false
+                    if incomplete && !Task.isCancelled { scheduleQualityScan() }
                     scanProgress = nil
                     scanTask = nil
                 }
@@ -290,6 +293,9 @@ extension Library {
                 unavailable.subtract(sources.map(\.id))
                 unavailable.formUnion(catalog.unavailable)
                 cache = PreviewCache(disk: cache.disk)
+                connectQualityCache()
+                qualityFindings = [:]
+                qualityScanned = []
                 storage = catalog.storage
                 filter = PhotoFilter()
                 searchQuery = ""
@@ -334,6 +340,7 @@ extension Library {
                     select(i, remember: false)
                 }
                 importing = false
+                scheduleQualityScan()
                 if !currentOffline && !sources.isEmpty { rememberSelection() }
                 if !catalog.warnings.isEmpty { issue = catalog.warnings.prefix(3).joined(separator: "\n") }
                 needsBurstAnalysis = analyze

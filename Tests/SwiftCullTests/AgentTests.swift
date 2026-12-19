@@ -253,6 +253,10 @@ private func mcpRequest(_ json: String, service: AgentService,
     let fiveStar = try #require(folders.first { $0["id"]?.stringValue == "fiveStar" })
     #expect(fiveStar["count"]?.intValue == 1)
 
+    let qualityFolders = folders.filter { $0["group"]?.stringValue == "quality" }
+    #expect(qualityFolders.count == 9)
+    let quality = try await fixture.call("list_photos", ["source": .string("smart_folder"), "smart_folder": .string("qualityIssues")])
+    #expect(quality["total"]?.intValue == 0)
     let smartPhotos = try await fixture.call("list_photos", [
         "source": .string("smart_folder"), "smart_folder": .string("fiveStar")
     ])

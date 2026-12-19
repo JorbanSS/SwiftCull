@@ -340,6 +340,8 @@ extension Library {
         if workspace.coordinates?.removeValue(forKey: id.path) != nil { footprintRevision += 1 }
         captures[id] = nil
         annotations[id] = nil
+        qualityFindings[id] = nil
+        qualityScanned.remove(id)
         semanticVectors[id] = nil
         featureVectors[id] = nil
         ratings[id] = nil

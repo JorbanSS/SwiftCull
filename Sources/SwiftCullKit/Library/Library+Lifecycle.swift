@@ -236,6 +236,8 @@ extension Library {
         gpsWriting = false
         gpsProgress = nil
         scanTask?.cancel()
+        pauseQualityScan()
+        cache.onQualityResult = nil
         matchTask?.cancel()
         photoLibraryTask?.cancel()
         photoLibraryRefresh.cancel()
