@@ -7,6 +7,8 @@ struct SwiftCullApp: App {
 
     @AppStorage("showQuickFolders") private var showFolders = true
     @ViewState private var compact = false
+    @AppStorage("lastSeenReleaseVersionWithContent") private var lastSeenReleaseVersion = ""
+    @ViewState private var pendingReleaseNotes: PendingReleaseNotes?
 
     private var inspector: Binding<Bool> {
         Binding {
@@ -15,6 +17,16 @@ struct SwiftCullApp: App {
             if visible && library.browsing && compact { showFolders = false }
             library.showInspector = visible
         }
+    }
+
+    private func showReleaseNotesIfNeeded() {
+        guard pendingReleaseNotes == nil,
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let url = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md"),
+              let markdown = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let sections = ReleaseNotes.sections(in: markdown, previous: lastSeenReleaseVersion.isEmpty ? nil : lastSeenReleaseVersion, current: version)
+        guard !sections.isEmpty else { return }
+        pendingReleaseNotes = PendingReleaseNotes(version: version, sections: sections)
     }
 
     var body: some Scene {
@@ -26,6 +38,13 @@ struct SwiftCullApp: App {
                     library.start(arguments: CommandLine.arguments)
                     library.mode = .preview
                     NSApp.activate(ignoringOtherApps: true)
+                    showReleaseNotesIfNeeded()
+                }
+                .sheet(item: $pendingReleaseNotes) { notes in
+                    ReleaseNotesSheet(sections: notes.sections) {
+                        lastSeenReleaseVersion = notes.version
+                        pendingReleaseNotes = nil
+                    }
                 }
         }
         .defaultSize(width: 1220, height: 820)
@@ -38,4 +57,10 @@ struct SwiftCullApp: App {
                 .appAppearance()
         }
     }
+}
+
+private struct PendingReleaseNotes: Identifiable {
+    let version: String
+    let sections: [ReleaseNotes.Section]
+    var id: String { version }
 }
