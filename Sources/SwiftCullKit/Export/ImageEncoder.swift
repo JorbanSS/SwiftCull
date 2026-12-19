@@ -39,9 +39,10 @@ enum ImageEncoder {
     }
 
     static func encode(_ source: CIImage, format: PhotoExporter.Format, raw: Bool,
-                       options: Options, original: URL? = nil) throws -> (data: Data, quality: Int?) {
+                       options: Options, original: URL? = nil,
+                       metadata: WatermarkContext? = nil) throws -> (data: Data, quality: Int?) {
         try Task.checkCancellation()
-        let rendered = try options.watermark.applying(to: source, context: context)
+        let rendered = try options.watermark.applying(to: source, context: context, metadata: metadata, redact: options.redact)
         let image = options.redact ? rendered.settingProperties(original.map(safeProperties) ?? [:]) : rendered
         func pass(_ quality: Int) throws -> Data {
             try Task.checkCancellation()
@@ -85,10 +86,10 @@ enum ImageEncoder {
 
     @concurrent
     static func compare(_ photo: Photo, transform: PhotoTransform, format: PhotoExporter.Format,
-                        options: Options) async throws -> Comparison {
+                        options: Options, metadata: WatermarkContext? = nil) async throws -> Comparison {
         try autoreleasepool {
             let image = try load(photo.preview, transform: transform)
-            let result = try encode(image, format: format, raw: !photo.hasJPEG && photo.rawSource != nil, options: options, original: photo.preview)
+            let result = try encode(image, format: format, raw: !photo.hasJPEG && photo.rawSource != nil, options: options, original: photo.preview, metadata: metadata)
             try Task.checkCancellation()
             guard let source = CGImageSourceCreateWithData(result.data as CFData, nil),
                   let after = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),

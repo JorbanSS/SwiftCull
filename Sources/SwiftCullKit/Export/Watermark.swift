@@ -4,7 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct Watermark: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, CaseIterable, Sendable { case off = "关闭", text = "文字", png = "图片" }
+    enum Kind: String, Codable, CaseIterable, Sendable { case off = "关闭", text = "文字", png = "图片", photo = "摄影信息" }
     enum Ink: String, Codable, CaseIterable, Sendable { case auto = "自动", black = "黑色", white = "白色" }
     var kind = Kind.off
     var text = ""
@@ -14,6 +14,7 @@ struct Watermark: Codable, Equatable, Sendable {
     var png: Data?
     var position = 8
     var width = 20.0
+    var photo = PhotoWatermark()
 
     static let minWidth = 1.0
     static let maxWidth = 50.0
@@ -33,6 +34,7 @@ struct Watermark: Codable, Equatable, Sendable {
         case .off: true
         case .text: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .png: png != nil
+        case .photo: true
         }
     }
 
@@ -54,8 +56,13 @@ struct Watermark: Codable, Equatable, Sendable {
                       width: w, height: h)
     }
 
-    func applying(to image: CIImage, context: CIContext) throws -> CIImage {
+    func applying(to image: CIImage, context: CIContext, metadata: WatermarkContext? = nil,
+                  redact: Bool = false) throws -> CIImage {
         guard kind != .off, valid else { return image }
+        if kind == .photo {
+            return try PhotoWatermarkRenderer.render(self, source: image, context: context,
+                                                     metadata: metadata, redact: redact)
+        }
         let layer: CIImage
         if kind == .png {
             let logo = CIImage(cgImage: try Self.decode(png))
