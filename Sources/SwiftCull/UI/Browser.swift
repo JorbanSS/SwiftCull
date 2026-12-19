@@ -10,6 +10,8 @@ struct Browser: View {
     @Binding var compact: Bool
     @Binding var inspector: Bool
     @ViewState private var hovering = false
+    @ViewState private var window: NSWindow?
+    @ViewState private var slideshowFullScreen = false
     @AppStorage("showQuickFolders") private var showFolders = true
     @AppStorage("recursive") private var recursive = false
     @AppStorage("stripHeight") private var stripHeight = 74.0
@@ -79,6 +81,29 @@ struct Browser: View {
         .navigationSubtitle(compact && !showsFootprintMap ? "" : subtitle)
         .toolbar { tools }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+        .toolbarVisibility(library.slideshowActive ? .hidden : .visible, for: .windowToolbar)
+        .overlay {
+            if let slideshow = library.slideshow {
+                SlideshowView(library: library, session: slideshow)
+                    .ignoresSafeArea()
+            }
+        }
+        .background {
+            WindowAccessor { window = $0 }
+        }
+        .onChange(of: library.slideshowActive) { _, active in
+            syncSlideshowFullScreen(active)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            guard (note.object as? NSWindow) == window else { return }
+            slideshowFullScreen = false
+            if library.slideshowActive { library.endSlideshow() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            guard (note.object as? NSWindow) == window, slideshowFullScreen,
+                  !library.slideshowActive, window?.styleMask.contains(.fullScreen) == true else { return }
+            window?.toggleFullScreen(nil)
+        }
         .task {
             await library.card.refreshDevices()
         }
@@ -139,6 +164,9 @@ struct Browser: View {
         }
         .sheet(item: $library.addressRequest) { request in
             AddressSheet(library: library, targets: request.photos)
+        }
+        .sheet(item: $library.slideshowPrompt) { request in
+            SlideshowStartSheet(library: library, request: request)
         }
         .sheet(item: $library.gpxMatchRequest) { request in
             GPXMatchSheet(library: library, request: request)
@@ -292,6 +320,25 @@ struct Browser: View {
         .animation(sidebarAnimation, value: library.showFilmstrip)
     }
 
+    private var slideshowHelp: String {
+        if let reason = library.slideshowUnavailableReason { return reason }
+        return "选择起始照片和顺序后，全屏播放当前范围或所选照片…"
+    }
+
+    private func syncSlideshowFullScreen(_ active: Bool) {
+        guard let window else { return }
+        if active {
+            if window.styleMask.contains(.fullScreen) {
+                slideshowFullScreen = false
+            } else {
+                slideshowFullScreen = true
+                window.toggleFullScreen(nil)
+            }
+        } else if slideshowFullScreen, window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        }
+    }
+
     private func updatePreview() async {
         guard !library.grid, !library.comparing, library.mode != .dashboard, library.mode != .creation, !library.showsFootprintMap else { preview = nil; previewID = nil; return }
         guard let url = library.selected?.id else {
@@ -421,6 +468,15 @@ struct Browser: View {
                     }
                     .disabled(!library.canExport)
                     .help("导出所选照片…")
+                }
+            }
+            if library.browsing && !library.inBin && !library.comparing && !showsFootprintMap {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("播放幻灯片", systemImage: "play.rectangle") {
+                        library.requestSlideshow()
+                    }
+                    .disabled(!library.canStartSlideshow)
+                    .help(slideshowHelp)
                 }
             }
             if !library.comparing && !showsFootprintMap {

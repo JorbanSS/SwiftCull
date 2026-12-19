@@ -28,45 +28,6 @@ private struct ComparePinch {
     let start: StageZoom
 }
 
-/// Press feedback for controls floating over photos, matching native button highlighting.
-private struct ComparePressButtonStyle<S: Shape>: ButtonStyle {
-    let shape: S
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? Color.primary.opacity(0.22) : Color.clear, in: shape)
-            .opacity(configuration.isPressed ? 0.72 : 1)
-    }
-}
-
-private struct CompareBarIconButton: View {
-    let title: String
-    let systemImage: String
-    let help: String
-    var tint: Color = .primary
-    var isActive = false
-    let action: () -> Void
-    @ViewState private var hovering = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.title3.weight(.medium))
-                .foregroundStyle(isActive ? Color.white : tint)
-                .frame(width: 32, height: 32)
-                .background(isActive ? Color.accentColor
-                                      : (hovering && isEnabled ? Color.primary.opacity(0.12) : Color.clear),
-                            in: Circle())
-                .contentShape(.circle)
-        }
-        .buttonStyle(ComparePressButtonStyle(shape: Circle()))
-        .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(title)
-    }
-}
-
 /// Temporary preview-page mode for comparing up to four photos with synchronized zoom/pan.
 struct CompareStage: View {
     let library: Library
@@ -239,7 +200,7 @@ private struct CompareCell: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                HStack(spacing: 4) {
+                GlassBarSurface {
                     if bounds.size.width >= 305 {
                         HStack(spacing: 0) {
                             ForEach(1...5, id: \.self) { n in
@@ -252,7 +213,7 @@ private struct CompareCell: View {
                                         .frame(width: 26, height: 32)
                                         .contentShape(.rect)
                                 }
-                                .buttonStyle(ComparePressButtonStyle(shape: Circle()))
+                                .buttonStyle(GlassPressButtonStyle(shape: Circle()))
                                 .disabled(!library.canRate(photo))
                                 .accessibilityLabel("\(n) 星")
                                 .accessibilityAddTraits(rating == n ? .isSelected : [])
@@ -276,18 +237,18 @@ private struct CompareCell: View {
                         .accessibilityLabel("评星，当前 \(rating) 星")
                     }
                     Divider().frame(height: 22).overlay(Color.primary.opacity(0.25))
-                    CompareBarIconButton(title: kept ? "取消保留" : "保留",
+                    GlassBarIconButton(title: kept ? "取消保留" : "保留",
                                          systemImage: kept ? "checkmark.circle.fill" : "checkmark.circle",
                                          help: kept ? "取消保留标记" : "保留这张照片",
                                          tint: kept ? Color.green : Color.primary) {
                         library.toggleComparisonKeep(photo)
                     }
-                    CompareBarIconButton(title: "移入回收站", systemImage: "trash",
+                    GlassBarIconButton(title: "移入回收站", systemImage: "trash",
                                          help: "移入回收站", tint: .red) {
                         library.discardFromComparison(photo)
                     }
                     .disabled(!library.canDiscard(photo))
-                    CompareBarIconButton(title: pinned ? "取消固定" : "固定",
+                    GlassBarIconButton(title: pinned ? "取消固定" : "固定",
                                          systemImage: pinned ? "pin.fill" : "pin",
                                          help: pinned ? "取消固定：其余照片恢复同时轮换"
                                                       : "固定为基准照片：切换上一张/下一张时保留这张，只替换其他照片",
@@ -295,10 +256,6 @@ private struct CompareCell: View {
                         library.toggleComparisonPin(photo)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .glassEffect(.regular, in: Capsule())
-                .environment(\.colorScheme, .dark)
                 .padding(10)
             }
             .overlay {

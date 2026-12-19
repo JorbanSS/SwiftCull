@@ -2,6 +2,14 @@ import SwiftUI
 
 struct ComparisonView: View {
     let pair: ImageEncoder.Comparison
+    /// Extra export controls (photo counter, watermark compare) shown on the same row as zoom controls.
+    let accessory: AnyView?
+
+    init(pair: ImageEncoder.Comparison, accessory: AnyView? = nil) {
+        self.pair = pair
+        self.accessory = accessory
+    }
+
     @Environment(\.displayScale) private var displayScale
     @ViewState private var split = 0.5
     @ViewState private var zoom: CGFloat = 1
@@ -53,17 +61,27 @@ struct ComparisonView: View {
                     .onChanged { split = min(1, max(0, $0.location.x / max(1, size.width))) })
                 .accessibilityLabel("对比分界线")
                 .accessibilityAdjustableAction { split = min(1, max(0, split + ($0 == .increment ? 0.05 : -0.05))) }
-                HStack(spacing: 10) {
-                    Button("适应") { zoom = 1; pan = .zero }
-                    Button("1:1") { zoom = pixel; pan = .zero }
-                    Button("缩小", systemImage: "minus") { zoom = max(min(1, pixel), zoom / 1.5); pan = .zero }
-                        .labelStyle(.iconOnly)
-                    Text("\(Int((scale * displayScale * 100).rounded()))%").monospacedDigit()
-                    Button("放大", systemImage: "plus") { zoom = min(max(8, pixel * 4), zoom * 1.5) }
-                        .labelStyle(.iconOnly)
+                HStack(alignment: .center, spacing: 10) {
+                    GlassBarSurface {
+                        GlassBarTextButton(title: "适应") { zoom = 1; pan = .zero }
+                        GlassBarTextButton(title: "1:1") { zoom = pixel; pan = .zero }
+                        GlassBarDivider()
+                        GlassBarIconButton(title: "缩小", systemImage: "minus", help: "缩小") {
+                            zoom = max(min(1, pixel), zoom / 1.5)
+                            pan = .zero
+                        }
+                        Text("\(Int((scale * displayScale * 100).rounded()))%")
+                            .font(.callout.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 46, minHeight: 32)
+                            .fixedSize()
+                        GlassBarIconButton(title: "放大", systemImage: "plus", help: "放大") {
+                            zoom = min(max(8, pixel * 4), zoom * 1.5)
+                        }
+                    }
+                    if let accessory { accessory }
                 }
-                .buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.regularMaterial, in: .capsule)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(12).frame(maxHeight: .infinity, alignment: .bottom)
             }
             .coordinateSpace(name: "comparison")

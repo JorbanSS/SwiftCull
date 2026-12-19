@@ -151,6 +151,12 @@ final class Library {
 
     var showShortcutReference = false
 
+    /// Full-screen slideshow over the current scope or marked selection; nil when not playing.
+    var slideshow: SlideshowSession?
+
+    /// Start options awaiting confirmation in the slideshow sheet.
+    var slideshowPrompt: SlideshowRequest?
+
     @ObservationIgnored var analyticsTask: Task<Void, Never>?
 
     @ObservationIgnored var analyticsGeneration = 0
@@ -405,7 +411,7 @@ final class Library {
     }
 
     func requestDecision(_ action: Decision, animate: Bool) {
-        guard canMove, !inBin else { return }
+        guard canMove, !inBin, !slideshowActive else { return }
         if quick && !comparing && !grid {
             // A second key press commits the outgoing card instead of restarting its animation.
             if decision == .discard, action == .discard {
@@ -709,7 +715,7 @@ final class Library {
     var busy: Bool { moving || addressWriting || gpsWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
 
     var canExport: Bool {
-        !busy && !inBin && !showsFootprintMap && selected != nil && (!selecting || !marked.isEmpty)
+        !busy && !inBin && !showsFootprintMap && !slideshowActive && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
     }
 
@@ -723,10 +729,11 @@ final class Library {
     }
 
     // Importing runs in the background. Adding, browsing or removing can restart the scan.
-    var canImport: Bool { !busy && !exporting }
+    var canImport: Bool { !busy && !exporting && !slideshowActive }
 
     var canMove: Bool {
-        guard !comparing, mode != .dashboard, !showsFootprintMap, !quickFinished, let selected else { return false }
+        guard !comparing, mode != .dashboard, !showsFootprintMap, !slideshowActive, !quickFinished,
+              let selected else { return false }
         return canDiscard(selected)
     }
 
@@ -736,7 +743,8 @@ final class Library {
     }
 
     var canDeletePermanently: Bool {
-        inBin && mode != .dashboard && selected != nil && (!selecting || !exportPhotos.isEmpty) && !busy && !importing
+        inBin && mode != .dashboard && !slideshowActive && selected != nil
+            && (!selecting || !exportPhotos.isEmpty) && !busy && !importing
     }
 
     func canRate(_ photo: Photo?) -> Bool {
@@ -747,7 +755,7 @@ final class Library {
     var canRate: Bool { canEditSelection }
 
     var canApplyPhotoEdits: Bool {
-        !quickFinished && !inBin && !exclusiveMove && !addressWriting && !exporting
+        !quickFinished && !inBin && !exclusiveMove && !addressWriting && !exporting && !slideshowActive
     }
 
     var canEditSelection: Bool {

@@ -3,6 +3,8 @@ import SwiftUI
 struct Preferences: View {
     let library: Library
     @AppStorage("showOverlay") private var showOverlay = true
+    @AppStorage(SlideshowPreferences.intervalKey) private var slideshowInterval = SlideshowPreferences.defaultInterval
+    @AppStorage(SlideshowPreferences.shuffleKey) private var slideshowShuffle = false
     @AppStorage("recursive") private var recursive = false
     @AppStorage("hiddenSmartFolders") private var hiddenSmartFolders = ""
     @AppStorage(SmartFolderPreferences.longExposureKey) private var longExposureSeconds = 1.0
@@ -122,6 +124,12 @@ struct Preferences: View {
             Section {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
                 Toggle("显示叠加信息", isOn: $showOverlay)
+                Picker("幻灯片间隔", selection: slideshowIntervalBinding) {
+                    ForEach(SlideshowPreferences.intervals, id: \.self) { seconds in
+                        Text("\(Int(seconds)) 秒").tag(seconds)
+                    }
+                }
+                Toggle("幻灯片默认随机顺序", isOn: $slideshowShuffle)
                 Toggle("自动折叠连拍组", isOn: Binding(get: { library.collapseBursts },
                                                  set: { library.collapseBursts = $0 }))
                 HStack(spacing: 10) {
@@ -175,6 +183,14 @@ struct Preferences: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var slideshowIntervalBinding: Binding<Double> {
+        Binding {
+            SlideshowPreferences.normalizedInterval(slideshowInterval)
+        } set: { value in
+            slideshowInterval = SlideshowPreferences.normalizedInterval(value)
+        }
     }
 
     private var currentThresholds: SmartFolderThresholds {

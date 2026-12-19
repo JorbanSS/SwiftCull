@@ -30,6 +30,7 @@ struct ExportSheet: View {
         let needsRAW: Bool
     }
     @ViewState private var pair: ImageEncoder.Comparison?
+    @ViewState private var previewPhotoID: URL?
     @ViewState private var rendered: Request?
     @ViewState private var original: CGImage?
     @ViewState private var previewError: String?
@@ -66,7 +67,7 @@ struct ExportSheet: View {
             Divider()
             footer.padding(14)
         }
-        .frame(width: 860, height: 620)
+        .frame(width: 1080, height: 740)
         .interactiveDismissDisabled(library.exporting)
         .onChange(of: library.exporting) { _, exporting in if exporting { editing = false } }
         .onChange(of: editing) { _, active in library.editingExport = active }
@@ -74,7 +75,9 @@ struct ExportSheet: View {
     }
 
     private var editor: some View {
-        let sample = photos.first { $0.id == library.selected?.id } ?? photos.first
+        let sample = photos.first { $0.id == previewPhotoID }
+            ?? photos.first { $0.id == library.selected?.id }
+            ?? photos.first
         let request = sample.map { Request(id: $0.id, format: format, options: settings, transform: library.transform(for: $0)) }
         let namingExample: String? = {
             guard config.naming.enabled, let sample else { return nil }
@@ -85,24 +88,13 @@ struct ExportSheet: View {
         let batch = Batch(photos: photos, sizes: library.storage.sizes, needsRAW: format.requiresRaw)
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
-                if let request {
-                    preview(request)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView("没有可导出的照片", systemImage: "photo")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                if let sample {
-                    HStack(spacing: 10) {
-                        Text(sample.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 6)
-                        if settings.watermark.kind != .off && settings.watermark.valid {
-                            Button(compareMark ? "看水印" : "对比") { compareMark.toggle() }.buttonStyle(.borderless)
-                        }
+                previewPane(request, sample: sample)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !photos.isEmpty {
+                    Divider()
+                    ExportThumbnailStrip(library: library, photos: photos, selectedID: sample?.id) { photo in
+                        previewPhotoID = photo.id
                     }
-                    .font(.caption)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
                 }
             }
             .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
@@ -128,6 +120,9 @@ struct ExportSheet: View {
         .task(id: request) {
             guard let sample, let request else { pair = nil; original = nil; rendered = nil; return }
             await update(sample, request)
+        }
+        .onChange(of: previewPhotoID) {
+            compareMark = false
         }
         .task(id: batch) {
             rawBytes = nil
@@ -187,7 +182,71 @@ struct ExportSheet: View {
         }
     }
 
-    private func preview(_ request: Request) -> some View {
+    @ViewBuilder
+    private func previewPane(_ request: Request?, sample: Photo?) -> some View {
+        Group {
+            if let request {
+                preview(request, sample: sample)
+            } else {
+                ContentUnavailableView("没有可导出的照片", systemImage: "photo")
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let sample {
+                Text(sample.name)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
+                    .shadow(color: .black.opacity(0.45), radius: 7, x: 0, y: 2)
+                    .padding(16)
+                    .allowsHitTesting(false)
+            }
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if let sample, !usesComparison {
+                previewBar(sample)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    /// True when the preview shows ComparisonView, which hosts the counter/compare controls in its own glass row.
+    private var usesComparison: Bool {
+        format.converts && pair != nil && !(settings.watermark.kind != .off && !compareMark)
+    }
+
+    private func previewBar(_ sample: Photo) -> some View {
+        let position = (photos.firstIndex { $0.id == sample.id } ?? 0) + 1
+        return HStack(alignment: .center, spacing: 10) {
+            GlassBarSurface {
+                Text("第 \(position) / \(photos.count) 张")
+                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
+                    .accessibilityLabel("第 \(position) 张，共 \(photos.count) 张")
+            }
+            if settings.watermark.kind != .off && settings.watermark.valid {
+                GlassBarSurface {
+                    GlassBarTextButton(title: compareMark ? "看水印" : "对比",
+                                       systemImage: "rectangle.split.2x1",
+                                       isActive: compareMark) {
+                        compareMark.toggle()
+                    }
+                    .help("对比原图与导出效果")
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func preview(_ request: Request, sample: Photo?) -> some View {
         ZStack {
             Color(white: 0.095)
             if let previewError {
@@ -197,7 +256,9 @@ struct ExportSheet: View {
                     if request.options.watermark.kind != .off && !compareMark {
                         Image(decorative: pair.after, scale: 1).resizable().scaledToFit()
                     } else {
-                        ComparisonView(pair: pair).id(request.id)
+                        ComparisonView(pair: pair,
+                                       accessory: sample.map { AnyView(previewBar($0)) })
+                            .id(request.id)
                     }
                 } else if let original {
                     Image(decorative: original, scale: 1).resizable().scaledToFit()
