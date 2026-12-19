@@ -8,8 +8,8 @@
     <key>CFBundleIconFile</key><string>SwiftCull.icns</string>
     <key>CFBundleName</key><string>SwiftCull</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.34.1</string>
-    <key>CFBundleVersion</key><string>47</string>
+    <key>CFBundleShortVersionString</key><string>1.35.0</string>
+    <key>CFBundleVersion</key><string>48</string>
     <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPhotoLibraryUsageDescription</key><string>读取系统照片图库，将照片作为 SwiftCull 的数据源进行浏览、整理和导出。</string>
