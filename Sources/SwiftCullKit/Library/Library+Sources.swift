@@ -12,6 +12,7 @@ extension Library {
         browsePosition = previousPosition
         save()
         let sources = workspace.folders
+        let lightroomRemoved = workspace.lightroomRemoved ?? [:]
         let generation = scanGeneration
         Task { [weak self] in
             guard let self else { return }
@@ -22,7 +23,7 @@ extension Library {
                 while true {
                     let revision = fileRevision
                     catalog = try await BackgroundTask.run(priority: .utility) {
-                        try Catalog.scan(sources, excluded: excluded, store: store)
+                        try Catalog.scan(sources, excluded: excluded, store: store, lightroomRemoved: lightroomRemoved)
                     }
                     while importing || busy { try await Task.sleep(for: .milliseconds(40)) }
                     if revision == fileRevision { break }
@@ -232,7 +233,7 @@ extension Library {
         scan(analyze: true)
     }
 
-    func scan(analyze: Bool) {
+    func scan(analyze: Bool, lightroomRefresh: Bool = false) {
         guard !busy, !exporting else { return }
         scanTask?.cancel()
         scanGeneration &+= 1
@@ -247,9 +248,10 @@ extension Library {
         burstProgress = nil
         cacheProgress = nil
         scanProgress = JobProgress(title: "扫描文件夹")
-        save()
+        if lightroomRefresh { scheduleWorkspaceSave() } else { save() }
         let sources = workspace.folders
         let excluded = workspace.excluded ?? []
+        let lightroomRemoved = workspace.lightroomRemoved ?? [:]
         let previous = selected?.id
         scanTask = Task {
             defer {
@@ -267,7 +269,7 @@ extension Library {
                     let revision = fileRevision
                     let store = editStore
                     catalog = try await BackgroundTask.run(priority: .utility) { [self] in
-                        try Catalog.scan(sources, excluded: excluded, store: store) { count in
+                        try Catalog.scan(sources, excluded: excluded, store: store, lightroomRemoved: lightroomRemoved) { count in
                             Task { @MainActor in
                                 if self.importing && self.scanGeneration == generation {
                                     self.scanProgress = JobProgress(title: "扫描文件夹", detail: "已扫描 \(count) 个目录")
@@ -291,8 +293,10 @@ extension Library {
                 unavailable.formUnion(catalog.unavailable)
                 cache = PreviewCache(disk: cache.disk)
                 storage = catalog.storage
-                filter = PhotoFilter()
-                searchQuery = ""
+                if !lightroomRefresh {
+                    filter = PhotoFilter()
+                    searchQuery = ""
+                }
                 captures = [:]
                 dateTimeOverrides = [:]
                 cameras = []
@@ -327,7 +331,7 @@ extension Library {
                 written = []
                 positionVersion = [:]
                 syncPriority.removeAll()
-                pruneInvalidCollections()
+                if !lightroomRefresh { pruneInvalidCollections() }
                 refreshDerivedSources(sync: false)
                 applyScope()
                 if let navigated, let i = items.firstIndex(where: { $0.id == navigated }) {

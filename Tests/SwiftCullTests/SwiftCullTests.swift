@@ -3024,6 +3024,72 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(FileManager.default.fileExists(atPath: plist.path))
 }
 
+
+@Test func photoWatermarkMetadataFieldsAndRedaction() throws {
+    let capture = PhotoFilter.Capture(camera: "ILCE-7M4", lens: "FE 35mm F1.8", day: "2026-06-18",
+                                      taken: "2026:06:18 16:32:08", make: "SONY", focalLength: 35,
+                                      aperture: 1.8, exposureTime: 0.002, iso: 100, location: "厦门")
+    let info = WatermarkContext(capture: capture, filename: "DSC01234.jpg")
+    #expect(info.brandName == "Sony")
+    #expect(info.displayModel == "α7 IV")
+    #expect(info.focalText == "35mm")
+    #expect(info.apertureText == "ƒ/1.8")
+    #expect(info.shutterText == "1/500s")
+    #expect(info.isoText == "ISO 100")
+    #expect(info.params == "35mm  ƒ/1.8  1/500s  ISO 100")
+    #expect(info.resolved("{品牌型号} · {镜头}", redact: false) == "Sony α7 IV · FE 35mm F1.8")
+    #expect(info.resolved("{拍摄日期} · {地点} · {镜头}", redact: true) == "FE 35mm F1.8")
+    #expect(info.resolved("{年份} © {文件名}", redact: true) == "© DSC01234.jpg")
+    #expect(info.resolved("{光圈}/{快门}/{ISO}", redact: false) == "ƒ/1.8/1/500s/ISO 100")
+}
+
+@Test func legacyWatermarkDataDecodesWithPhotoDefaults() throws {
+    let legacy = Data(#"{"kind":"文字","text":"旧预设","font":"HelveticaNeue","ink":"自动","shadow":false,"position":8,"width":20}"#.utf8)
+    let mark = try JSONDecoder().decode(Watermark.self, from: legacy)
+    #expect(mark.kind == .text && mark.text == "旧预设")
+    #expect(mark.photo.style == .banner)
+    let encoded = try JSONEncoder().encode(mark)
+    #expect(try JSONDecoder().decode(Watermark.self, from: encoded) == mark)
+}
+
+@Test func photoWatermarkStylesRenderAndBatchExport() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    let photo = try Photo(preview: f.jpeg("styled.jpg"))
+    let capture = PhotoFilter.Capture(camera: "ILCE-7M4", lens: "FE 35mm F1.8", day: "2026-06-18",
+                                      taken: "2026:06:18 16:32:08", make: "SONY", focalLength: 35,
+                                      aperture: 1.8, exposureTime: 0.002, iso: 100, location: "厦门")
+    let context = WatermarkContext(capture: capture, filename: photo.name)
+    var mark = Watermark(kind: .photo)
+    for style in PhotoWatermark.Style.allCases {
+        mark.photo.applyDefaults(for: style)
+        let options = ImageEncoder.Options(watermark: mark)
+        let pair = try await ImageEncoder.compare(photo, transform: .init(), format: .png,
+                                                  options: options, metadata: context)
+        let expands = style == .banner || style == .matte || style == .brand
+        if expands {
+            #expect(pair.after.height > pair.before.height, "\(style) 应扩展画布")
+        } else {
+            #expect(pair.after.width == pair.before.width && pair.after.height == pair.before.height)
+        }
+        #expect(pair.bytes > 0)
+        let report = await PhotoExporter.run([photo], format: .png, destination: f.root,
+                                             options: options, captures: [photo.id: capture])
+        #expect(report.completed == 1 && report.failures.isEmpty)
+        #expect(report.bytes == pair.bytes)
+    }
+    mark.photo.applyDefaults(for: .matte)
+    mark.photo.aspect = .portrait
+    let options = ImageEncoder.Options(watermark: mark)
+    let redacted = try await ImageEncoder.compare(photo, transform: .init(), format: .png,
+                                                  options: ImageEncoder.Options(watermark: mark, redact: true),
+                                                  metadata: context)
+    let normal = try await ImageEncoder.compare(photo, transform: .init(), format: .png,
+                                                options: options, metadata: context)
+    #expect(redacted.after.width == normal.after.width && redacted.after.height == normal.after.height)
+    #expect(redacted.bytes != normal.bytes)
+}
+
 private extension JSONDecoder {
     static var iso8601: JSONDecoder {
         let decoder = JSONDecoder()

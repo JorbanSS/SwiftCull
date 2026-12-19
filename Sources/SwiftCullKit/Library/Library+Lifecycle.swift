@@ -11,6 +11,9 @@ extension Library {
     func configureLightroom() {
         guard sessionFile == Workspace.file else { return }
         lightroomTask?.cancel()
+        lightroomMembers = [:]
+        lightroomPendingAdds = []
+        lightroomAddsRevision = -1
         let bridge = lightroom
         lightroomStatus = lightroomEnabled ? "等待 Lightroom Classic 响应" : "同步已关闭"
         lightroomTask = Task { [weak self] in
@@ -22,14 +25,49 @@ extension Library {
         }
     }
 
+    func followLightroom(_ url: URL) {
+        guard canImport, lightroomEnabled, lightroomFoldersEnabled,
+              let files = lightroomMembers[PhotoPath.canonical(url)],
+              let i = workspace.folders.firstIndex(where: { $0.id == url && !$0.recursive }),
+              !workspace.folders.contains(where: { $0.recursive && url.pathComponents.starts(with: $0.id.pathComponents) }) else { return }
+        workspace.folders[i].lightroomFiles = files
+        if workspace.lightroomKnown == nil { workspace.lightroomKnown = [:] }
+        workspace.lightroomKnown?[PhotoPath.canonical(url)] = files
+        lightroomAddsRevision = -1
+        scan(analyze: false, lightroomRefresh: true)
+    }
+
+    func retryLightroom(_ url: URL) {
+        guard canImport, lightroomEnabled, lightroomFoldersEnabled else { return }
+        workspace.clearLightroomRemoved(under: url)
+        lightroomAddsRevision = -1
+        scan(analyze: false, lightroomRefresh: true)
+    }
+
+    func hasLightroomRemoved(under url: URL) -> Bool {
+        workspace.hasLightroomRemoved(under: url)
+    }
+
     func syncLightroom(_ bridge: LightroomBridge) async {
         guard !busy, !importing, !readingRatings else { return }
         let revision = catalogRevision
-        let ids = Array(syncPriority.prefix(64))
-        let priority = ids.compactMap { storage.kept[$0] }
         do {
+            if lightroomFoldersEnabled, lightroomAddsRevision != revision {
+                let snapshot = workspace
+                let photos = allPhotos
+                let index = storage
+                let additions = try await BackgroundTask.run(priority: .utility) {
+                    snapshot.lightroomAdditions(for: photos, storage: index)
+                }
+                guard !Task.isCancelled, revision == catalogRevision, !busy, !importing, !exporting else { return }
+                lightroomPendingAdds = additions
+                lightroomAddsRevision = revision
+            }
+            let ids = Array(syncPriority.prefix(64))
+            let priority = ids.compactMap { storage.kept[$0] }
             let result = try await bridge.poll(photos: allPhotos, revision: revision,
-                selected: inBin ? nil : selected, priority: priority)
+                selected: inBin ? nil : selected, priority: priority,
+                syncFolders: lightroomFoldersEnabled, additions: lightroomPendingAdds)
             guard !Task.isCancelled, revision == catalogRevision else { return }
             if lightroomStatus != result.status { lightroomStatus = result.status }
             syncPriority.subtract(result.submitted)
@@ -77,10 +115,43 @@ extension Library {
                 footprintRevision &+= 1
                 indexContentsChanged()
             }
-            if lightroomFoldersEnabled, let folders = result.folders {
-                let outcome = workspace.syncLightroomFolders(folders)
-                if outcome.changed { save() }
-                if !outcome.added.isEmpty { scan(analyze: false) }
+            if !result.addResults.isEmpty {
+                let handled = Set(result.addResults.map { $0.path })
+                lightroomPendingAdds.removeAll { handled.contains($0) }
+            }
+            if result.members != nil || !result.addResults.isEmpty {
+                lightroomAddsRevision = -1
+            }
+            if lightroomFoldersEnabled, let folders = result.folders, !busy, !importing, !exporting {
+                let snapshot = workspace
+                let generation = scanGeneration
+                let discarded = allDiscarded
+                let previousMembers = lightroomMembers
+                let skipped = result.addResults.filter(\.skipped).map { $0.path }
+                let update = try await BackgroundTask.run(priority: .utility) {
+                    var copy = snapshot
+                    let protected = Set(discarded.map { PhotoPath.canonical($0.id.deletingLastPathComponent()) })
+                    let outcome = copy.syncLightroomFolders(folders, members: result.members,
+                                                            keepingTrashIn: protected, skipped: skipped)
+                    return (workspace: copy, outcome: outcome, inventoryChanged: result.members != previousMembers)
+                }
+                guard !Task.isCancelled, lightroomEnabled, lightroomFoldersEnabled, !busy, !importing,
+                      !exporting, generation == scanGeneration, revision == catalogRevision else { return }
+                if update.inventoryChanged, let members = result.members { lightroomMembers = members }
+                guard update.outcome.changed else { return }
+                workspace.folders = update.workspace.folders
+                workspace.lightroomFolders = update.workspace.lightroomFolders
+                workspace.lightroomKnown = update.workspace.lightroomKnown
+                workspace.lightroomRemoved = update.workspace.lightroomRemoved
+                if workspace.active != nil, workspace.sources.isEmpty {
+                    workspace.active = nil
+                    currentSource = .allPhotos
+                    sourceBeforeTrash = .allPhotos
+                }
+                if update.outcome.needsScan {
+                    lightroomAddsRevision = -1
+                    scan(analyze: false, lightroomRefresh: true)
+                } else { scheduleWorkspaceSave() }
             }
         } catch is CancellationError {
             return
