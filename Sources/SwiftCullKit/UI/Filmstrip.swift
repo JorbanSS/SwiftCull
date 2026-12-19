@@ -77,6 +77,9 @@ struct Filmstrip: View {
         Button("在访达中显示", systemImage: "folder") {
             NSWorkspace.shared.activateFileViewerSelecting(item.files)
         }
+        Button("设为桌面壁纸", systemImage: "desktopcomputer") {
+            setDesktopWallpaper(item)
+        }
         EditorMenu(photo: item, library: library)
         if !library.inBin {
             collectionMenu(item)
@@ -161,6 +164,21 @@ struct Filmstrip: View {
                           modifiers: library.isCollectionSource && !library.inBin ? [.option] : [])
         .foregroundStyle(.red)
         .disabled(library.inBin ? library.busy || library.importing : !library.canDiscard(item))
+    }
+
+    private func setDesktopWallpaper(_ item: Photo) {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            library.issue = "没有可用的显示器，无法设为桌面壁纸。"
+            return
+        }
+        do {
+            for screen in screens {
+                try NSWorkspace.shared.setDesktopImageURL(item.preview, for: screen, options: [:])
+            }
+        } catch {
+            library.issue = "无法将“\(item.name)”设为桌面壁纸。\n\(error.localizedDescription)"
+        }
     }
 
     private func collectionMenu(_ item: Photo) -> some View {

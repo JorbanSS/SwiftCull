@@ -151,6 +151,20 @@ final class Library {
 
     var showShortcutReference = false
 
+    var showDuplicateFinder = false
+
+    var duplicateResult: DuplicateScanResult?
+
+    var duplicateScanCancelled = false
+
+    var duplicateRemoving = false
+
+    @ObservationIgnored var duplicateTask: Task<Void, Never>?
+
+    @ObservationIgnored var duplicateGeneration = 0
+
+    @ObservationIgnored var duplicateRemovalTask: Task<Void, Never>?
+
     @ObservationIgnored var analyticsTask: Task<Void, Never>?
 
     @ObservationIgnored var analyticsGeneration = 0
@@ -535,6 +549,13 @@ final class Library {
 
     @ObservationIgnored var semanticQueryTask: Task<Void, Never>?
 
+    var duplicateProgress: JobProgress? {
+        get { activity[.duplicates] }
+        set { activity[.duplicates] = newValue }
+    }
+
+    var duplicateScanning: Bool { duplicateProgress != nil }
+
     var visualReference: Photo?
 
     var visualSearching = false
@@ -660,6 +681,7 @@ final class Library {
         self.analyticsSnapshot = Self.loadAnalyticsSnapshot(from: analyticsFile)
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
+        activity.setCancelHandler(.duplicates) { [weak self] in self?.cancelDuplicateScan() }
         if let data = UserDefaults.standard.data(forKey: Self.pinnedSidebarKey),
            let pins = try? JSONDecoder().decode([SidebarPin].self, from: data) {
             pinnedSidebar = pins
@@ -667,6 +689,12 @@ final class Library {
     }
 
     var folders: [Workspace.Folder] { workspace.folders }
+
+    var storageLocations: StorageLocations {
+        StorageLocations(cacheRoot: cache.disk.root, searchRoot: indexStore.root,
+                         supportDirectory: sessionFile.deletingLastPathComponent(),
+                         databaseFile: sessionFile, modelsDirectory: semantic.modelsDirectory)
+    }
 
     var title: String {
         if inBin { return "回收站" }

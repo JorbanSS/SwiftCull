@@ -80,6 +80,25 @@ enum SemanticVectors {
         return result
     }
 
+    /// Negative prompt strength for `normalize(vec(positive) - α * vec(negative))`.
+    static let negativeWeight: Float = 0.65
+
+    static func subtract(_ positive: [Float], _ negative: [Float],
+                         weight: Float = negativeWeight) -> [Float] {
+        guard !positive.isEmpty else { return [] }
+        let base = normalize(positive)
+        guard base.count == positive.count else { return [] }
+        let negativeBase = normalize(negative)
+        guard negative.count == positive.count, !negative.isEmpty,
+              negativeBase.count == base.count else { return base }
+        var combined = [Float](repeating: 0, count: base.count)
+        for index in combined.indices {
+            combined[index] = base[index] - weight * negativeBase[index]
+        }
+        let normalized = normalize(combined)
+        return normalized.isEmpty ? combined : normalized
+    }
+
     static func cosine(_ a: [Float], _ b: [Float]) -> Float {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         let denominator = dot(a, a).squareRoot() * dot(b, b).squareRoot()

@@ -271,11 +271,16 @@ extension Library {
         guard let query = parsedSearch, let embedder = semantic.activeEmbedder,
               !query.semanticText.isEmpty else { return }
         let text = query.semanticText
+        let negativeText = query.negativeSemanticText
         let expected = searchQuery
         semanticQueryEncoding = true
         semanticQueryTask = Task { [weak self] in
-            let vector = await BackgroundTask.perform(priority: .userInitiated) {
-                try? embedder.encode(text: text)
+            let vector = await BackgroundTask.perform(priority: .userInitiated) { () -> [Float]? in
+                guard let positive = try? embedder.encode(text: text) else { return nil }
+                guard !negativeText.isEmpty, let negative = try? embedder.encode(text: negativeText) else {
+                    return positive
+                }
+                return SemanticVectors.subtract(positive, negative)
             }
             guard let self, !Task.isCancelled else { return }
             guard self.searchQuery == expected, let vector, vector.count == embedder.spec.embeddingDim else {

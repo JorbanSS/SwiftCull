@@ -2806,8 +2806,8 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
                                       taken: "2026:12:17 10:00:00", aperture: 1.8, exposureTime: 0.5, iso: 6400),
             b.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-15",
                                       taken: "2026:12:15 10:00:00", aperture: 2.8, exposureTime: 2.0, iso: 100),
-            c.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-11-01",
-                                      taken: "2026:11:01 10:00:00", aperture: 4.0, exposureTime: 0.01, iso: 200)
+            c.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2025-12-18",
+                                      taken: "2025:12:18 10:00:00", aperture: 4.0, exposureTime: 0.01, iso: 200)
         ],
         exportedPaths: [b.id.path],
         coordinates: [c.id.path: PhotoCoordinate(latitude: 24.5, longitude: 118.1)!],
@@ -2823,6 +2823,8 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
     #expect(sets[.picked]?.map(\.id) == [a.id])
     #expect(sets[.yesterday]?.map(\.id) == [a.id])
     #expect(Set(sets[.lastSevenDays]?.map(\.id) ?? []) == Set([a.id, b.id]))
+    #expect(sets[.onThisDay]?.map(\.id) == [c.id])
+    #expect(sets[.onThisDay]?.contains { $0.id == a.id } == false)
     #expect(sets[.unrated]?.map(\.id) == [d.id])
     #expect(sets[.exported]?.map(\.id) == [b.id])
     #expect(sets[.landscape]?.map(\.id) == [a.id])
@@ -2836,6 +2838,13 @@ private func waitForCopy(_ transfer: CardTransfer) async throws {
 
     // Duplicate canonical paths are counted once as a photo group.
     #expect(sets[.fourPlus]?.filter { $0.id == a.id }.count == 1)
+
+    // Same month-day in the current year is excluded; only previous years match.
+    let sameYear = Photo(preview: jpg("same-year.jpg"))
+    let sameYearContext = SmartFolderContext(
+        captures: [sameYear.id: PhotoFilter.Capture(camera: "Cam", lens: "Lens", day: "2026-12-18")],
+        now: now, calendar: calendar)
+    #expect(!SmartFolderEngine.matches(.onThisDay, photo: sameYear, context: sameYearContext))
 
     // Semantic prototypes act as a fallback when Vision labels are absent.
     let semantic = SmartFolderContext(

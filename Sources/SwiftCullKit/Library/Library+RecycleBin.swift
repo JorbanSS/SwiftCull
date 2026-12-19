@@ -125,11 +125,11 @@ extension Library {
     /// Hide only the RAW companion, keeping the JPEG visible.
     func cleanupRAW(_ targets: [Photo]) {
         guard canCleanupRAW else { return }
-        let requested = Set(targets.filter { $0.raw != nil }.map(\.id))
-        let slots = photos.indices.filter { photos[$0].raw != nil && requested.contains(photos[$0].id) }
-        guard !slots.isEmpty else { return }
+        let requested = Set(targets.filter { $0.raw != nil && storage.kept[$0.id] != nil }.map(\.id))
+        guard !requested.isEmpty else { return }
         if storage.scanOrder.isEmpty { storage.scanOrder = allPhotos }
-        let pairs = slots.map { photos[$0] }
+        let pairs = allPhotos.filter { $0.raw != nil && requested.contains($0.id) }
+        guard !pairs.isEmpty else { return }
         let companions = pairs.compactMap { $0.raw.map { Photo(preview: $0) } }
         let store = editStore
         exclusiveMove = true

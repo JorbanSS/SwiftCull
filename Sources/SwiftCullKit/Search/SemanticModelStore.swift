@@ -381,6 +381,8 @@ final class SemanticSearchManager {
         self.installedBytes = installed ? downloader.usageBytes(for: manifest) : 0
     }
 
+    var modelsDirectory: URL { downloader.modelsDir }
+
     var isReady: Bool { enabled && state == .ready && embedder != nil }
     var activeEmbedder: SemanticEmbedder? { isReady ? embedder : nil }
     var downloadedFraction: Double? {

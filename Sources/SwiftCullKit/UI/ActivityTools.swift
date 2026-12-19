@@ -91,6 +91,10 @@ struct MoreMenuContent: View {
             }
             .disabled(!library.canRecomputeBursts)
         }
+        Button("查找重复照片…", systemImage: "doc.on.doc") {
+            library.findDuplicateFiles()
+        }
+        .disabled(!library.canFindDuplicates)
         Menu("清理 RAW") {
             rawCleanupItems
         }

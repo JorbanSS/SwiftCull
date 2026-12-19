@@ -20,6 +20,7 @@ final class BackgroundActivity {
         case gps
         case cache
         case search
+        case duplicates
         case bursts
     }
 

@@ -34,22 +34,33 @@ enum SearchMatcher {
         }
 
         var matched = 0
-        var score: Float = 0
+        var totalScore: Float = 0
         for requirement in query.requirements {
-            var tokenScore: Float = 0
-            if contains(document.name, requirement.text) { tokenScore = max(tokenScore, 1.5) }
-            if contains(document.metadata, requirement.text) { tokenScore = max(tokenScore, 1.4) }
-            if contains(document.ocr, requirement.text) { tokenScore = max(tokenScore, 1.7) }
-            for (tag, weight) in requirement.tags {
-                guard let confidence = document.labels[tag], confidence >= minimumConfidence else { continue }
-                tokenScore = max(tokenScore, 1 + min(1.2, weight * confidence * 1.6))
-            }
+            let tokenScore = score(for: requirement, in: document)
             if tokenScore > 0 {
                 matched += 1
-                score += tokenScore
+                totalScore += tokenScore
             }
         }
-        return SearchMatch(constraintsOK: true, matched: matched, total: query.requirements.count, score: score)
+        // Negative prompts are hard lexical exclusions; semantic negatives are
+        // downweighted separately through the query vector.
+        for requirement in query.negativeRequirements
+        where score(for: requirement, in: document) > 0 {
+            return SearchMatch(constraintsOK: false, matched: matched, total: query.requirements.count, score: 0)
+        }
+        return SearchMatch(constraintsOK: true, matched: matched, total: query.requirements.count, score: totalScore)
+    }
+
+    private static func score(for requirement: SearchRequirement, in document: SearchDocument) -> Float {
+        var tokenScore: Float = 0
+        if contains(document.name, requirement.text) { tokenScore = max(tokenScore, 1.5) }
+        if contains(document.metadata, requirement.text) { tokenScore = max(tokenScore, 1.4) }
+        if contains(document.ocr, requirement.text) { tokenScore = max(tokenScore, 1.7) }
+        for (tag, weight) in requirement.tags {
+            guard let confidence = document.labels[tag], confidence >= minimumConfidence else { continue }
+            tokenScore = max(tokenScore, 1 + min(1.2, weight * confidence * 1.6))
+        }
+        return tokenScore
     }
 
     static func contains(_ text: String, _ needle: String) -> Bool {

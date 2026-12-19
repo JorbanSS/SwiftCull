@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Collapsible search control for the window toolbar: clicking the magnifier expands
@@ -5,7 +6,9 @@ import SwiftUI
 struct SearchToolbarItem: View {
     @Bindable var library: Library
     @ViewState private var expanded = false
-    @FocusState private var focused: Bool
+    @ViewState private var focused = false
+    @ViewState private var focusRequest = 0
+    @ViewState private var showHint = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var searchable: Bool {
@@ -27,7 +30,7 @@ struct SearchToolbarItem: View {
                             expand()
                         }
                         .labelStyle(.iconOnly)
-                        .help("搜索照片、地点或日期")
+                        .help("搜索照片、地点或日期；用 -词 排除")
                         .accessibilityLabel("搜索照片")
                         .transition(.opacity)
                     }
@@ -37,15 +40,19 @@ struct SearchToolbarItem: View {
             }
         }
         .onAppear {
-            if searchable && !library.searchQuery.isEmpty { expanded = true }
+            if searchable && !library.searchQuery.isEmpty {
+                expanded = true
+                requestFocus(showHint: false)
+            }
         }
         .onChange(of: searchable) { _, available in
             if !available { collapse() }
         }
         .onChange(of: library.searchQuery) { _, value in
-            if !value.isEmpty && !expanded && searchable {
-                expand()
-            } else if value.isEmpty && !focused && expanded {
+            if !value.isEmpty {
+                showHint = false
+                if !expanded && searchable { expand(showHint: false) }
+            } else if !focused && expanded {
                 collapse()
             }
         }
@@ -54,14 +61,11 @@ struct SearchToolbarItem: View {
                 collapse()
             }
         }
-        .task(id: expanded) {
-            guard expanded, searchable else {
-                focused = false
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled, expanded else { return }
-            focused = true
+        .task(id: showHint) {
+            guard showHint else { return }
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            showHint = false
         }
     }
 
@@ -70,19 +74,26 @@ struct SearchToolbarItem: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("搜索照片、地点或日期", text: $library.searchQuery)
-                .textFieldStyle(.plain)
-                .focused($focused)
+                .contentShape(Rectangle())
+                .onTapGesture { requestFocus(showHint: false) }
+            SearchTextField(text: $library.searchQuery,
+                            placeholder: "搜索照片、地点或日期",
+                            focusRequest: focusRequest,
+                            onEscape: {
+                                library.clearSearch()
+                                collapse()
+                            },
+                            onFocusChange: { isFocused in
+                                focused = isFocused
+                                if isFocused { presentHintIfNeeded() }
+                            })
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel("搜索照片、地点或日期")
+                .help("支持日期、星级和自然语言；空格分隔关键词，词前加减号可排除，例如：海边 日落 -人")
             if !library.searchQuery.isEmpty {
                 Button("清除搜索", systemImage: "xmark.circle.fill") {
                     library.clearSearch()
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(20))
-                        guard expanded else { return }
-                        focused = true
-                    }
+                    requestFocus(showHint: false)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -102,32 +113,145 @@ struct SearchToolbarItem: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .onKeyPress(.escape) {
-            library.clearSearch()
-            collapse()
-            return .handled
-        }
-        .onChange(of: focused) { _, isFocused in
-            if !isFocused && library.searchQuery.isEmpty && expanded {
-                collapse()
-            }
-        }
         .background(ClickOutsideObserver(active: expanded && library.searchQuery.isEmpty) {
             guard library.searchQuery.isEmpty else { return }
-            focused = false
             collapse()
         })
+        .popover(isPresented: $showHint, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("搜索输入提示")
+                    .font(.headline)
+                Text("用空格分隔多个关键词，结果需同时匹配。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text("在词前加减号排除，例如：海边 日落 -人")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(width: 280, alignment: .leading)
+        }
     }
 
-    private func expand() {
+    private func expand(showHint: Bool = true) {
         withAnimation(animation) { expanded = true }
+        requestFocus(showHint: showHint)
+    }
+
+    private func requestFocus(showHint shouldShowHint: Bool) {
+        focusRequest &+= 1
+        if shouldShowHint { presentHintIfNeeded() }
+    }
+
+    private func presentHintIfNeeded() {
+        if SearchInputHint.shared.showOnFirstInput() {
+            showHint = true
+        }
     }
 
     private func collapse() {
-        withAnimation(animation) { expanded = false }
+        expanded = false
+        focused = false
+        showHint = false
     }
 }
 
+/// AppKit-backed text field so the field can become first responder immediately
+/// after the toolbar item expands, without requiring a second click.
+private struct SearchTextField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let focusRequest: Int
+    let onEscape: () -> Void
+    let onFocusChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: NSFont.systemFontSize)
+        field.textColor = .labelColor
+        field.placeholderString = placeholder
+        field.isEditable = true
+        field.isSelectable = true
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = context.coordinator
+        field.stringValue = text
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text {
+            field.stringValue = text
+        }
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            context.coordinator.focus(field)
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchTextField
+        var lastFocusRequest = 0
+
+        init(_ parent: SearchTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange(false)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onEscape()
+                return true
+            }
+            return false
+        }
+
+        func focus(_ field: NSTextField) {
+            Self.focus(field, attempt: 0)
+        }
+
+        private static func focus(_ field: NSTextField, attempt: Int) {
+            DispatchQueue.main.async { [weak field] in
+                guard let field else { return }
+                if let window = field.window {
+                    if window.firstResponder !== field {
+                        window.makeFirstResponder(field)
+                    }
+                } else if attempt < 6 {
+                    Self.focus(field, attempt: attempt + 1)
+                }
+            }
+        }
+    }
+}
 
 /// Collapses the search field when the user clicks anywhere outside it.
 private struct ClickOutsideObserver: NSViewRepresentable {
