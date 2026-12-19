@@ -42,9 +42,10 @@ struct PhotoFilter: Equatable {
         let exposureTime: Double
         let iso: Int
         let location: String
+        let serial: String
 
         private enum CodingKeys: String, CodingKey {
-            case camera, lens, day, taken, make, focalLength, aperture, exposureTime, iso, location
+            case camera, lens, day, taken, make, focalLength, aperture, exposureTime, iso, location, serial
         }
 
         init(from decoder: Decoder) throws {
@@ -59,6 +60,7 @@ struct PhotoFilter: Equatable {
             exposureTime = try container.decodeIfPresent(Double.self, forKey: .exposureTime) ?? 0
             iso = try container.decodeIfPresent(Int.self, forKey: .iso) ?? 0
             location = try container.decodeIfPresent(String.self, forKey: .location) ?? ""
+            serial = try container.decodeIfPresent(String.self, forKey: .serial) ?? ""
         }
 
         func encode(to encoder: Encoder) throws {
@@ -73,6 +75,7 @@ struct PhotoFilter: Equatable {
             try container.encode(exposureTime, forKey: .exposureTime)
             try container.encode(iso, forKey: .iso)
             try container.encode(location, forKey: .location)
+            try container.encode(serial, forKey: .serial)
         }
 
         init(row: [String: Any]) {
@@ -126,11 +129,28 @@ struct PhotoFilter: Equatable {
             exposureTime = number("ExifIFD:ExposureTime", "Composite:ExposureTime")
             iso = Int(number("ExifIFD:ISOSpeedRatings", "ExifIFD:ISO", "Composite:ISO").rounded())
             location = field("XMP-iptcCore:Location")
+            serial = Self.serial(in: row)
+        }
+
+        private static func serial(in row: [String: Any]) -> String {
+            func text(_ value: Any?) -> String? {
+                guard let value else { return nil }
+                let text = String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : text
+            }
+            if let value = text(row["ExifIFD:SerialNumber"]) { return value }
+            for (key, value) in row where key.hasSuffix(":SerialNumber") {
+                if let value = text(value) { return value }
+            }
+            for (key, value) in row where key.hasSuffix(":InternalSerialNumber") {
+                if let value = text(value) { return value }
+            }
+            return ""
         }
 
         init(camera: String, lens: String, day: String, taken: String = "", make: String = "",
              focalLength: Double = 0, aperture: Double = 0, exposureTime: Double = 0, iso: Int = 0,
-             location: String = "") {
+             location: String = "", serial: String = "") {
             self.camera = camera
             self.lens = lens
             self.day = day
@@ -141,6 +161,7 @@ struct PhotoFilter: Equatable {
             self.exposureTime = exposureTime
             self.iso = iso
             self.location = location
+            self.serial = serial
         }
 
         /// Hour of day from the EXIF timestamp (`YYYY:MM:DD HH:MM:SS`).
@@ -162,7 +183,14 @@ struct PhotoFilter: Equatable {
                     aperture: other.aperture > 0 ? other.aperture : aperture,
                     exposureTime: other.exposureTime > 0 ? other.exposureTime : exposureTime,
                     iso: other.iso > 0 ? other.iso : iso,
-                    location: other.location.isEmpty ? location : other.location)
+                    location: other.location.isEmpty ? location : other.location,
+                    serial: other.serial.isEmpty ? serial : other.serial)
+        }
+
+        func withSerial(_ value: String) -> Capture {
+            Capture(camera: camera, lens: lens, day: day, taken: taken, make: make,
+                    focalLength: focalLength, aperture: aperture, exposureTime: exposureTime,
+                    iso: iso, location: location, serial: value.isEmpty ? serial : value)
         }
     }
 

@@ -181,6 +181,9 @@ struct Browser: View {
         .sheet(isPresented: $library.showDuplicateFinder) {
             DuplicateFinderSheet(library: library)
         }
+        .sheet(isPresented: $library.showShutterCount) {
+            ShutterCountSheet(library: library)
+        }
     }
 
     private var navigationTitle: String {
@@ -375,7 +378,15 @@ struct Browser: View {
                 .help("显示或隐藏文件夹侧栏")
             }
         }
-        if library.mode == .dashboard {
+        if library.mode == .creation {
+            ToolbarItem(placement: .primaryAction) {
+                Button("打开工程…", systemImage: "folder") {
+                    studio.open()
+                }
+                .disabled(library.exporting || studio.loading)
+                .help("打开工程…")
+            }
+        } else if library.mode == .dashboard {
             ToolbarItemGroup(placement: .primaryAction) {
                 ActivityStatus(activity: library.activity)
             }

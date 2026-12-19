@@ -13,7 +13,13 @@ enum RatingStore {
             "-IFD0:Make", "-IFD0:Model", "-ExifIFD:LensModel",
             "-ExifIFD:DateTimeOriginal", "-ExifIFD:SubSecTimeOriginal", "-ExifIFD:CreateDate", "-IFD0:ModifyDate",
             "-ExifIFD:FocalLength", "-ExifIFD:FNumber", "-ExifIFD:ExposureTime", "-ExifIFD:ISOSpeedRatings",
-            "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef"
+            "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef", "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef",
+            "-ExifIFD:SerialNumber",
+            "-Nikon:SerialNumber",
+            "-Canon:SerialNumber", "-Canon:InternalSerialNumber",
+            "-Sony:SerialNumber", "-Sony:InternalSerialNumber",
+            "-Pentax:SerialNumber", "-Pentax:InternalSerialNumber",
+            "-FujiFilm:InternalSerialNumber"
         ]
         let data = try PhotoMetadata.run(["-q", "-j", "-n", "-G1"] + fields, files: files, allowPartial: true)
         // The entire batch may have moved to the recycle bin during a background read.

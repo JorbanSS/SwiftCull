@@ -131,6 +131,8 @@ final class Library {
 
     @ObservationIgnored let analyticsFile: URL
 
+    @ObservationIgnored let shutterFile: URL
+
     @ObservationIgnored let analyticsStore = AnalyticsSnapshotStore()
 
     var analyticsSnapshot: AnalyticsSnapshot?
@@ -150,6 +152,8 @@ final class Library {
     var exportTargets: [Photo] = []
 
     var showShortcutReference = false
+
+    var showShutterCount = false
 
     var showDuplicateFinder = false
 
@@ -201,6 +205,28 @@ final class Library {
     }
 
     @ObservationIgnored var metadataRecords = MetadataRecords()
+
+    var shutterReadings: [URL: ShutterReading] = [:]
+
+    var shutterChecked: Set<URL> = []
+
+    var shutterFailures: [URL: String] = [:]
+
+    var shutterBodies: [ShutterBody] = []
+
+    var shutterSkippedCount = 0
+
+    var shutterScanning = false
+
+    var shutterScanError: String?
+
+    @ObservationIgnored var shutterRequests: Set<URL> = []
+
+    @ObservationIgnored var shutterTasks: [URL: Task<Void, Never>] = [:]
+
+    @ObservationIgnored var shutterScanTask: Task<Void, Never>?
+
+    @ObservationIgnored var shutterScanGeneration = 0
 
     @ObservationIgnored var metadataLoaded = false
 
@@ -661,6 +687,8 @@ final class Library {
         let exportedURL = sessionFile.deletingLastPathComponent().appending(path: "Exported.json")
         self.exportedFile = exportedURL
         self.analyticsFile = directory.appending(path: "AnalyticsSnapshot.json", directoryHint: .notDirectory)
+        let shutterURL = directory.appending(path: "ShutterSnapshot.json", directoryHint: .notDirectory)
+        self.shutterFile = shutterURL
         if let data = try? Data(contentsOf: exportedURL),
            let list = try? JSONDecoder().decode([String].self, from: data) {
             self.exportedPaths = Set(list)
@@ -687,6 +715,11 @@ final class Library {
         }
         self.gpxTracks = GPXTrackStore.load(from: gpxTracksFile)
         self.analyticsSnapshot = Self.loadAnalyticsSnapshot(from: analyticsFile)
+        if let data = try? Data(contentsOf: shutterURL),
+           let snapshot = try? JSONDecoder().decode(ShutterSnapshot.self, from: data) {
+            self.shutterBodies = ShutterBody.merged(snapshot.bodies)
+            self.shutterSkippedCount = snapshot.skippedCount
+        }
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
         activity.setCancelHandler(.duplicates) { [weak self] in self?.cancelDuplicateScan() }

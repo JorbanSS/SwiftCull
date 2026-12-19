@@ -24,75 +24,59 @@ struct CreationMenuContent: View {
                     .keyboardShortcut("s")
                 Button("显示或隐藏检查器", systemImage: "sidebar.right") { studio.inspector.toggle() }
                 Divider()
-                Menu("添加照片") {
-                    Button("选择照片或文件夹…") { studio.choosePhotos(library: library) }
+                Button("选择照片或文件夹…") { studio.choosePhotos(library: library) }
+                    .disabled(library.exporting || studio.loading)
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("加入\(library.selecting ? "已选照片" : "当前列表")（\(selectionItems.count) 张）") {
+                    studio.add(selectionItems, library: library)
+                }
+                .disabled(selectionItems.isEmpty || library.exporting || studio.loading)
+                if let selected = library.selected {
+                    Button("加入当前照片") { studio.add([selected], library: library) }
                         .disabled(library.exporting || studio.loading)
-                        .keyboardShortcut("o", modifiers: [.command, .shift])
-                    Button("加入\(library.selecting ? "已选照片" : "当前列表")（\(selectionItems.count) 张）") {
-                        studio.add(selectionItems, library: library)
-                    }
-                    .disabled(selectionItems.isEmpty || library.exporting || studio.loading)
-                    if let selected = library.selected {
-                        Button("加入当前照片") { studio.add([selected], library: library) }
-                            .disabled(library.exporting || studio.loading)
-                    }
                 }
                 if !studio.project.photos.isEmpty {
                     Button("清空画布", role: .destructive) { studio.project.photos.removeAll() }
                         .disabled(library.exporting || studio.loading)
                 }
                 Divider()
-                Menu("导出作品") {
-                    Button("导出 PNG…") { studio.export(.png, library: library) }
-                        .disabled(exportDisabled)
-                    Button("导出 JPEG…") { studio.export(.jpeg, library: library) }
-                        .disabled(exportDisabled)
-                    Button("导出 MP4…") { studio.export(.movie, library: library) }
-                        .disabled(exportDisabled)
-                    Divider()
-                    Button("将实况照片存入「照片」", systemImage: "livephoto") {
-                        studio.export(.live, library: library, target: .photos)
-                    }
+                Button("导出 PNG…") { studio.export(.png, library: library) }
                     .disabled(exportDisabled)
-                    Button("导出实况文件（JPEG + MOV）…") { studio.export(.live, library: library) }
-                        .disabled(exportDisabled)
-                    if studio.project.kind != .postcard && studio.project.photos.count > 1 {
-                        Divider()
-                        Button("批量导出三套排版 PNG…") { studio.export(.png, library: library, batch: true) }
-                            .disabled(exportDisabled)
-                        Button("批量导出三套排版 JPEG…") { studio.export(.jpeg, library: library, batch: true) }
-                            .disabled(exportDisabled)
-                    }
+                Button("导出 JPEG…") { studio.export(.jpeg, library: library) }
+                    .disabled(exportDisabled)
+                Button("导出 MP4…") { studio.export(.movie, library: library) }
+                    .disabled(exportDisabled)
+                Button("将实况照片存入「照片」", systemImage: "livephoto") {
+                    studio.export(.live, library: library, target: .photos)
                 }
-                Menu("分享作品") {
-                    Button("分享为 PNG…") { studio.export(.png, library: library, target: .share) }
+                .disabled(exportDisabled)
+                Button("导出实况文件（JPEG + MOV）…") { studio.export(.live, library: library) }
+                    .disabled(exportDisabled)
+                if studio.project.kind != .postcard && studio.project.photos.count > 1 {
+                    Button("批量导出三套排版 PNG…") { studio.export(.png, library: library, batch: true) }
                         .disabled(exportDisabled)
-                    Button("分享为 JPEG…") { studio.export(.jpeg, library: library, target: .share) }
-                        .disabled(exportDisabled)
-                    Button("分享为 MP4…") { studio.export(.movie, library: library, target: .share) }
-                        .disabled(exportDisabled)
-                    Button("分享为实况照片…") { studio.export(.live, library: library, target: .share) }
+                    Button("批量导出三套排版 JPEG…") { studio.export(.jpeg, library: library, batch: true) }
                         .disabled(exportDisabled)
                 }
+                Divider()
+                Button("分享为 PNG…") { studio.export(.png, library: library, target: .share) }
+                    .disabled(exportDisabled)
+                Button("分享为 JPEG…") { studio.export(.jpeg, library: library, target: .share) }
+                    .disabled(exportDisabled)
+                Button("分享为 MP4…") { studio.export(.movie, library: library, target: .share) }
+                    .disabled(exportDisabled)
+                Button("分享为实况照片…") { studio.export(.live, library: library, target: .share) }
+                    .disabled(exportDisabled)
                 if let result = studio.result {
                     Divider()
                     Button("查看文件", systemImage: "folder") {
                         NSWorkspace.shared.activateFileViewerSelecting([result])
                     }
                 }
-            } else {
-                Button("打开工程…", systemImage: "folder", action: studio.open)
-                    .disabled(library.exporting || studio.loading)
-                    .keyboardShortcut("o")
             }
         } else {
             Button("打开创作") { library.mode = .creation }
                 .disabled(library.exporting)
-            Button("打开工程…", systemImage: "folder") {
-                studio.open()
-                if studio.editing { library.mode = .creation }
-            }
-            .disabled(library.exporting || studio.loading)
         }
     }
 }

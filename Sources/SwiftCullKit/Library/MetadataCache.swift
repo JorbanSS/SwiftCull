@@ -41,6 +41,9 @@ struct MetadataRecord: Codable, Sendable {
     var latitude: Double? = nil
     var longitude: Double? = nil
     var coordinatesChecked: Bool? = nil
+    var shutter: ShutterReading? = nil
+    var shutterChecked: Bool? = nil
+    var serialChecked: Bool? = nil
 }
 
 /// Only changed rows cross the writer queue. A nil value is a deletion, including

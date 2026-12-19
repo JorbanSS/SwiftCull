@@ -30,7 +30,8 @@ struct Inspector: View {
                         Text("无法读取拍摄信息").foregroundStyle(.secondary)
                     }
                     locationCard
-                    if let details = preview?.info?.details, !details.isEmpty {
+                    let details = preview?.info?.details ?? [:]
+                    if !details.isEmpty || library.shutterStatus(for: photo) != .idle {
                         detailsCard(details)
                     }
                 }
@@ -40,6 +41,56 @@ struct Inspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentMargins(.top, 0, for: .scrollContent)
+        .task(id: photo.id) { library.requestShutterCount(for: photo) }
+    }
+
+    @ViewBuilder
+    private var shutterRow: some View {
+        switch library.shutterStatus(for: photo) {
+        case .idle, .loading:
+            infoRow("快门次数", "正在读取…")
+        case .reading(let reading):
+            VStack(alignment: .leading, spacing: 3) {
+                infoRow("快门次数", reading.isReference ? "\(reading.displayCount) 次（参考）" : "\(reading.displayCount) 次")
+                if let breakdown = reading.breakdownText {
+                    Text(breakdown)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if reading.isReference {
+                    Text("固件升级可能清零，不计入统计。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        case .unsupported:
+            infoRow("快门次数", "此相机不提供")
+        case .failed(let message):
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("快门次数").foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Button("重试") { library.retryShutterCount(for: photo) }
+                    .buttonStyle(.link)
+            }
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .lineLimit(2)
+        }
+    }
+
+    private func infoRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value).multilineTextAlignment(.trailing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func detailsCard(_ details: [String: String]) -> some View {
@@ -65,6 +116,7 @@ struct Inspector: View {
             if expanded {
                 Divider().padding(.horizontal, 14)
                 VStack(alignment: .leading, spacing: 9) {
+                    shutterRow
                     ForEach(details.keys.sorted(), id: \.self) { key in
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Text(key).foregroundStyle(.secondary)

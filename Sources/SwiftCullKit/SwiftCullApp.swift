@@ -33,7 +33,11 @@ struct SwiftCullApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                if library.mode != .creation && !library.exporting {
+                if library.mode == .creation {
+                    Button("打开工程…", action: studio.open)
+                        .keyboardShortcut("o")
+                        .disabled(library.exporting || studio.loading || library.slideshowActive)
+                } else if !library.exporting {
                     Button("导入文件夹…", action: library.chooseFolder)
                         .keyboardShortcut("o").disabled(!library.canImport || library.slideshowActive)
                     Button("导出…") { library.presentExport() }
@@ -178,25 +182,25 @@ struct SwiftCullApp: App {
                     }
                 }
             }
-            CommandMenu("其他") {
-                Menu("创作") {
-                    CreationMenuContent(studio: studio, library: library)
+            CommandMenu("创作") {
+                CreationMenuContent(studio: studio, library: library)
+                    .disabled(library.slideshowActive)
+            }
+            CommandMenu("看板") {
+                if library.mode == .dashboard {
+                    Button("返回预览") { library.mode = .preview }
+                        .disabled(library.slideshowActive)
+                } else {
+                    Button("打开看板") { library.mode = .dashboard }
+                        .disabled(library.exporting || library.slideshowActive)
                 }
-                .disabled(library.slideshowActive)
-                Menu("看板") {
-                    if library.mode == .dashboard {
-                        Button("返回预览") { library.mode = .preview }
-                        Divider()
-                        Button("更新看板") { library.refreshAnalytics() }
-                            .disabled(library.analyticsProgress != nil)
-                        Button("导出报告长图…") { library.showReport = true }
-                            .disabled(library.analyticsSnapshot == nil)
-                    } else {
-                        Button("打开看板") { library.mode = .dashboard }
-                            .disabled(library.exporting)
-                    }
-                }
-                .disabled(library.slideshowActive)
+                Button("相机快门次数…") { library.showShutterCount = true }
+                    .disabled(library.slideshowActive)
+                Divider()
+                Button("更新看板") { library.refreshAnalytics() }
+                    .disabled(library.analyticsProgress != nil || library.slideshowActive)
+                Button("导出报告长图…") { library.showReport = true }
+                    .disabled(library.analyticsSnapshot == nil || library.slideshowActive)
             }
         }
         Settings {

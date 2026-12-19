@@ -132,6 +132,7 @@ extension Library {
                     }
                     apply(record, to: photo, labelVersionAtStart: labelVersions[photo.id],
                           flagVersionAtStart: flagVersions[photo.id])
+                    applyCachedShutter(record, to: photo)
                     if let latitude = record.latitude, let longitude = record.longitude,
                        let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
                         if coordinates[photo.id.path] != coordinate {
@@ -236,7 +237,7 @@ extension Library {
                         metadataRecords[url.path] = MetadataRecord(fingerprint: fingerprint, rating: rating,
                             capture: capture, label: labels[url], flag: flags[url],
                             latitude: meta.latitude, longitude: meta.longitude,
-                            coordinatesChecked: true)
+                            coordinatesChecked: true, serialChecked: true)
                         wroteRecords = true
                     }
                     if wroteRecords { saveMetadataCache() }
@@ -273,6 +274,9 @@ extension Library {
 
     func invalidateMetadataRecord(for photo: Photo) {
         guard metadataLoaded else { return }
+        shutterReadings.removeValue(forKey: photo.id)
+        shutterChecked.remove(photo.id)
+        shutterFailures.removeValue(forKey: photo.id)
         if metadataRecords.removeValue(forKey: photo.preview.path) != nil {
             saveMetadataCache()
         }

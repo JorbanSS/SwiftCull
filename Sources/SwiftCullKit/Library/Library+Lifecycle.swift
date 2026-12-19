@@ -251,6 +251,10 @@ extension Library {
         analyticsTask = nil
         analyticsProgress = nil
         metadataSave.cancel()
+        cancelShutterScan()
+        for task in shutterTasks.values { task.cancel() }
+        shutterTasks = [:]
+        shutterRequests = []
         derivedRefresh.cancel()
         smartPrototypeTask?.cancel()
         smartPrototypeTask = nil
