@@ -46,6 +46,7 @@ struct Browser: View {
     var body: some View {
         BrowserContent(library: library, studio: studio, compact: $compact, inspector: $inspector)
         .frame(minWidth: 680, minHeight: 490)
+        .qualityHintOverlay()
         .navigationTitle(navigationTitle)
         .overlay {
             if hovering { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 3).padding(10) }

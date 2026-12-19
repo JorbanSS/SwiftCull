@@ -31,40 +31,25 @@ struct QualityHint: View {
     @AppStorage(QualityCheck.selectionKey) private var selection = QualityCheck.all
     @ViewState private var report: Report?
 
-    private struct Request: Equatable {
+    private struct Request: Hashable {
         let url: URL
         let imageID: ObjectIdentifier
-        let transform: PhotoTransform
+        let orientation: UInt32
         let selection: Int
     }
 
     private struct Report {
         let request: Request
-        let issues: [String]
+        let issues: [QualityCheck]
     }
 
     var body: some View {
-        let request = Request(url: photo.id, imageID: ObjectIdentifier(image), transform: transform,
+        let request = Request(url: photo.id, imageID: ObjectIdentifier(image), orientation: transform.orientation.rawValue,
                               selection: enabled ? selection : 0)
         ZStack {
             if let report, report.request == request, let first = report.issues.first {
-                let message = "疑似" + report.issues.joined(separator: "、")
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle")
-                    if !thumbnail && !compact {
-                        Text("疑似" + first)
-                        if report.issues.count > 1 { Text("+\(report.issues.count - 1)").monospacedDigit() }
-                    }
-                }
-                .lineLimit(1)
-                .font(thumbnail ? .caption2.weight(.medium) : .caption.weight(.medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, thumbnail ? 1 : (compact ? 5 : 8))
-                .padding(.vertical, thumbnail ? 2 : 5)
-                .background(.black.opacity(0.58), in: .capsule)
-                .help(message)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("质量检查，" + message)
+                QualityBadge(primary: first, issues: report.issues, thumbnail: thumbnail, compact: compact)
+                    .id(request)
             }
         }
         .task(id: request, priority: thumbnail ? .utility : .userInitiated) {
@@ -76,7 +61,105 @@ struct QualityHint: View {
                                                        transform: transform, checks: checks)
             guard !Task.isCancelled else { return }
             cache.onQualityResult?(photo, transform, checks, findings)
-            report = Report(request: request, issues: QualityCheck.allCases.filter(findings.contains).map(\.finding))
+            report = Report(request: request, issues: QualityCheck.ranked(findings))
         }
+    }
+}
+
+private struct QualityBadge: View {
+    let primary: QualityCheck
+    let issues: [QualityCheck]
+    let thumbnail: Bool
+    let compact: Bool
+    @ViewState private var hovering = false
+
+    var body: some View {
+        let iconOnly = thumbnail || compact
+        let multiple = issues.count > 1
+        let message = "疑似" + issues.map(\.finding).joined(separator: "、")
+        HStack(spacing: 4) {
+            Image(systemName: primary.symbol)
+            if !iconOnly {
+                Text("疑似" + primary.finding)
+                if multiple { Text("+\(issues.count - 1)").monospacedDigit() }
+            }
+        }
+        .lineLimit(1)
+        .font(thumbnail ? .caption2.weight(.medium) : .caption.weight(.medium))
+        .foregroundStyle(.white)
+        .padding(.horizontal, thumbnail ? 2 : (compact ? 5 : 8))
+        .padding(.vertical, thumbnail ? 2 : 5)
+        .background(.black.opacity(0.62), in: .capsule)
+        .contentShape(.rect)
+        .onHover { hovering = $0 }
+        .anchorPreference(key: QualityHoverKey.self, value: .bounds) { anchor in
+            guard hovering, multiple || iconOnly else { return nil }
+            return QualityHover(anchor: anchor, issues: iconOnly ? issues : Array(issues.dropFirst()))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("质量检查，" + message)
+    }
+}
+
+private struct QualityHover {
+    let anchor: Anchor<CGRect>
+    let issues: [QualityCheck]
+}
+
+private struct QualityHoverKey: PreferenceKey {
+    static var defaultValue: QualityHover? { nil }
+
+    static func reduce(value: inout QualityHover?, nextValue: () -> QualityHover?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension View {
+    // Resolve anchors above the grid and filmstrip so even a 48 pt tile can
+    // expand without clipping, changing layout, or intercepting photo gestures.
+    func qualityHintOverlay() -> some View {
+        overlayPreferenceValue(QualityHoverKey.self) { hover in
+            QualityHoverOverlay(hover: hover)
+        }
+    }
+}
+
+private struct QualityHoverOverlay: View {
+    let hover: QualityHover?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { bounds in
+            ZStack(alignment: .topLeading) {
+                if let hover {
+                    let badge = bounds[hover.anchor]
+                    let above = badge.midY > bounds.size.height / 2
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(hover.issues, id: \.self) { issue in
+                            HStack(spacing: 6) {
+                                Image(systemName: issue.symbol).frame(width: 16)
+                                Text(issue.finding)
+                            }
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(.black.opacity(0.82), in: .rect(cornerRadius: 12))
+                    .fixedSize()
+                    .alignmentGuide(.leading) { size in
+                        -max(6, min(badge.maxX, bounds.size.width - 6) - size.width)
+                    }
+                    .alignmentGuide(.top) { size in
+                        above ? size.height + 4 - badge.minY : -badge.maxY - 4
+                    }
+                    .transition(.scale(scale: 0.88, anchor: above ? .bottomTrailing : .topTrailing).combined(with: .opacity))
+                }
+                Color.clear
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: hover != nil)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

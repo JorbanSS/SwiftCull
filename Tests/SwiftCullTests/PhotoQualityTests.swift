@@ -15,6 +15,15 @@ struct PhotoQualityTests {
                                     shouldInterpolate: false, intent: .defaultIntent))
     }
 
+    @Test func fixedSeverityOrder() {
+        let ranked = QualityCheck.ranked(Set(QualityCheck.allCases))
+        #expect(ranked == [.blur, .motion, .closedEyes, .eyeFocus, .crop, .exposure, .spot, .horizon])
+        #expect(Set(ranked) == Set(QualityCheck.allCases))
+        #expect(QualityCheck.ranked([.horizon, .closedEyes, .exposure]) == [.closedEyes, .exposure, .horizon])
+        #expect(QualityCheck.ranked([.exposure]) == [.exposure])
+        #expect(QualityCheck.ranked([]).isEmpty)
+    }
+
     @Test func independentChecks() {
         #expect(QualityCheck.selected(0).isEmpty)
         #expect(QualityCheck.selected(QualityCheck.all) == Set(QualityCheck.allCases))

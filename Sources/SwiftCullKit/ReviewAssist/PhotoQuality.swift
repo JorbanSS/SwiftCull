@@ -10,6 +10,15 @@ enum QualityCheck: Int, CaseIterable, Codable, Sendable {
     static let selectionKey = "photoQuality.checks"
     static let all = allCases.reduce(0) { $0 | $1.rawValue }
 
+    // Fixed across photos. Prioritize damage that is difficult to repair in post.
+    static let severityOrder: [Self] = [
+        .blur, .motion, .closedEyes, .eyeFocus, .crop, .exposure, .spot, .horizon
+    ]
+
+    static func ranked(_ findings: Set<Self>) -> [Self] {
+        severityOrder.filter(findings.contains)
+    }
+
     var title: String {
         switch self {
         case .blur: "模糊检测"

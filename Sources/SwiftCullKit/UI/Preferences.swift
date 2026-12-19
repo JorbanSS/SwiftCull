@@ -163,7 +163,7 @@ struct Preferences: View {
             } header: {
                 Text("质量检查")
             } footer: {
-                Text("浏览时在本机检查照片。将指针停在右上角的提示上，可查看所有疑似问题。")
+                Text("在本机自动检查照片。右上角优先显示最严重的疑似问题，悬停可展开其余问题。")
             }
             Section {
                 Toggle("导入时默认包含子文件夹", isOn: $recursive)
