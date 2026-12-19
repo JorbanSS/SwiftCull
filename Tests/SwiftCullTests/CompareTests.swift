@@ -85,6 +85,11 @@ private func makeCompareLibrary(_ root: URL, count: Int = 5) async throws -> Lib
     library.toggleComparisonKeep(baseline)
     #expect(library.comparison?.kept.contains(baseline.id) == false)
 
+    let beforeUnpin = Set(library.comparison?.photos.map(\.id) ?? [])
+    library.toggleComparisonPin(baseline)
+    #expect(library.comparison?.pinned == nil)
+    #expect(Set(library.comparison?.photos.map(\.id) ?? []) == beforeUnpin)
+
     library.exitComparison()
     #expect(!library.comparing)
 }

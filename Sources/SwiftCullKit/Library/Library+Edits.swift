@@ -78,6 +78,25 @@ extension Library {
         }
     }
 
+
+    func setFlag(_ flag: PhotoFlag, for photo: Photo) {
+        setFlag(flag, for: [photo])
+    }
+
+    func refreshFlagFolders(for targets: [Photo]) {
+        guard targets.count == 1, let photo = targets.first,
+              smartFolderTask == nil, smartFolderOrder[photo.id] != nil else {
+            refreshSmartFolderSets()
+            return
+        }
+        let rating = pending[photo.id] ?? ratings[photo.id] ?? 0
+        let context = SmartFolderContext(ratings: [photo.id: rating], flags: flags)
+        for id: SmartFolderID in [.picked, .unrated] {
+            updateSmartFolder(id, photo: photo, included: SmartFolderEngine.matches(id, photo: photo, context: context))
+        }
+        syncDynamicScope()
+    }
+
     func setLabel(_ label: PhotoColorLabel?, for targets: [Photo]) {
         for photo in targets { setLabel(label, for: photo) }
     }
@@ -91,7 +110,7 @@ extension Library {
     }
 
     func setLabel(_ label: PhotoColorLabel?, for photo: Photo) {
-        guard !inBin, !exclusiveMove, !addressWriting, !importing, !exporting,
+        guard !inBin, !exclusiveMove, !addressWriting, !dateTimeWriting, !importing, !exporting,
               !removingIDs.contains(photo.id), storage.kept[photo.id] != nil else { return }
         let committed = pendingLabels[photo.id].map { $0.committed } ?? labels[photo.id]
         pendingLabels[photo.id] = LabelChange(value: label, committed: committed)
@@ -124,17 +143,17 @@ extension Library {
     }
 
     func setFlag(_ flag: PhotoFlag, for targets: [Photo]) {
-        for photo in targets { setFlag(flag, for: photo) }
-    }
-
-    func setFlag(_ flag: PhotoFlag, for photo: Photo) {
-        guard !inBin, !exclusiveMove, !addressWriting, !importing, !exporting,
-              !removingIDs.contains(photo.id), storage.kept[photo.id] != nil else { return }
-        let committed = pendingFlags[photo.id].map { $0.committed } ?? flags[photo.id]
-        pendingFlags[photo.id] = FlagChange(value: flag, committed: committed)
-        flags[photo.id] = flag == .unflagged ? nil : flag
-        refreshDerivedSources()
-        flagVersion[photo.id, default: 0] += 1
+        guard !inBin, !exclusiveMove, !addressWriting, !dateTimeWriting, !importing, !exporting else { return }
+        var changed: [Photo] = []
+        for photo in targets where !removingIDs.contains(photo.id) && storage.kept[photo.id] != nil {
+            let committed = pendingFlags[photo.id].map { $0.committed } ?? flags[photo.id]
+            pendingFlags[photo.id] = FlagChange(value: flag, committed: committed)
+            flags[photo.id] = flag == .unflagged ? nil : flag
+            flagVersion[photo.id, default: 0] += 1
+            changed.append(photo)
+        }
+        guard !changed.isEmpty else { return }
+        refreshFlagFolders(for: changed)
         guard flagWriter == nil else { return }
         flagWriter = Task {
             while !pendingFlags.isEmpty {

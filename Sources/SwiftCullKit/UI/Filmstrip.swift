@@ -5,29 +5,82 @@ struct Filmstrip: View {
     let grid: Bool
     var inspectorWidth: CGFloat = 0
     var folderWidth: CGFloat = 0
-    @ViewState private var lastClick: (id: URL, time: TimeInterval)?
 
     var body: some View {
         ThumbnailViewport(items: library.items, index: library.index, grid: grid,
                           inspectorWidth: inspectorWidth, folderWidth: folderWidth) { item, index, side, resizing in
-            cell(item, index: index, side: side, resizing: resizing)
+            let group = library.burstGroup(for: item)
+            let toggleID = library.burstCollapseApplies ? group?.id : nil
+            FilmstripCell(
+                library: library,
+                item: item,
+                index: index,
+                transform: library.transform(for: item),
+                selected: index == library.index,
+                selecting: library.selecting,
+                marked: library.marked.contains(item.id),
+                rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
+                burstCount: library.burstBadge(for: item) ?? 0,
+                burstGroupID: toggleID,
+                burstExpanded: group.map { library.isBurstExpanded($0.id) } ?? false,
+                colorLabel: library.labels[item.id],
+                flag: library.flags[item.id],
+                similarity: library.visualSearchActive ? library.visualScores[item.id] : nil,
+                side: side,
+                resizing: resizing,
+                grid: grid
+            )
+            .equatable()
         }
+    }
+}
+
+private struct FilmstripCell: View, Equatable {
+    let library: Library
+    let item: Photo
+    let index: Int
+    let transform: PhotoTransform
+    let selected: Bool
+    let selecting: Bool
+    let marked: Bool
+    let rating: Int
+    let burstCount: Int
+    let burstGroupID: URL?
+    let burstExpanded: Bool
+    let colorLabel: PhotoColorLabel?
+    let flag: PhotoFlag?
+    let similarity: Float?
+    let side: CGFloat
+    let resizing: Bool
+    let grid: Bool
+    @ViewState private var lastClick: (id: URL, time: TimeInterval)?
+
+    nonisolated static func == (lhs: FilmstripCell, rhs: FilmstripCell) -> Bool {
+        lhs.library === rhs.library && lhs.item == rhs.item && lhs.index == rhs.index
+            && lhs.transform == rhs.transform && lhs.selected == rhs.selected
+            && lhs.selecting == rhs.selecting && lhs.marked == rhs.marked
+            && lhs.rating == rhs.rating && lhs.burstCount == rhs.burstCount
+            && lhs.burstGroupID == rhs.burstGroupID && lhs.burstExpanded == rhs.burstExpanded
+            && lhs.colorLabel == rhs.colorLabel && lhs.flag == rhs.flag
+            && lhs.similarity == rhs.similarity && lhs.side == rhs.side
+            && lhs.resizing == rhs.resizing && lhs.grid == rhs.grid
     }
 
     @ViewBuilder
-    private func cell(_ item: Photo, index i: Int, side: CGFloat, resizing: Bool) -> some View {
-        let tile = Thumbnail(photo: item, transform: library.transform(for: item), selected: i == library.index,
-                      cache: library.cache, index: i, selecting: library.selecting,
-                      marked: library.marked.contains(item.id),
-                      rating: library.pending[item.id] ?? library.ratings[item.id] ?? 0,
-                      burstCount: library.burstBadge(for: item) ?? 0,
-                      burstExpanded: library.burstGroup(for: item).map { library.isBurstExpanded($0.id) } ?? false,
-                      onToggleBurst: library.burstCollapseApplies && library.burstGroup(for: item) != nil
-                          ? { if let group = library.burstGroup(for: item) { library.toggleBurst(group.id) } }
-                          : nil,
-                      colorLabel: library.labels[item.id],
-                      flag: library.flags[item.id],
-                      similarity: library.visualSearchActive ? library.visualScores[item.id] : nil) {
+    var body: some View {
+        let i = index
+        let tile = Thumbnail(photo: item, transform: transform, selected: selected,
+                      cache: library.cache, index: i, selecting: selecting,
+                      marked: marked,
+                      rating: rating,
+                      burstCount: burstCount,
+                      burstExpanded: burstExpanded,
+                      onToggleBurst: burstGroupID.map { groupID in
+                          { library.toggleBurst(groupID) }
+                      },
+                      colorLabel: colorLabel,
+                      flag: flag,
+                      similarity: similarity) {
                 let flags = NSEvent.modifierFlags
                 let plain = grid && flags.intersection([.command, .shift, .option, .control]).isEmpty
                 let now = ProcessInfo.processInfo.systemUptime
@@ -138,13 +191,24 @@ struct Filmstrip: View {
             .disabled(library.exclusiveMove || library.addressWriting || library.importing || library.exporting)
             colorLabelMenu(item)
         }
-        if !library.inBin && item.raw != nil {
+        let targets = library.contextTargets(for: item)
+        if !library.inBin {
             Divider()
-            Button("仅清理 RAW，保留 JPEG", systemImage: "trash.slash", role: .destructive) {
-                library.cleanupRAW([item])
+            Button(targets.count > 1 ? "修改所选 \(targets.count) 张的日期与时间…" : "修改拍摄日期与时间…",
+                   systemImage: "calendar.badge.clock") {
+                library.requestDateTime(for: targets)
             }
-            .foregroundStyle(.red)
-            .disabled(!library.canCleanupRAW || !library.canDiscard(item))
+            .disabled(library.exclusiveMove || library.addressWriting || library.dateTimeWriting
+                      || library.importing || library.exporting)
+            let rawTargets = targets.filter { $0.raw != nil }
+            if !rawTargets.isEmpty {
+                Button(rawTargets.count > 1 ? "仅清理所选 \(rawTargets.count) 张的 RAW，保留 JPEG" : "仅清理 RAW，保留 JPEG",
+                       systemImage: "trash.slash", role: .destructive) {
+                    library.cleanupRAW(rawTargets)
+                }
+                .foregroundStyle(.red)
+                .disabled(!library.canCleanupRAW || !rawTargets.allSatisfy(library.canDiscard))
+            }
         }
         Divider()
         if library.inBin {

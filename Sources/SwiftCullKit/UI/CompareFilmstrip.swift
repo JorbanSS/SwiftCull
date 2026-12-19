@@ -10,8 +10,9 @@ struct CompareFilmstrip: View {
             let visible = Set(comparison.photos.map(\.id))
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(comparison.pool.enumerated()), id: \.element.id) { index, photo in
+                    LazyHStack(spacing: 6) {
+                        ForEach(comparison.pool.indices, id: \.self) { index in
+                            let photo = comparison.pool[index]
                             let shown = visible.contains(photo.id)
                             let pinned = comparison.pinned == photo.id
                             let kept = comparison.kept.contains(photo.id)

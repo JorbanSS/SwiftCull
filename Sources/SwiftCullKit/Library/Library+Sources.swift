@@ -6,10 +6,10 @@ extension Library {
         let folder = URL(filePath: url.path, directoryHint: .isDirectory)
         guard !folders.contains(where: { $0.id == folder }) else { return }
         let previousActive = workspace.active
-        let previousPosition = workspace.position
+        let previousPosition = browsePosition
         workspace.add([folder], recursive: false)
         workspace.active = previousActive
-        workspace.position = previousPosition
+        browsePosition = previousPosition
         save()
         let sources = workspace.folders
         let generation = scanGeneration
@@ -147,7 +147,7 @@ extension Library {
                 loadPhotoLibrary()
             }
         }
-        workspace.position.inBin = source == .trash
+        browsePosition.inBin = source == .trash
         currentSource = source
         inBin = source == .trash
         guard !importing else {
@@ -184,7 +184,7 @@ extension Library {
     }
 
     func applyScope() {
-        let resume = workspace.position
+        let resume = browsePosition
         let catalog = storage
         switch currentSource {
         case .allPhotos:
@@ -294,6 +294,7 @@ extension Library {
                 filter = PhotoFilter()
                 searchQuery = ""
                 captures = [:]
+                dateTimeOverrides = [:]
                 cameras = []
                 lenses = []
                 days = []

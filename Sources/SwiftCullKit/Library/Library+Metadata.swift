@@ -110,8 +110,14 @@ extension Library {
                 if let edit, !edit.pending.isEmpty { syncPriority.insert(photo.id) }
                 if photo.isPhotoLibraryAsset {
                     guard let fingerprint else { continue }
-                    let capture = photoLibraryCaptures[photo.id] ?? PhotoFilter.Capture(camera: "", lens: "", day: "")
+                    let baseCapture = photoLibraryCaptures[photo.id] ?? PhotoFilter.Capture(camera: "", lens: "", day: "")
                     let values = edit?.applying() ?? SidecarMetadata()
+                    let capture = PhotoDateTime.capture(baseCapture, dateTime: values.dateTime)
+                    if let dateTime = values.dateTime, !dateTime.isEmpty {
+                        dateTimeOverrides[photo.id] = dateTime
+                    } else {
+                        dateTimeOverrides.removeValue(forKey: photo.id)
+                    }
                     let rating = min(5, max(0, values.rating ?? 0))
                     if pending[photo.id] == nil, !written.contains(photo.id) { ratings[photo.id] = rating }
                     if labelVersion[photo.id] == labelVersions[photo.id], pendingLabels[photo.id] == nil {
@@ -146,12 +152,12 @@ extension Library {
                             addressesChanged = true
                         }
                     }
-                    let record = MetadataRecord(fingerprint: fingerprint, rating: rating, capture: capture,
+                    let record = MetadataRecord(fingerprint: fingerprint, rating: rating, capture: baseCapture,
                         label: labels[photo.id], flag: flags[photo.id],
                         latitude: latitude, longitude: longitude, coordinatesChecked: true)
                     if let old = metadataRecords[key], old.fingerprint == fingerprint,
-                       old.rating == (ratings[photo.id] ?? rating), old.capture.day == capture.day,
-                       old.capture.taken == capture.taken, old.label == record.label,
+                       old.rating == (ratings[photo.id] ?? rating), old.capture.day == baseCapture.day,
+                       old.capture.taken == baseCapture.taken, old.label == record.label,
                        old.flag == record.flag, old.latitude == latitude, old.longitude == longitude,
                        old.coordinatesChecked == true {
                         // Cached record already matches the current Photos asset and edits.
@@ -187,6 +193,14 @@ extension Library {
                                 addressesChanged = true
                             }
                         }
+                        if let dateTime = values.dateTime, !dateTime.isEmpty {
+                            record.capture = PhotoDateTime.capture(record.capture, dateTime: dateTime)
+                            dateTimeOverrides[photo.id] = dateTime
+                        } else {
+                            dateTimeOverrides.removeValue(forKey: photo.id)
+                        }
+                    } else {
+                        dateTimeOverrides.removeValue(forKey: photo.id)
                     }
                     apply(record, to: photo, labelVersionAtStart: labelVersions[photo.id],
                           flagVersionAtStart: flagVersions[photo.id])
@@ -244,7 +258,14 @@ extension Library {
                         let address = batch.addresses[source]
                         let meta = edit.applying(to: SidecarMetadata(location: address?.location,
                             latitude: address?.latitude, longitude: address?.longitude))
-                        if let capture = batch.captures[source] { captures[url] = capture }
+                        if let baseCapture = batch.captures[source] {
+                            captures[url] = PhotoDateTime.capture(baseCapture, dateTime: meta.dateTime)
+                        }
+                        if let dateTime = meta.dateTime, !dateTime.isEmpty {
+                            dateTimeOverrides[url] = dateTime
+                        } else {
+                            dateTimeOverrides.removeValue(forKey: url)
+                        }
                         if !written.contains(url) {
                             ratings[url] = min(5, max(0, meta.rating ?? 0))
                         }

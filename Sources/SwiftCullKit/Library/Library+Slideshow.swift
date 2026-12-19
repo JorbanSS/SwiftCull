@@ -28,7 +28,7 @@ extension Library {
         if !browsing || mode == .export { return "返回预览后再播放幻灯片。" }
         if showsFootprintMap { return "足迹地图中不能播放幻灯片。" }
         if comparing { return "退出多图对比后再播放幻灯片。" }
-        if busy || exporting || importing { return "当前有任务正在进行，完成后再播放幻灯片。" }
+        if blockingWork || importing { return "当前有任务正在进行，完成后再播放幻灯片。" }
         if currentResults.isEmpty { return "当前范围内没有照片。" }
         return nil
     }

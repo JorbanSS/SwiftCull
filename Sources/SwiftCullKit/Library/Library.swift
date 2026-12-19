@@ -7,6 +7,11 @@ struct AddressRequest: Identifiable, Sendable {
     let photos: [Photo]
 }
 
+struct DateTimeRequest: Identifiable, Sendable {
+    let id = UUID()
+    let photos: [Photo]
+}
+
 struct GPXMatchRequest: Identifiable, Sendable {
     let id = UUID()
     let files: [URL]
@@ -63,7 +68,29 @@ actor AnalyticsSnapshotStore {
 
 @Observable @MainActor
 final class Library {
-    var workspace = Workspace()
+    @ObservationIgnored private var workspaceStorage = Workspace()
+    private var workspaceRevision = 0
+    /// Browsing position changes on every navigation; keep it out of the observed workspace snapshot.
+    @ObservationIgnored var browsePosition = Workspace.Position()
+
+    var workspace: Workspace {
+        get {
+            _ = workspaceRevision
+            var value = workspaceStorage
+            let scope = value.positionScope
+            if value.allPositions[scope] != browsePosition {
+                var all = value.allPositions
+                all[scope] = browsePosition
+                value.allPositions = all
+            }
+            return value
+        }
+        set {
+            workspaceStorage = newValue
+            browsePosition = newValue.position
+            workspaceRevision &+= 1
+        }
+    }
 
     var pinnedSidebar: [SidebarPin] = []
 
@@ -334,6 +361,10 @@ final class Library {
 
     var addressRequest: AddressRequest?
 
+    var dateTimeRequest: DateTimeRequest?
+
+    var dateTimeOverrides: [URL: String] = [:]
+
     var gpxMatchRequest: GPXMatchRequest?
 
     var gpxTracks: [GPXArchivedTrack] = []
@@ -414,6 +445,8 @@ final class Library {
     var moving: Bool { exclusiveMove || drainingTrash }
 
     var addressWriting = false
+
+    var dateTimeWriting = false
 
     var previewRevision = 0
 
@@ -848,11 +881,23 @@ final class Library {
 
     var selected: Photo? { items.indices.contains(index) ? items[index] : nil }
 
-    var busy: Bool { moving || addressWriting || gpsWriting || exporting || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
+    var busy: Bool { blockingWork || !pending.isEmpty || !pendingLabels.isEmpty || !pendingFlags.isEmpty }
+
+    /// Long-running file/workspace operations that must block export and slideshow.
+    /// In-flight rating/label/flag writes are short, serialized and safe to overlap.
+    var blockingWork: Bool { moving || addressWriting || gpsWriting || dateTimeWriting || exporting }
 
     var canExport: Bool {
-        !busy && !inBin && !showsFootprintMap && !slideshowActive && selected != nil && (!selecting || !marked.isEmpty)
+        !blockingWork && !inBin && !showsFootprintMap && !slideshowActive && selected != nil && (!selecting || !marked.isEmpty)
             && !(filter.active && readingRatings)
+    }
+
+    /// Stable quick-filter availability for toolbar buttons. Pending edit writes for the
+    /// current photo finish in milliseconds and should not cause the buttons to flicker.
+    var canDecideQuick: Bool {
+        guard !comparing, mode != .dashboard, !showsFootprintMap, !slideshowActive, !quickFinished,
+              let selected else { return false }
+        return !exclusiveMove && !addressWriting && !gpsWriting && !dateTimeWriting && !exporting && !removingIDs.contains(selected.id)
     }
 
     /// Opens the export sheet with the photos selected before invoking the command.
@@ -874,7 +919,7 @@ final class Library {
     }
 
     func canDiscard(_ photo: Photo) -> Bool {
-        !exclusiveMove && !addressWriting && !gpsWriting && !exporting && !removingIDs.contains(photo.id)
+        !exclusiveMove && !addressWriting && !gpsWriting && !dateTimeWriting && !exporting && !removingIDs.contains(photo.id)
             && pendingLabels[photo.id] == nil && pendingFlags[photo.id] == nil
     }
 
@@ -891,7 +936,7 @@ final class Library {
     var canRate: Bool { canEditSelection }
 
     var canApplyPhotoEdits: Bool {
-        !quickFinished && !inBin && !exclusiveMove && !addressWriting && !exporting && !slideshowActive
+        !quickFinished && !inBin && !exclusiveMove && !addressWriting && !dateTimeWriting && !exporting && !slideshowActive
     }
 
     var canEditSelection: Bool {

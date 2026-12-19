@@ -68,6 +68,7 @@ struct SidecarMetadata: Equatable, Sendable {
     var longitude: Double?
     var pick: Int? = nil
     var altitude: Double? = nil
+    var dateTime: String? = nil
 
     var colorLabel: PhotoColorLabel? { PhotoColorLabel(label: label) }
     var address: PhotoAddress? {

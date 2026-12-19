@@ -108,8 +108,17 @@ extension Library {
     func toggleComparisonPin(_ photo: Photo) {
         guard var state = comparison else { return }
         if state.pinned == photo.id {
+            // Keep the photo and the other visible candidates in place instead of
+            // jumping the cursor back to the first photo in the folder.
+            let current = state.photos.filter { $0.id != photo.id }.first
             state.pinned = nil
-            state.cursor = 0
+            if let current, let index = state.pool.firstIndex(where: { $0.id == current.id }) {
+                state.cursor = index
+            } else if let index = state.pool.firstIndex(where: { $0.id == photo.id }) {
+                state.cursor = index
+            } else {
+                state.cursor = 0
+            }
         } else {
             let others = state.photos.filter { $0.id != photo.id }
             state.pinned = photo.id

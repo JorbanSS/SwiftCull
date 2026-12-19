@@ -52,7 +52,7 @@ extension Library {
                     flags[id] = flag
                     changed = true
                 }
-                guard !addressWriting, !gpsWriting, !syncPriority.contains(id) else { continue }
+                guard !addressWriting, !gpsWriting, !dateTimeWriting, !syncPriority.contains(id) else { continue }
                 let coordinate = values.latitude.flatMap { lat in
                     values.longitude.flatMap { PhotoCoordinate(latitude: lat, longitude: $0) }
                 }
@@ -111,7 +111,7 @@ extension Library {
         if sessionFile == Workspace.file {
             backup.scheduleAutomaticDataBackup()
         }
-        let restoredSource: PhotoSource = workspace.position.inBin
+        let restoredSource: PhotoSource = browsePosition.inBin
             ? .trash
             : (workspace.active.map { .folder($0) } ?? .allPhotos)
         currentSource = restoredSource
@@ -137,7 +137,7 @@ extension Library {
         saveDebouncer.schedule(after: .milliseconds(200)) { [weak self] in
             guard let self else { return }
             let scope = workspace.positionScope
-            let position = workspace.position
+            let position = browsePosition
             let database = workspaceDatabase
             workspaceQueue.async { [weak self] in
                 do { try database.savePosition(position, scope: scope) }

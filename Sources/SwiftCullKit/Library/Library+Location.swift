@@ -57,7 +57,7 @@ extension Library {
         guard !photos.isEmpty else { return }
         if let address, address.formatted.isEmpty { throw FileIssue("地址不能为空。") }
         guard !inBin else { throw FileIssue("回收站中的照片不能修改地址。") }
-        guard !moving, !addressWriting, !gpsWriting, !importing, !exporting else {
+        guard !moving, !addressWriting, !dateTimeWriting, !gpsWriting, !importing, !exporting else {
             throw FileIssue("正在处理其他操作，请稍后再试。")
         }
         addressWriting = true
@@ -192,7 +192,7 @@ extension Library {
 
     @discardableResult
     func startGPXWrite(plan: GPXMatchPlan) -> Bool {
-        guard !gpsWriting, !moving, !addressWriting, !importing, !exporting, !inBin,
+        guard !gpsWriting, !moving, !addressWriting, !dateTimeWriting, !importing, !exporting, !inBin,
               pending.isEmpty, pendingLabels.isEmpty, pendingFlags.isEmpty else {
             issue = "正在处理其他操作，请稍后再试。"
             return false
@@ -324,7 +324,7 @@ extension Library {
 
     func undoGPXMatch() {
         guard let undo = gpxUndo, !undo.changes.isEmpty,
-              !gpsWriting, !moving, !addressWriting, !importing, !exporting, !inBin,
+              !gpsWriting, !moving, !addressWriting, !dateTimeWriting, !importing, !exporting, !inBin,
               pending.isEmpty, pendingLabels.isEmpty, pendingFlags.isEmpty else { return }
         let changes = undo.changes
         let store = editStore

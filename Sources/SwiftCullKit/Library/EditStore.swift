@@ -28,6 +28,7 @@ struct CatalogEdit: Codable, Equatable, Sendable {
             result.longitude = pair.count == 2 ? pair[1] : nil
         }
         if let value = values["altitude"] { result.altitude = Double(value) }
+        if let value = values["dateTime"] { result.dateTime = value.isEmpty ? nil : value }
         return result
     }
 
@@ -109,7 +110,8 @@ struct EditStore: Sendable {
                     catch { failures.append((index, error.localizedDescription)); continue }
                     var record = try db.get(key)
                     record.values.merge(item.1) { _, new in new }
-                    record.pending.formUnion(item.1.keys)
+                    // Only Lightroom-synchronized fields participate in the pending handshake.
+                    record.pending.formUnion(item.1.keys.filter { CatalogEdit.fields.contains($0) })
                     try db.put(record, key)
                 }
                 return failures

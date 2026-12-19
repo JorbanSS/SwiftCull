@@ -62,6 +62,9 @@ struct Controls: View {
                     Button("添加地址…", systemImage: "mappin.and.ellipse") {
                         library.requestAddress(for: library.addressTargets)
                     }.disabled(library.marked.isEmpty)
+                    Button("日期与时间…", systemImage: "calendar.badge.clock") {
+                        library.requestDateTime(for: library.addressTargets)
+                    }.disabled(library.marked.isEmpty)
                     collectionMenu(targets)
                     if library.isCollectionSource {
                         Button("从收藏夹移除", systemImage: "minus.circle") {

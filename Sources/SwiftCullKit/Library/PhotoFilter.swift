@@ -192,6 +192,12 @@ struct PhotoFilter: Equatable {
                     focalLength: focalLength, aperture: aperture, exposureTime: exposureTime,
                     iso: iso, location: location, serial: value.isEmpty ? serial : value)
         }
+
+        func withDateTime(day: String, taken: String) -> Capture {
+            Capture(camera: camera, lens: lens, day: day, taken: taken, make: make,
+                    focalLength: focalLength, aperture: aperture, exposureTime: exposureTime,
+                    iso: iso, location: location, serial: serial)
+        }
     }
 
     func matches(_ capture: Capture?, stars: Int?) -> Bool {

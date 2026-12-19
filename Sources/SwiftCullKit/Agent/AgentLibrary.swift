@@ -139,7 +139,8 @@ struct AgentLibrary: Sendable {
                     address = PhotoAddress(name: name, formatted: text, latitude: latitude, longitude: longitude)
                 }
             }
-            metas[photo.id] = AgentPhotoMeta(capture: record.capture, rating: rating, label: label,
+            let capture = PhotoDateTime.capture(record.capture, dateTime: values.dateTime)
+            metas[photo.id] = AgentPhotoMeta(capture: capture, rating: rating, label: label,
                                              flag: flag == .unflagged ? nil : flag, address: address,
                                              coordinate: coordinate, edit: edit, inTrash: inTrash,
                                              hasCachedMetadata: true)
@@ -227,7 +228,8 @@ struct AgentLibrary: Sendable {
                 address = nil
             }
         }
-        return AgentPhotoMeta(capture: batchCapture ?? emptyCapture, rating: rating,
+        let capture = PhotoDateTime.capture(batchCapture ?? emptyCapture, dateTime: meta.dateTime)
+        return AgentPhotoMeta(capture: capture, rating: rating,
                               label: meta.colorLabel,
                               flag: meta.flag == .unflagged ? nil : meta.flag,
                               address: address, coordinate: coordinate, edit: edit,

@@ -114,13 +114,22 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
 
     // Fixed-size rows let us jump directly to a distant selection without measuring earlier cells.
     private func reveal(columns: Int, stride: CGFloat, viewport: CGSize) {
+        if !grid {
+            // Keep the active photo centered in the bottom filmstrip, not merely visible.
+            let itemCenter = 12 + CGFloat(index) * stride + (stride - 6) / 2
+            let contentWidth = CGFloat(items.count) * stride + 18
+            let target = min(max(0, contentWidth - viewport.width),
+                             max(0, itemCenter - viewport.width / 2))
+            position.scrollTo(x: target)
+            return
+        }
         let start = CGFloat(index / columns) * stride + 12
-        let length = grid ? viewport.height : viewport.width
+        let length = viewport.height
         let end = start + stride - 6
         let offset = self.offset.value
         guard start < offset || end > offset + length else { return }
         let target = max(0, start < offset ? start - 12 : end - length + 12)
-        if grid { position.scrollTo(y: target) } else { position.scrollTo(x: target) }
+        position.scrollTo(y: target)
     }
 
 }

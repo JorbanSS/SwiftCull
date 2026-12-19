@@ -96,7 +96,7 @@ extension Library {
             current = original
         }
         let normal = inBin ? lastPosition : current
-        var position = workspace.position
+        var position = browsePosition
         position.index = normal
         position.photo = photos.indices.contains(normal) ? photos[normal].id : nil
         position.inBin = inBin
@@ -104,7 +104,7 @@ extension Library {
             position.discarded = selected?.id
             position.binIndex = current
         }
-        workspace.position = position
+        browsePosition = position
         schedulePositionSave()
     }
 
@@ -153,13 +153,13 @@ extension Library {
             lastPosition = index
             currentSource = .trash
             inBin = true
-            workspace.position.inBin = true
+            browsePosition.inBin = true
             discarded = allDiscarded
         } else {
             let target = sourceBeforeTrash == .trash ? PhotoSource.allPhotos : sourceBeforeTrash
             currentSource = target
             inBin = false
-            workspace.position.inBin = false
+            browsePosition.inBin = false
             if case .folder(let url) = target { workspace.active = url } else { workspace.active = nil }
         }
         searchQuery = ""
