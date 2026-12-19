@@ -10,14 +10,8 @@ struct Preferences: View {
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
     @AppStorage(ReviewAssistKeys.sensitivity) private var peakingSensitivity = PeakingSensitivity.medium.rawValue
     @AppStorage(ReviewAssistKeys.peakColor) private var peakingColor = PeakingColor.cyan.rawValue
-    @ViewState private var sizes: [DiskCache.Kind: Int64] = [:]
-    @ViewState private var searchCount = 0
-    @ViewState private var searchBytes: Int64 = 0
-    @ViewState private var working = false
     @ViewState private var error: String?
     @ViewState private var confirmDownload = false
-    @ViewState private var confirmRemove = false
-    @ViewState private var confirmResetLedger = false
     @ViewState private var previewDocument: DocumentPreviewItem?
     @ViewState private var categoryDraft: CustomSmartCategoryDraft?
     @ViewState private var categoryToDelete: CustomSmartCategory?
@@ -29,16 +23,12 @@ struct Preferences: View {
                 .tabItem { Label("通用", systemImage: "gearshape") }
             smartFolderTab
                 .tabItem { Label("智能文件夹", systemImage: "folder.badge.gearshape") }
-            searchTab
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-            cacheTab
-                .tabItem { Label("缓存", systemImage: "internaldrive") }
-            statsTab
-                .tabItem { Label("战果", systemImage: "trophy") }
+            StorageOverview(library: library)
+                .tabItem { Label("存储", systemImage: "internaldrive") }
             aboutTab
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }
-        .frame(width: 560, height: 620)
+        .frame(width: 600, height: 680)
         .sheet(item: $categoryDraft) { draft in
             CustomSmartCategoryEditor(library: library, draft: draft)
         }
@@ -69,29 +59,11 @@ struct Preferences: View {
             }
             .frame(minWidth: 720, minHeight: 560)
         }
-        .task {
-            await update()
-            await loadSearchUsage()
-        }
         .alert("下载 AI 语义搜索模型？", isPresented: $confirmDownload) {
             Button("下载（约 \(library.semantic.downloadSizeText)）") { library.semantic.download() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("模型只需下载一次，保存在本机「应用程序支持」目录，之后完全离线运行。下载不会上传照片、图库记录或搜索内容。")
-        }
-        .alert("重置清理战果账本？", isPresented: $confirmResetLedger) {
-            Button("重置", role: .destructive) { library.resetStatsLedger() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("会清零累计释放空间、废片清理张数和导出压缩节省记录，无法撤销。已经删除的文件不受影响。")
-        }
-        .alert("移除 AI 语义搜索模型？", isPresented: $confirmRemove) {
-            Button("移除", role: .destructive) {
-                Task { await library.semantic.remove() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将删除本机约 \(installedSizeText) 的模型文件并关闭 AI 语义搜索，已生成的搜索索引会保留。之后可以随时重新下载。")
         }
     }
 
@@ -172,6 +144,28 @@ struct Preferences: View {
                         Text("删除不会跨应用执行：Lightroom 删除原片后需在 SwiftCull 重新读取，SwiftCull 删除只移入自己的回收站。")
                     }
                 }
+            }
+            Section {
+                Toggle("AI 语义搜索", isOn: Binding(
+                    get: { library.semantic.enabled },
+                    set: { value in
+                        if value {
+                            if library.semantic.hasInstalledFiles {
+                                library.semantic.enable()
+                            } else {
+                                confirmDownload = true
+                            }
+                        } else {
+                            library.semantic.disable()
+                        }
+                    }
+                ))
+                .disabled(semanticBusy)
+                semanticDownloadStatus
+            } header: {
+                Text("AI 语义搜索")
+            } footer: {
+                Text("使用 SigLIP 2 Base 多语言模型理解任意中文长句，与场景标签、OCR 文字、文件名、地址和日期匹配叠加使用。模型约 \(library.semantic.downloadSizeText)，仅在本机运行；模型移除与搜索索引请在「存储」页管理。")
             }
         }
         .formStyle(.grouped)
@@ -383,155 +377,6 @@ struct Preferences: View {
         }
     }
 
-    private var searchTab: some View {
-        Form {
-            Section {
-                Toggle("AI 语义搜索", isOn: Binding(
-                    get: { library.semantic.enabled },
-                    set: { value in
-                        if value {
-                            if library.semantic.hasInstalledFiles {
-                                library.semantic.enable()
-                            } else {
-                                confirmDownload = true
-                            }
-                        } else {
-                            library.semantic.disable()
-                        }
-                    }
-                ))
-                .disabled(semanticBusy)
-                semanticStatus
-            } header: {
-                Text("AI 语义搜索")
-            } footer: {
-                Text("使用 SigLIP 2 Base 多语言模型理解「穿红衣服在雨中撑伞的人」这类任意中文长句，与原有的场景标签、OCR 文字、文件名、地址和日期匹配叠加使用，不会替换原有搜索。模型约 \(library.semantic.downloadSizeText)，仅在首次开启时从 Hugging Face 下载并校验 SHA-256，保存在本机「应用程序支持」目录，之后完全离线运行；照片和搜索内容不会上传。")
-            }
-            Section {
-                HStack {
-                    Text("搜索索引")
-                    Spacer()
-                    Text(searchCount == 0 ? "0 KB"
-                         : "\(searchCount) 张 · \(searchBytes.formatted(.byteCount(style: .file)))")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                    Button("清理") { Task { await clearSearch() } }
-                        .accessibilityLabel("清理搜索索引")
-                        .disabled(working || searchCount == 0)
-                }
-                HStack {
-                    Button("刷新用量", systemImage: "arrow.clockwise") { Task { await loadSearchUsage() } }
-                        .buttonStyle(.borderless).disabled(working)
-                    if working { ProgressView().controlSize(.small) }
-                }
-            } header: {
-                Text("搜索索引")
-            } footer: {
-                Text("搜索索引保存本机离线生成的场景标签、画面文字、构图特征与可选 AI 语义向量，用于自然语言搜索与连拍分组，清理后在重新读取文件夹时重建。")
-            }
-            if let error { Text(error).foregroundStyle(.red) }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var cacheTab: some View {
-        Form {
-            Section {
-                ForEach(DiskCache.Kind.allCases, id: \.self) { kind in
-                    HStack {
-                        Text(kind.title)
-                        Spacer()
-                        if let size = sizes[kind] {
-                            Text(size == 0 ? "0 KB" : size.formatted(.byteCount(style: .file)))
-                                .monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        Button("清理") { Task { await update([kind]) } }
-                            .accessibilityLabel("清理\(kind.title)")
-                            .disabled(working || sizes[kind] == 0)
-                    }
-                }
-                HStack {
-                    Button("刷新用量", systemImage: "arrow.clockwise") {
-                        Task {
-                            await update()
-                            await loadSearchUsage()
-                        }
-                    }
-                    .buttonStyle(.borderless).disabled(working)
-                    if working { ProgressView().controlSize(.small) }
-                    Spacer()
-                    Button("清理缩略图与预览") { Task { await update(Set(DiskCache.Kind.allCases)) } }
-                        .disabled(working || sizes.values.allSatisfy { $0 == 0 })
-                }
-            } header: {
-                Text("本地缓存")
-            } footer: {
-                Text("清理会保留照片、星级、回收站和浏览位置，缩略图和预览会在再次浏览时按需重建。搜索索引请在「搜索」中管理。")
-            }
-            if let error { Text(error).foregroundStyle(.red) }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var statsTab: some View {
-        let summary = library.ledger.summary
-        let recent = library.ledger.recentEntries
-        return Form {
-            Section("清理战果账本") {
-                LabeledContent("累计释放空间") {
-                    Text("\(gb(summary.totalFreedBytes)) GB")
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(.orange)
-                }
-                LabeledContent("废片移入系统回收站") {
-                    Text("\(summary.deletedCount) 张 · \(summary.deletedBytes.formatted(.byteCount(style: .file)))")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                LabeledContent("导出压缩节省") {
-                    Text("\(summary.exportCount) 次 · \(summary.exportSavedBytes.formatted(.byteCount(style: .file)))")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                LabeledContent("当前回收站待清理") {
-                    Text("\(library.storage.bin.count) 张 · \(library.storage.bin.bytes.formatted(.byteCount(style: .file)))")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                Button("重置账本…", role: .destructive) { confirmResetLedger = true }
-            } footer: {
-                Text("「累计释放空间」= 移入系统回收站释放 + 导出压缩节省。账本保存在 Application Support/SwiftCull/StatsLedger.json。")
-            }
-            Section("最近记录") {
-                if recent.isEmpty {
-                    Text("还没有记录。在回收站将照片移到系统回收站，或导出压缩尺寸后，这里会自动累积战果。")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    ForEach(recent.prefix(10)) { entry in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: entry.kind == .deletion ? "trash.slash" : "arrow.down.right.and.arrow.up.left")
-                                .foregroundStyle(entry.kind == .deletion ? .orange : .blue)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.kind == .deletion
-                                     ? "移到系统回收站 \(entry.count) 张 · 释放 \(entry.bytes.formatted(.byteCount(style: .file)))"
-                                     : "导出 \(entry.count) 张 · 节省 \(entry.bytes.formatted(.byteCount(style: .file)))")
-                                    .font(.callout)
-                                Text("\(entry.date.formatted(date: .abbreviated, time: .shortened))\(entry.location.isEmpty ? "" : " · \(entry.location)")")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func gb(_ bytes: Int64) -> String {
-        let value = Double(bytes) / 1_000_000_000
-        return String(format: value >= 100 ? "%.0f" : value >= 1 ? "%.1f" : "%.2f", value)
-    }
-
     private var aboutTab: some View {
         Form {
             Section("关于 SwiftCull") {
@@ -604,7 +449,7 @@ struct Preferences: View {
     }
 
     @ViewBuilder
-    private var semanticStatus: some View {
+    private var semanticDownloadStatus: some View {
         switch library.semantic.state {
         case .notInstalled:
             HStack {
@@ -637,13 +482,13 @@ struct Preferences: View {
             }
         case .installed, .ready:
             HStack {
-                Text("模型")
-                Spacer()
                 Text(library.semantic.state == .ready
-                     ? "已下载并在本机运行 · \(installedSizeText)"
-                     : "已下载 · \(installedSizeText)")
+                     ? "模型已下载并在本机运行"
+                     : "模型已下载")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(installedSizeText)
                     .monospacedDigit().foregroundStyle(.secondary)
-                Button("移除", role: .destructive) { confirmRemove = true }
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 6) {
@@ -652,7 +497,6 @@ struct Preferences: View {
                 HStack {
                     Spacer()
                     if library.semantic.hasInstalledFiles {
-                        Button("移除", role: .destructive) { confirmRemove = true }
                         Button("重试") { library.semantic.enable() }
                     } else {
                         Button("重新下载…") { confirmDownload = true }
@@ -699,30 +543,5 @@ struct Preferences: View {
         previewDocument = DocumentPreviewItem(title: title, url: file)
     }
 
-    private func update(_ kinds: Set<DiskCache.Kind> = []) async {
-        guard !working else { return }
-        working = true
-        defer { working = false }
-        do {
-            sizes = try await library.cache.clear(kinds)
-            error = nil
-        } catch { self.error = error.localizedDescription }
-    }
 
-    private func loadSearchUsage() async {
-        let usage = await library.searchIndexUsage()
-        searchCount = usage.count
-        searchBytes = usage.bytes
-    }
-
-    private func clearSearch() async {
-        guard !working else { return }
-        working = true
-        defer { working = false }
-        do {
-            try await library.clearSearchIndex()
-            await loadSearchUsage()
-            error = nil
-        } catch { self.error = error.localizedDescription }
-    }
 }

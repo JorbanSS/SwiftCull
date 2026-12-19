@@ -41,7 +41,7 @@ struct PhotoSearch: Sendable {
             let capture = captures[photo.id]
             let stars = pending[photo.id] ?? ratings[photo.id] ?? 0
             guard filter.matches(capture, stars: stars) else { continue }
-            let document = query.requirements.isEmpty
+            let document = query.requirements.isEmpty && query.negativeRequirements.isEmpty
                 ? SearchDocument(day: capture?.day ?? "", stars: stars)
                 : document(for: photo, capture: capture, stars: stars)
             let match = SearchMatcher.evaluate(query, document: document)

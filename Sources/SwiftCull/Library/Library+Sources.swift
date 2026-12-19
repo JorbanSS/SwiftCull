@@ -296,6 +296,7 @@ extension Library {
                 expandedBursts = []
                 hiddenBursts = []
                 burstProgress = nil
+                resetDuplicateScan()
                 searchFallback = false
                 allPhotos = catalog.allPhotos
                 allDiscarded = catalog.allDiscarded

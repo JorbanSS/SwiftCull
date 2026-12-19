@@ -34,9 +34,12 @@ struct SearchQuery: Equatable, Sendable {
     var exactRating: Int?
     var minimumRating: Int?
     var requirements: [SearchRequirement] = []
+    var negativeRequirements: [SearchRequirement] = []
     var summary: [String] = []
-    /// Natural language left after removing date and rating phrases; used by the AI model.
+    /// Natural language left after removing date, rating and `-negative` phrases.
     var semanticText = ""
+    /// Negative prompt terms used for vector subtraction by the AI model.
+    var negativeSemanticText = ""
 
     var summaryText: String { summary.joined(separator: " · ") }
 
@@ -47,6 +50,7 @@ struct SearchQuery: Equatable, Sendable {
         guard !cleaned.isEmpty else { return nil }
         var query = SearchQuery(raw: cleaned)
         var text = cleaned
+        let negativeTerms = extractNegativeTerms(from: &text)
 
         extractRating(from: &text, into: &query)
         if let date = extractDate(from: &text, now: now, calendar: calendar) {
@@ -60,6 +64,7 @@ struct SearchQuery: Equatable, Sendable {
         }
 
         query.semanticText = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        query.negativeSemanticText = negativeTerms.joined(separator: " ")
 
         let tokens = tokenize(text)
         var seen = Set<String>()
@@ -68,14 +73,62 @@ struct SearchQuery: Equatable, Sendable {
             guard seen.insert(key).inserted else { continue }
             query.requirements.append(SearchRequirement(text: token, tags: lexicon.tags(for: token)))
         }
-        if query.requirements.isEmpty && query.date == nil && query.minimumRating == nil && query.exactRating == nil {
+        var seenNegative = Set<String>()
+        for term in negativeTerms {
+            let key = term.lowercased()
+            guard seenNegative.insert(key).inserted else { continue }
+            query.negativeRequirements.append(SearchRequirement(text: term, tags: lexicon.tags(for: term)))
+        }
+        if query.requirements.isEmpty && query.negativeRequirements.isEmpty
+            && query.date == nil && query.minimumRating == nil && query.exactRating == nil {
             let fallback = cleaned.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
             if !fallback.isEmpty {
                 query.requirements.append(SearchRequirement(text: fallback, tags: lexicon.tags(for: fallback)))
             }
         }
         query.summary.append(contentsOf: query.requirements.map(\.text))
+        query.summary.append(contentsOf: query.negativeRequirements.map { "排除 \($0.text)" })
         return query
+    }
+
+    // MARK: - Negative prompts
+
+    private static func isNegativeMarker(_ character: Character) -> Bool {
+        character == "-" || character == "\u{2212}" || character == "\u{FF0D}"
+    }
+
+    private static func cleanNegativeTerm(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'\u{201C}\u{201D}\u{2018}\u{2019}`"))
+    }
+
+    /// Removes whitespace-delimited `-词` segments before date/rating extraction,
+    /// so a negative term can never be interpreted as a positive constraint.
+    private static func extractNegativeTerms(from text: inout String) -> [String] {
+        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        var kept: [String] = []
+        var negatives: [String] = []
+        var index = 0
+        while index < parts.count {
+            let part = parts[index]
+            if let first = part.first, isNegativeMarker(first) {
+                let rest = cleanNegativeTerm(String(part.dropFirst()))
+                if !rest.isEmpty {
+                    negatives.append(rest)
+                } else if index + 1 < parts.count {
+                    let next = cleanNegativeTerm(parts[index + 1])
+                    if let firstNext = next.first, !isNegativeMarker(firstNext), !next.isEmpty {
+                        negatives.append(next)
+                        index += 1
+                    }
+                }
+            } else {
+                kept.append(part)
+            }
+            index += 1
+        }
+        text = kept.joined(separator: " ")
+        return negatives
     }
 
     // MARK: - Rating
@@ -536,6 +589,7 @@ struct SearchLexicon: Sendable {
             "大楼": ["building": 1, "tower": 0.5],
             "城市": ["cityscape": 1, "building": 0.6],
             "街景": ["street": 1, "cityscape": 0.6],
+            "街拍": ["street": 1, "cityscape": 0.6],
             "街道": ["street": 1],
             "马路": ["street": 0.8, "road": 0.8],
             "道路": ["road": 1],

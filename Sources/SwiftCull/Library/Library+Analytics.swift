@@ -84,7 +84,7 @@ extension Library {
     // MARK: - Stats ledger
     func saveLedger() {
         do { try ledger.save(to: ledgerFile) }
-        catch { issue = "无法保存清理战果。\n\(error.localizedDescription)" }
+        catch { issue = "无法保存清理记录。\n\(error.localizedDescription)" }
     }
 
     func recordExport(originalBytes: Int64, exportedBytes: Int64, photos: Int, destination: String = "") {

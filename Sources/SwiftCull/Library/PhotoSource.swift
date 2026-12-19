@@ -78,6 +78,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     static let picked = SmartFolderID("picked")
     static let yesterday = SmartFolderID("yesterday")
     static let lastSevenDays = SmartFolderID("lastSevenDays")
+    static let onThisDay = SmartFolderID("onThisDay")
     static let unrated = SmartFolderID("unrated")
     static let exported = SmartFolderID("exported")
 
@@ -95,7 +96,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
     static let rawCleanup = SmartFolderID("rawCleanup")
 
     static let allCases: [SmartFolderID] = [
-        .fiveStar, .fourPlus, .picked, .yesterday, .lastSevenDays, .unrated, .exported,
+        .fiveStar, .fourPlus, .picked, .yesterday, .lastSevenDays, .onThisDay, .unrated, .exported,
         .landscape, .portrait, .street, .starry, .architecture, .night, .food, .pet,
         .longExposure, .wideAperture, .rawCleanup
     ]
@@ -117,7 +118,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         if isCustom { return .category }
         switch rawValue {
         case Self.fiveStar.rawValue, Self.fourPlus.rawValue, Self.picked.rawValue,
-             Self.yesterday.rawValue, Self.lastSevenDays.rawValue,
+             Self.yesterday.rawValue, Self.lastSevenDays.rawValue, Self.onThisDay.rawValue,
              Self.unrated.rawValue, Self.exported.rawValue,
              Self.longExposure.rawValue, Self.wideAperture.rawValue, Self.rawCleanup.rawValue:
             return .common
@@ -137,6 +138,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         case Self.picked.rawValue: "已选取"
         case Self.yesterday.rawValue: "昨天"
         case Self.lastSevenDays.rawValue: "最近 7 天"
+        case Self.onThisDay.rawValue: "那年今日"
         case Self.unrated.rawValue: "未筛选"
         case Self.exported.rawValue: "已导出"
         case Self.landscape.rawValue: "风光"
@@ -161,6 +163,7 @@ struct SmartFolderID: RawRepresentable, Hashable, Identifiable, Codable, Sendabl
         case Self.picked.rawValue: "flag.fill"
         case Self.yesterday.rawValue: "calendar"
         case Self.lastSevenDays.rawValue: "calendar.badge.clock"
+        case Self.onThisDay.rawValue: "clock.arrow.circlepath"
         case Self.unrated.rawValue: "questionmark.circle"
         case Self.exported.rawValue: "square.and.arrow.up"
         case Self.landscape.rawValue: "mountain.2"
@@ -296,6 +299,8 @@ struct SmartFolderContext: Sendable {
     var customCategories: [CustomSmartCategory] = []
     let yesterdayDay: String
     let recentDays: Set<String>
+    let todayMonthDay: String
+    let currentYear: String
 
     init(ratings: [URL: Int] = [:], flags: [URL: PhotoFlag] = [:],
          captures: [URL: PhotoFilter.Capture] = [:], exportedPaths: Set<String> = [],
@@ -321,6 +326,9 @@ struct SmartFolderContext: Sendable {
         self.yesterdayDay = Self.dayString(yesterday, calendar: calendar)
         let days = (0..<7).compactMap { calendar.date(byAdding: .day, value: -$0, to: today) }
         self.recentDays = Set(days.map { Self.dayString($0, calendar: calendar) })
+        let parts = calendar.dateComponents([.year, .month, .day], from: today)
+        self.todayMonthDay = String(format: "%02d-%02d", parts.month ?? 0, parts.day ?? 0)
+        self.currentYear = String(format: "%04d", parts.year ?? 0)
     }
 
     private static func dayString(_ date: Date, calendar: Calendar) -> String {
@@ -459,6 +467,11 @@ enum SmartFolderEngine {
         case SmartFolderID.lastSevenDays.rawValue:
             guard let day = capture?.day, !day.isEmpty else { return false }
             return context.recentDays.contains(day)
+        case SmartFolderID.onThisDay.rawValue:
+            guard let day = capture?.day, day.count >= 10 else { return false }
+            let monthDay = String(day.dropFirst(5).prefix(5))
+            let year = String(day.prefix(4))
+            return monthDay == context.todayMonthDay && year != context.currentYear
         case SmartFolderID.unrated.rawValue:
             return rating == 0 && flag.rawValue == 0
         case SmartFolderID.exported.rawValue:
@@ -573,6 +586,8 @@ enum SmartFolderEngine {
             return "拍摄日期为昨天。"
         case SmartFolderID.lastSevenDays.rawValue:
             return "拍摄日期在最近 7 天内（含今天）。"
+        case SmartFolderID.onThisDay.rawValue:
+            return "拍摄日期的月日（MM-DD）与今天相同，但年份不同，用来回顾往年今日的照片。"
         case SmartFolderID.unrated.rawValue:
             return "星级为 0 且未设置选取/排除旗标。"
         case SmartFolderID.exported.rawValue:

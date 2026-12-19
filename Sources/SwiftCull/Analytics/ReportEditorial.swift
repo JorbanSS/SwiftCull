@@ -116,7 +116,7 @@ struct ReportEditorialView: View {
     private var storageCard: some View {
         card {
             VStack(alignment: .leading, spacing: 12) {
-                sectionHeader("存储与筛选", "快筛漏斗与清理战果")
+                sectionHeader("存储与筛选", "快筛漏斗与清理记录")
                 HStack(alignment: .bottom, spacing: 12) {
                     funStage("导入", "\(snapshot.funnel.totalCount.formatted()) 张",
                              "\(ReportFormat.gb(snapshot.funnel.totalBytes)) GB",

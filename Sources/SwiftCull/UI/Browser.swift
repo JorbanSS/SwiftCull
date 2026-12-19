@@ -150,6 +150,9 @@ struct Browser: View {
         .sheet(isPresented: $library.showShortcutReference) {
             ShortcutReferenceSheet(creating: library.mode == .creation)
         }
+        .sheet(isPresented: $library.showDuplicateFinder) {
+            DuplicateFinderSheet(library: library)
+        }
     }
 
     private var navigationTitle: String {
