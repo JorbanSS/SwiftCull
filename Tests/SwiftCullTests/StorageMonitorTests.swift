@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func writeBytes(_ count: Int, to url: URL) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),

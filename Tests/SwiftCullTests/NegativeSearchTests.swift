@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func negativeTestCalendar() -> Calendar {
     var calendar = Calendar(identifier: .gregorian)
