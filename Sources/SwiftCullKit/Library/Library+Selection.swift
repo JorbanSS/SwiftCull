@@ -142,7 +142,7 @@ extension Library {
     }
 
     func toggleBin() {
-        guard !busy, !importing else { return }
+        guard !busy, !importing, !slideshowActive else { return }
         showsFootprintMap = false
         let previousActive = workspace.active
         endSelection()
@@ -201,7 +201,7 @@ extension Library {
     }
 
     var canSelectAll: Bool {
-        !items.isEmpty && !comparing && mode != .dashboard && mode != .creation && !exclusiveMove
+        !items.isEmpty && !comparing && mode != .dashboard && mode != .creation && !exclusiveMove && !slideshowActive
     }
 
     func beginSelection(all: Bool = false) {

@@ -35,16 +35,16 @@ struct SwiftCullApp: App {
             CommandGroup(replacing: .newItem) {
                 if library.mode != .creation && !library.exporting {
                     Button("导入文件夹…", action: library.chooseFolder)
-                        .keyboardShortcut("o").disabled(!library.canImport)
+                        .keyboardShortcut("o").disabled(!library.canImport || library.slideshowActive)
                     Button("导出…") { library.presentExport() }
-                        .keyboardShortcut("e").disabled(!library.canExport)
+                        .keyboardShortcut("e").disabled(!library.canExport || library.slideshowActive)
                     Divider()
                     Button("添加照片地址…") {
                         library.requestAddress(for: library.addressTargets)
-                    }.disabled(!library.hasEditTargets)
+                    }.disabled(!library.hasEditTargets || library.slideshowActive)
                     Button("按轨迹补充位置…") {
                         library.chooseGPXFiles()
-                    }.disabled(library.gpxMatchTargets.isEmpty || library.busy || library.inBin || library.importing)
+                    }.disabled(library.gpxMatchTargets.isEmpty || library.busy || library.inBin || library.importing || library.slideshowActive)
                 }
             }
             CommandGroup(replacing: .undoRedo) {
@@ -57,7 +57,7 @@ struct SwiftCullApp: App {
                             .keyboardShortcut("z", modifiers: [.command, .shift])
                             .disabled(!studio.canRedo || library.exporting)
                     }
-                } else if !library.exporting && !library.editingExport {
+                } else if !library.exporting && !library.editingExport && !library.slideshowActive {
                     Button(library.inBin ? "恢复所选照片" : "撤销移入回收站", action: library.undoDiscard)
                         .keyboardShortcut("z")
                         .disabled(!library.canUndoDiscard || textFocus.isActive)
@@ -68,7 +68,7 @@ struct SwiftCullApp: App {
                 }
             }
             CommandGroup(after: .pasteboard) {
-                if library.mode != .creation && !library.exporting && !library.editingExport {
+                if library.mode != .creation && !library.exporting && !library.editingExport && !library.slideshowActive {
                     Divider()
                     Menu("变换") {
                         Button("顺时针旋转") { library.transformCurrent(.rotate) }
@@ -102,66 +102,87 @@ struct SwiftCullApp: App {
             CommandGroup(after: .toolbar) {
                 Divider()
                 DisplayMenuContent(library: library, inspector: inspector)
+                    .disabled(library.slideshowActive)
             }
             CommandGroup(after: .help) {
                 Button("显示所有快捷键…", systemImage: "keyboard") {
                     library.showShortcutReference = true
                 }
+                .disabled(library.slideshowActive)
             }
             if library.mode != .creation && !library.exporting && !library.editingExport {
                 CommandMenu("照片") {
-                    if library.comparing {
-                        Button("上一组") { library.advanceComparison(by: -1) }
-                            .keyboardShortcut(.leftArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
-                        Button("下一组") { library.advanceComparison() }
-                            .keyboardShortcut(.rightArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
-                        Button("退出对比", action: library.exitComparison).keyboardShortcut(.escape, modifiers: [])
+                    if library.slideshowActive, let session = library.slideshow {
+                        Button(session.isPlaying ? "暂停" : "播放") { session.togglePlay() }
+                            .keyboardShortcut(.space, modifiers: [])
+                        Divider()
+                        Button("上一张") { session.previous() }
+                            .keyboardShortcut(.leftArrow, modifiers: [])
+                            .disabled(!session.canGoBack)
+                        Button("下一张") { session.next() }
+                            .keyboardShortcut(.rightArrow, modifiers: [])
+                            .disabled(!session.canGoForward)
+                        Divider()
+                        Button("退出幻灯片", action: library.endSlideshow)
+                            .keyboardShortcut(.escape, modifiers: [])
                     } else {
-                        Button("上一张") { library.select(library.index - 1) }
-                            .keyboardShortcut(.leftArrow, modifiers: []).disabled(library.mode == .dashboard || library.index == 0)
-                        Button("下一张") { library.select(library.index + 1) }
-                            .keyboardShortcut(.rightArrow, modifiers: []).disabled(library.mode == .dashboard || library.index + 1 >= library.items.count)
-                    }
-                    Divider()
-                    Button("选择全部照片") { library.beginSelection(all: true) }
-                        .keyboardShortcut("a").disabled(!library.canSelectAll || textFocus.isActive)
-                    Button("取消多选", action: library.endSelection).disabled(!library.selecting)
-                    Button("复制照片", systemImage: "doc.on.doc") { library.copySelection() }
-                        .keyboardShortcut("c")
-                        .disabled(!library.canCopy || textFocus.isActive)
-                    Button(library.inBin ? "返回照片" : "查看回收站", action: library.toggleBin)
-                        .keyboardShortcut("b").disabled(library.folders.isEmpty || library.busy || library.importing)
-                    Divider()
-                    if library.quick && !library.grid && !library.comparing {
-                        Button("保留并查看下一张") { library.requestDecision(.keep, animate: true) }
-                            .keyboardShortcut(.space, modifiers: []).disabled(!library.canMove)
-                    }
-                    if library.isCollectionSource && !library.inBin {
-                        let targets = library.collectionActionTargets
-                        Button("从收藏夹移除", systemImage: "minus.circle") {
-                            library.removeSelectionFromCollection()
+                        if library.comparing {
+                            Button("上一组") { library.advanceComparison(by: -1) }
+                                .keyboardShortcut(.leftArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
+                            Button("下一组") { library.advanceComparison() }
+                                .keyboardShortcut(.rightArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
+                            Button("退出对比", action: library.exitComparison).keyboardShortcut(.escape, modifiers: [])
+                        } else {
+                            Button("上一张") { library.select(library.index - 1) }
+                                .keyboardShortcut(.leftArrow, modifiers: []).disabled(library.mode == .dashboard || library.index == 0)
+                            Button("下一张") { library.select(library.index + 1) }
+                                .keyboardShortcut(.rightArrow, modifiers: []).disabled(library.mode == .dashboard || library.index + 1 >= library.items.count)
                         }
-                        .keyboardShortcut(.delete, modifiers: [])
-                        .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
-                        Button("移入回收站", systemImage: "trash") {
-                            library.discardActionTargets()
+                        Button("播放幻灯片…", systemImage: "play.rectangle") { library.requestSlideshow() }
+                            .keyboardShortcut("p", modifiers: [.command, .shift])
+                            .disabled(!library.canStartSlideshow)
+                        Divider()
+                        Button("选择全部照片") { library.beginSelection(all: true) }
+                            .keyboardShortcut("a").disabled(!library.canSelectAll || textFocus.isActive)
+                        Button("取消多选", action: library.endSelection).disabled(!library.selecting)
+                        Button("复制照片", systemImage: "doc.on.doc") { library.copySelection() }
+                            .keyboardShortcut("c")
+                            .disabled(!library.canCopy || textFocus.isActive)
+                        Button(library.inBin ? "返回照片" : "查看回收站", action: library.toggleBin)
+                            .keyboardShortcut("b").disabled(library.folders.isEmpty || library.busy || library.importing)
+                        Divider()
+                        if library.quick && !library.grid && !library.comparing {
+                            Button("保留并查看下一张") { library.requestDecision(.keep, animate: true) }
+                                .keyboardShortcut(.space, modifiers: []).disabled(!library.canMove)
                         }
-                        .keyboardShortcut(.delete, modifiers: [.option])
-                        .disabled(targets.isEmpty || library.comparing || !targets.allSatisfy(library.canDiscard))
-                    } else {
-                        Button("移入回收站") { library.requestDecision(.discard, animate: false) }
-                            .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || library.comparing || !library.canMove)
+                        if library.isCollectionSource && !library.inBin {
+                            let targets = library.collectionActionTargets
+                            Button("从收藏夹移除", systemImage: "minus.circle") {
+                                library.removeSelectionFromCollection()
+                            }
+                            .keyboardShortcut(.delete, modifiers: [])
+                            .disabled(targets.isEmpty || library.exclusiveMove || library.importing || library.exporting)
+                            Button("移入回收站", systemImage: "trash") {
+                                library.discardActionTargets()
+                            }
+                            .keyboardShortcut(.delete, modifiers: [.option])
+                            .disabled(targets.isEmpty || library.comparing || !targets.allSatisfy(library.canDiscard))
+                        } else {
+                            Button("移入回收站") { library.requestDecision(.discard, animate: false) }
+                                .keyboardShortcut(.delete, modifiers: []).disabled(library.inBin || library.comparing || !library.canMove)
+                        }
+                        Button("移到系统回收站…", systemImage: "trash", role: .destructive) { library.requestDeletePermanently() }
+                            .disabled(!library.canDeletePermanently)
+                        Divider()
+                        MoreMenuContent(library: library)
                     }
-                    Button("移到系统回收站…", systemImage: "trash", role: .destructive) { library.requestDeletePermanently() }
-                        .disabled(!library.canDeletePermanently)
-                    Divider()
-                    MoreMenuContent(library: library)
                 }
             }
             CommandMenu("其他") {
                 Menu("创作") {
                     CreationMenuContent(studio: studio, library: library)
                 }
+                .disabled(library.slideshowActive)
                 Menu("看板") {
                     if library.mode == .dashboard {
                         Button("返回预览") { library.mode = .preview }
@@ -175,6 +196,7 @@ struct SwiftCullApp: App {
                             .disabled(library.exporting)
                     }
                 }
+                .disabled(library.slideshowActive)
             }
         }
         Settings {

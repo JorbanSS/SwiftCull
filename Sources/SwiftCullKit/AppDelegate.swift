@@ -39,9 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = event.window ?? NSApp.keyWindow
         let editing = TextInputFocus.isEditing(window?.firstResponder)
         let modal = NSApp.modalWindow != nil || window?.attachedSheet != nil || window?.sheetParent != nil
+        let slideshow = library?.slideshowActive == true
         // AppKit assigns ⌘A to its own Select All before SwiftUI's photo menu.
         // Keep text editing and sheets on the standard responder chain.
-        if !editing, !modal, window?.identifier?.rawValue == Self.browserWindowID,
+        if !editing, !modal, !slideshow, window?.identifier?.rawValue == Self.browserWindowID,
            flags.intersection([.command, .control, .option, .shift]) == .command,
            let library, !library.exporting, !library.editingExport, library.mode != .creation {
             switch event.charactersIgnoringModifiers?.lowercased() {
@@ -54,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
         }
-        guard let command = ReviewAssistShortcut.command(for: key, isTextInput: editing, isModal: modal) else {
+        guard !slideshow,
+              let command = ReviewAssistShortcut.command(for: key, isTextInput: editing, isModal: modal) else {
             return event
         }
         ReviewAssistState.toggle(command)

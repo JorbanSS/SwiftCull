@@ -14,11 +14,12 @@ import Testing
     }
 
     let browseKeys = Set(browse.flatMap(\.items).map(\.keys))
-    for key in ["⌘O", "⌘E", "⌘A", "⌘C", "⌘Z", "⌘I", "⌘T", "⌘B", "⌫", "空格", "1 – 5", "0", "P", "X", "U", "J", "K"] {
+    for key in ["⌘O", "⌘E", "⌘A", "⌘C", "⌘Z", "⌘I", "⌘T", "⌘B", "⌫", "空格", "1 – 5", "0", "P", "X", "U", "J", "K", "⇧⌘P", "esc"] {
         #expect(browseKeys.contains(key), "Missing browse shortcut \(key)")
     }
 
     #expect(browse.flatMap(\.items).contains(ShortcutItem(title: "恢复所选照片（回收站内）", keys: "⌘Z")))
+    #expect(browse.contains { $0.title == "幻灯片" })
 
     let creationKeys = Set(creation.flatMap(\.items).map(\.keys))
     for key in ["⌘O", "⌘S", "⌘Z", "⇧⌘Z", "J", "K"] {

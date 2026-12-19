@@ -38,6 +38,15 @@ enum ShortcutCatalog {
         ShortcutItem(title: "对焦峰值", keys: "K")
     ]
 
+    private static let slideshow: [ShortcutGroup] = [
+        ShortcutGroup(title: "幻灯片", items: [
+            ShortcutItem(title: "播放幻灯片…", keys: "⇧⌘P"),
+            ShortcutItem(title: "播放 / 暂停", keys: "空格"),
+            ShortcutItem(title: "切换照片（幻灯片）", keys: "← →"),
+            ShortcutItem(title: "退出幻灯片", keys: "esc")
+        ])
+    ]
+
     private static let browseGroups: [ShortcutGroup] = [
         ShortcutGroup(title: "浏览", items: [
             previous,
@@ -77,7 +86,7 @@ enum ShortcutCatalog {
             ShortcutItem(title: "撤销移入回收站", keys: "⌘Z"),
             ShortcutItem(title: "恢复所选照片（回收站内）", keys: "⌘Z")
         ])
-    ]
+    ] + slideshow
 
     private static let creationGroups: [ShortcutGroup] = [
         ShortcutGroup(title: "创作工程", items: [
