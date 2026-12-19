@@ -22,6 +22,10 @@ struct Preferences: View {
     @ViewState private var categoryDraft: CustomSmartCategoryDraft?
     @ViewState private var categoryToDelete: CustomSmartCategory?
     @ViewState private var infoCategory: SmartFolderID?
+    @ViewState private var restoreCandidate: DataBackup.Snapshot?
+    @ViewState private var deleteBackupCandidate: URL?
+    @ViewState private var restoreCompleted = false
+    @ViewState private var backupError: String?
 
     var body: some View {
         TabView {
@@ -35,6 +39,8 @@ struct Preferences: View {
                 .tabItem { Label("缓存", systemImage: "internaldrive") }
             statsTab
                 .tabItem { Label("战果", systemImage: "trophy") }
+            backupTab
+                .tabItem { Label("备份", systemImage: "icloud.and.arrow.up") }
             aboutTab
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }
@@ -92,6 +98,63 @@ struct Preferences: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将删除本机约 \(installedSizeText) 的模型文件并关闭 AI 语义搜索，已生成的搜索索引会保留。之后可以随时重新下载。")
+        }
+        .alert("从备份恢复？", isPresented: Binding(
+            get: { restoreCandidate != nil },
+            set: { if !$0 { restoreCandidate = nil } }
+        ), presenting: restoreCandidate) { snapshot in
+            Button("恢复", role: .destructive) {
+                restoreCandidate = nil
+                do {
+                    try library.restoreDataBackup(from: snapshot.url)
+                    restoreCompleted = true
+                } catch {
+                    backupError = "无法恢复备份。\n\(error.localizedDescription)"
+                }
+            }
+            Button("取消", role: .cancel) { restoreCandidate = nil }
+        } message: { _ in
+            Text("将用这份备份替换当前图库记录（星级、标签、收藏夹、地址、回收站和浏览位置等）。当前数据库会先另存到本机 Backups 目录，恢复后需要重新打开 SwiftCull。")
+        }
+        .alert("恢复完成", isPresented: $restoreCompleted) {
+            Button("退出应用") { NSApp.terminate(nil) }
+        } message: {
+            Text("图库数据已从备份恢复。请重新打开 SwiftCull；退出前应用不会保存新的修改。")
+        }
+        .alert("备份失败", isPresented: Binding(
+            get: { backupError != nil },
+            set: { if !$0 { backupError = nil } }
+        )) {
+            Button("好") { backupError = nil }
+        } message: {
+            Text(backupError ?? "")
+        }
+        .alert("删除云端备份？", isPresented: Binding(
+            get: { deleteBackupCandidate != nil },
+            set: { if !$0 { deleteBackupCandidate = nil } }
+        ), presenting: deleteBackupCandidate) { folder in
+            if isKeptOnlyBackup(folder) {
+                Button("删除云端副本", role: .destructive) {
+                    deleteBackupCandidate = nil
+                    library.backup.cancelBackup(folder: folder, deleteRemote: true)
+                }
+                Button("取消", role: .cancel) { deleteBackupCandidate = nil }
+            } else {
+                Button("删除云端备份并取消", role: .destructive) {
+                    deleteBackupCandidate = nil
+                    library.backup.cancelBackup(folder: folder, deleteRemote: true)
+                }
+                Button("保留云端，仅取消备份") {
+                    deleteBackupCandidate = nil
+                    library.backup.cancelBackup(folder: folder, deleteRemote: false)
+                }
+                Button("取消", role: .cancel) { deleteBackupCandidate = nil }
+            }
+        } message: { folder in
+            let directory = library.backup.backedUpDirectory(for: folder)?.path ?? ""
+            Text(isKeptOnlyBackup(folder)
+                 ? "将移除备份位置中「\(folder.lastPathComponent)」的全部云端副本（\(directory)）。原片文件夹不会被修改。"
+                 : "将移除备份位置中「\(folder.lastPathComponent)」的全部副本（\(directory)）并停止跟踪该文件夹；原片文件夹不会被修改（Finder 标签除外）。")
         }
     }
 
@@ -530,6 +593,140 @@ struct Preferences: View {
     private func gb(_ bytes: Int64) -> String {
         let value = Double(bytes) / 1_000_000_000
         return String(format: value >= 100 ? "%.0f" : value >= 1 ? "%.1f" : "%.2f", value)
+    }
+
+    private var backupTab: some View {
+        Form {
+            Section {
+                LabeledContent("备份位置") {
+                    HStack(spacing: 6) {
+                        if let destination = library.backup.destination {
+                            Text(destination.path)
+                                .lineLimit(1).truncationMode(.middle)
+                                .foregroundStyle(.secondary)
+                                .help(destination.path)
+                            if BackupDestination.isICloudDrive(destination) {
+                                Label("iCloud Drive", systemImage: "checkmark.icloud")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Label("不在 iCloud Drive 中", systemImage: "exclamationmark.triangle")
+                                    .font(.caption)
+                            }
+                        } else {
+                            Text("未选择").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button(library.backup.destination == nil ? "选择备份位置…" : "更改备份位置…") {
+                        _ = library.backup.chooseDestination()
+                    }
+                    if library.backup.destination != nil {
+                        Button("清除位置") { library.backup.clearDestination() }
+                    }
+                    Spacer()
+                }
+            } header: {
+                Text("备份位置")
+            } footer: {
+                Text("备份写入所选位置的「\(DataBackup.containerName)」文件夹。建议选择 iCloud Drive 中的文件夹，由 macOS 负责上传和下载；SwiftCull 不包含 iCloud 登录或同步代码。图片备份在侧栏右键文件夹选择「备份到 iCloud」，备份状态也显示在侧栏对应文件夹旁。备份不会修改原片，也不会删除备份中已有的文件：源文件夹中删除或移动的照片会保留在备份中。若所选位置不在 iCloud Drive 中，文件仅保存在本机。")
+            }
+            Section {
+                Toggle("每天自动备份应用数据", isOn: Binding(
+                    get: { library.backup.autoBackupData },
+                    set: { library.backup.autoBackupData = $0 }
+                ))
+                HStack {
+                    Text("上次备份")
+                    Spacer()
+                    Text(lastDataBackupText).foregroundStyle(.secondary)
+                    Button("立即备份", systemImage: "arrow.clockwise") {
+                        library.backup.backupData()
+                    }
+                    .disabled(library.backup.destination == nil || library.backup.isWorking)
+                    if library.activity[.backup] != nil {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if library.backup.dataSnapshots.isEmpty {
+                    Text("还没有应用数据备份。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(library.backup.dataSnapshots.prefix(DataBackup.keep)) { snapshot in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(snapshot.date.formatted(date: .abbreviated, time: .shortened))
+                                    .monospacedDigit()
+                                Text("\(snapshot.fileCount) 个文件 · \(snapshot.bytes.formatted(.byteCount(style: .file)))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复…") { restoreCandidate = snapshot }
+                                .disabled(library.backup.isWorking || !snapshot.hasDatabase)
+                                .help(snapshot.hasDatabase ? "用这份备份替换当前图库记录" : "这份备份缺少图库数据库")
+                        }
+                    }
+                }
+            } header: {
+                Text("应用数据")
+            } footer: {
+                Text("备份图库编辑（星级、标签、收藏夹、地址、回收站和浏览位置等）及拷卡、足迹、战果等附属记录，不包含缩略图缓存和 AI 模型。保留最近 \(DataBackup.keep) 份；恢复会替换当前记录，替换前先将当前数据库另存到本机 Application Support 的 Backups 目录，恢复后需要重新打开 SwiftCull。")
+            }
+            Section {
+                if library.backup.cloudFolders.isEmpty {
+                    Text("还没有云端备份的文件夹。在侧栏右键文件夹选择「备份到 iCloud」。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(library.backup.cloudFolders, id: \.folder) { record in
+                        cloudFolderRow(record)
+                    }
+                }
+            } header: {
+                Text("云端文件夹")
+            } footer: {
+                Text("显示所有已建立备份的文件夹及其状态。删除会移除该文件夹在备份位置中的全部副本和备份记录；也可以选择保留云端文件仅取消跟踪。原片文件夹不会被修改。")
+            }
+            if let message = library.backup.message {
+                Section {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func cloudFolderRow(_ record: FolderBackupRecord) -> some View {
+        let folder = URL(filePath: record.folder, directoryHint: .isDirectory)
+        let backup = library.backup
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(folder.lastPathComponent)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(record.folder)
+                Text(backup.displayStatus(for: record))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(record.photosDirectory)
+            }
+            Spacer(minLength: 8)
+            if let directory = backup.backedUpDirectory(for: folder),
+               FileManager.default.fileExists(atPath: directory.path) {
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([directory])
+                }
+            }
+            Button("删除…", role: .destructive) {
+                deleteBackupCandidate = folder
+            }
+        }
+    }
+
+    private func isKeptOnlyBackup(_ folder: URL) -> Bool {
+        library.backup.cloudFolders.first { $0.folder == folder.standardizedFileURL.path }?.keptOnly == true
+    }
+
+    private var lastDataBackupText: String {
+        guard let latest = library.backup.dataSnapshots.first else { return "还没有备份" }
+        return latest.date.formatted(date: .abbreviated, time: .shortened)
     }
 
     private var aboutTab: some View {

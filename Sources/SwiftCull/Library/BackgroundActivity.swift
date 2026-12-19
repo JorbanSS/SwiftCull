@@ -21,6 +21,7 @@ final class BackgroundActivity {
         case cache
         case search
         case bursts
+        case backup
     }
 
     struct Snapshot: Identifiable, Sendable {

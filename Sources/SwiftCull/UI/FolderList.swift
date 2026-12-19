@@ -78,6 +78,21 @@ struct FolderList: View {
             guard !Task.isCancelled, library.smartFolderRefreshing else { return }
             showSmartProgress = true
         }
+        .confirmationDialog("取消备份？", isPresented: Binding(
+            get: { library.backup.cancelCandidate != nil },
+            set: { if !$0 { library.backup.cancelCandidate = nil } }
+        ), titleVisibility: .visible, presenting: library.backup.cancelCandidate) { folder in
+            Button("保留云端备份，仅取消") {
+                library.backup.cancelBackup(folder: folder, deleteRemote: false)
+            }
+            Button("删除云端备份并取消", role: .destructive) {
+                library.backup.cancelBackup(folder: folder, deleteRemote: true)
+            }
+            Button("返回", role: .cancel) { library.backup.cancelCandidate = nil }
+        } message: { folder in
+            let directory = library.backup.backedUpDirectory(for: folder)?.path ?? ""
+            Text("取消后不再跟踪「\(folder.lastPathComponent)」的备份，并移除 Finder 标签。删除云端备份会移除备份位置中的全部副本：\(directory)。原片文件夹不会被修改。")
+        }
         .task { await library.card.refreshDevices() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             Task { await library.card.refreshDevices() }
@@ -610,6 +625,7 @@ private struct PinnedFolderRow: View {
                 SidebarRowLabel(url.lastPathComponent, icon: offline ? "exclamationmark.triangle" : "folder")
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
+                FolderBackupBadge(library: library, url: url)
                 if library.importing && selected {
                     ProgressView().controlSize(.small)
                 } else {
@@ -618,10 +634,11 @@ private struct PinnedFolderRow: View {
                 }
             }.contentShape(.rect)
         }
-        .help("\(url.path)\n\(usage.summary)")
+        .help("\(url.path)\n\(usage.summary)\n\(library.backup.statusText(for: url))")
         .onHover { hovered = $0 }
         .contextMenu {
             Button("取消固定", systemImage: "pin.slash") { library.unpin(.folder(url)) }
+            FolderBackupMenuItems(library: library, url: url)
         }
         .listRowSeparator(.hidden)
         .listRowBackground(
@@ -710,13 +727,14 @@ private struct FolderBranch: View {
                 SidebarRowLabel(url.lastPathComponent, icon: offline ? "exclamationmark.triangle" : "folder")
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
+                FolderBackupBadge(library: library, url: url)
                 if library.importing && selected {
                     ProgressView().controlSize(.small)
                 } else {
                     Text(offline ? "不可用" : usage.count.formatted()).foregroundStyle(.secondary).monospacedDigit()
                 }
             }.contentShape(.rect)
-        }.help("\(url.path)\n\(usage.summary)")
+        }.help("\(url.path)\n\(usage.summary)\n\(library.backup.statusText(for: url))")
         .onHover { hovered = $0 }
         .listRowSeparator(.hidden)
         .contextMenu {
@@ -728,6 +746,7 @@ private struct FolderBranch: View {
             Button("在访达中打开", systemImage: "folder") {
                 NSWorkspace.shared.open(url)
             }
+            FolderBackupMenuItems(library: library, url: url)
             Divider()
             if library.isPinned(.folder(url)) {
                 Button("取消固定", systemImage: "pin.slash") { library.unpin(.folder(url)) }
@@ -737,6 +756,72 @@ private struct FolderBranch: View {
             Divider()
             Button("从列表移除（保留原件）", systemImage: "minus.circle") { library.remove(folder) }
                 .disabled(!library.canImport)
+        }
+    }
+}
+
+private struct FolderBackupBadge: View {
+    let library: Library
+    let url: URL
+
+    var body: some View {
+        if let status = library.backup.status(for: url) {
+            switch status {
+            case .running:
+                ProgressView()
+                    .controlSize(.small)
+                    .help(library.backup.statusText(for: url))
+                    .accessibilityLabel("正在备份到 iCloud")
+            case .notBackedUp:
+                EmptyView()
+            default:
+                if let symbol = library.backup.symbol(for: url) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(statusColor(status))
+                        .help(library.backup.statusText(for: url))
+                        .accessibilityLabel("备份状态")
+                        .accessibilityValue(library.backup.statusText(for: url))
+                }
+            }
+        }
+    }
+
+    private func statusColor(_ status: FolderBackupStatus) -> Color {
+        switch status {
+        case .synced: .secondary
+        case .failed: .red
+        default: .orange
+        }
+    }
+}
+
+private struct FolderBackupMenuItems: View {
+    let library: Library
+    let url: URL
+
+    var body: some View {
+        let backup = library.backup
+        if let status = backup.status(for: url), case .running = status {
+            Divider()
+            Button("停止备份", systemImage: "stop.circle") { backup.cancel(folder: url) }
+        } else {
+            Divider()
+            Button(backup.destination == nil ? "备份到 iCloud…" : "备份到 iCloud",
+                   systemImage: "icloud.and.arrow.up") {
+                library.requestBackup(url)
+            }
+        }
+        if let directory = backup.backedUpDirectory(for: url),
+           FileManager.default.fileExists(atPath: directory.path) {
+            Button("在访达中显示备份", systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([directory])
+            }
+        }
+        if backup.hasBackupRecord(for: url) {
+            Button("取消备份…", systemImage: "xmark.icloud") {
+                backup.requestCancelBackup(folder: url)
+            }
         }
     }
 }

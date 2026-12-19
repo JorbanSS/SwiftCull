@@ -106,6 +106,10 @@ extension Library {
                 try? WorkspaceBackup.backupIfNeeded(database: database)
             }
         }
+        backup.reload()
+        if sessionFile == Workspace.file {
+            backup.scheduleAutomaticDataBackup()
+        }
         let restoredSource: PhotoSource = workspace.position.inBin
             ? .trash
             : (workspace.active.map { .folder($0) } ?? .allPhotos)
@@ -127,6 +131,7 @@ extension Library {
     }
 
     func schedulePositionSave() {
+        guard !backup.restoring else { return }
         saveDebouncer.schedule(after: .milliseconds(200)) { [weak self] in
             guard let self else { return }
             let scope = workspace.positionScope
@@ -143,6 +148,7 @@ extension Library {
     }
 
     func scheduleWorkspaceSave() {
+        guard !backup.restoring else { return }
         saveDebouncer.schedule(after: .milliseconds(200)) { [weak self] in
             guard let self else { return }
             let snapshot = workspace
@@ -158,6 +164,7 @@ extension Library {
     }
 
     func save() {
+        guard !backup.restoring else { return }
         saveDebouncer.cancel()
         let current = workspace
         let database = workspaceDatabase
@@ -218,6 +225,7 @@ extension Library {
     }
 
     func finish() {
+        backup.shutdown()
         lightroomTask?.cancel()
         lightroomTask = nil
         if sessionFile == Workspace.file { Task { [lightroom] in await lightroom.stop() } }

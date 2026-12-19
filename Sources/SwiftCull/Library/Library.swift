@@ -198,6 +198,7 @@ final class Library {
 
     let activity: BackgroundActivity
     let card: CardTransfer
+    let backup: BackupManager
 
     var showCard = false
 
@@ -643,6 +644,7 @@ final class Library {
         cache = PreviewCache(disk: disk)
         let activity = BackgroundActivity()
         self.activity = activity
+        backup = BackupManager(databaseDirectory: directory, activity: activity)
         card = CardTransfer(ledgerFile: sessionFile.deletingLastPathComponent()
             .appending(path: "CardLedger.json", directoryHint: .notDirectory), historyURL: cardHistoryURL,
             activity: activity)
@@ -660,6 +662,7 @@ final class Library {
         self.analyticsSnapshot = Self.loadAnalyticsSnapshot(from: analyticsFile)
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
+        activity.setCancelHandler(.backup) { [weak self] in self?.backup.cancel() }
         if let data = UserDefaults.standard.data(forKey: Self.pinnedSidebarKey),
            let pins = try? JSONDecoder().decode([SidebarPin].self, from: data) {
             pinnedSidebar = pins

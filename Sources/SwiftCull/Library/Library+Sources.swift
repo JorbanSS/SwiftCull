@@ -324,6 +324,7 @@ extension Library {
                     scheduleAnalytics()
                 } else if mode == .dashboard { scheduleAnalytics() }
                 startSearchIndex(cachedOnly: !analyze)
+                self.backup.recheck(folders: self.workspace.folders.map(\.id))
             } catch is CancellationError {
                 return
             } catch {

@@ -54,7 +54,8 @@ enum WorkspaceBackup {
         }
     }
 
-    private static func copy(from sourceURL: URL, to destinationURL: URL) throws {
+    /// Copies a SQLite database using the online backup API so WAL contents are included.
+    static func copy(from sourceURL: URL, to destinationURL: URL) throws {
         var source: OpaquePointer?
         guard sqlite3_open_v2(sourceURL.path, &source, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
               let source else {

@@ -224,6 +224,13 @@ final class WorkspaceDatabase: @unchecked Sendable {
         connection = nil
     }
 
+    /// Closes the cached connection; used before replacing the database during a backup restore.
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        closeConnection()
+    }
+
     private func readFromDatabase() throws -> Workspace {
         let db = try currentConnection()
         var workspace = Workspace()
@@ -467,6 +474,10 @@ final class WorkspaceDatabase: @unchecked Sendable {
             FileIssue("图库工作区数据库错误。\n" + String(cString: sqlite3_errmsg(handle)))
         }
 
+        deinit {
+            sqlite3_close(handle)
+        }
+
         init(_ file: URL) throws {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -503,10 +514,6 @@ final class WorkspaceDatabase: @unchecked Sendable {
             guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
                 throw FileIssue("图库工作区数据库错误。\n" + String(cString: sqlite3_errmsg(handle)))
             }
-        }
-
-        deinit {
-            sqlite3_close(handle)
         }
 
         func execute(_ sql: String) throws {
