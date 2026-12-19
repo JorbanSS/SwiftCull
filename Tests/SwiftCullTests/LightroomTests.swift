@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private struct SyncFixture {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

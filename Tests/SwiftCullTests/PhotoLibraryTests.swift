@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private actor FakePhotoLibrary: PhotoLibraryProviding {
     nonisolated let libraryID: String

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func utcCalendar() -> Calendar {
     var calendar = Calendar(identifier: .gregorian)

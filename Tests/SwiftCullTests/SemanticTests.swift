@@ -2,7 +2,7 @@ import CoreGraphics
 import ImageIO
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func writeTinyTokenizer(_ folder: URL) throws {
     let vocab: [String: Int] = [
