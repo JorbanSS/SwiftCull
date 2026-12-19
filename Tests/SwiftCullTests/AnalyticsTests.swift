@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import SwiftUI
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 @Test func statsLedgerAccumulatesPersistsAndCalibrates() throws {
     let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)

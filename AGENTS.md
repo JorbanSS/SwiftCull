@@ -66,3 +66,13 @@
 - 快捷键清单只有单一来源：新增或修改任何键盘快捷键时，必须同步更新 `ShortcutCatalog`（`Sources/SwiftCull/UI/ShortcutCatalog.swift`），顶栏眼睛菜单「显示所有快捷键…」弹窗与欢迎页提示均从该清单生成，不要在视图中另外硬编码快捷键列表。
 - 「全选」按钮只在已经进入多选模式后显示；未进入多选时只显示「多选」入口。
 - 滑杆只有在确实只有少量档位时才使用带刻度/步进的 `Slider`；档位较多时不要用 `step` 或绘制刻度（macOS 26 会自动在滑杆下显示密集刻度点），改为无刻度 `Slider` 并在绑定中手动取整以保持步进。
+
+## 包结构与 Agent 接口
+
+- SwiftPM 三目标：`SwiftCullKit`（库：全部业务核心与 UI）、`SwiftCull`（App 可执行入口，调用 `SwiftCullEntry.runApp()`）、`SwiftCullCLI`（终端可执行入口，调用 `SwiftCullEntry.runCLI()`）。业务逻辑不要写进两个可执行目标。
+- 命令行与 MCP Server 共用 `Sources/SwiftCullKit/Agent/AgentTools.swift` 的工具目录（参数 schema、描述、处理器）。新增或修改工具必须同步 CLI 帮助、MCP `tools/list` 与 `Tests/SwiftCullTests/AgentTests.swift`，不要在两边各写一份。
+- Agent 接口通过 `AgentLibrary` / `AgentService` 直接读取 `Edits.sqlite`、`Workspace`、`MetadataCacheStore`、`SearchIndexStore`，不复用 `Library`（`@MainActor` 且依赖 AppKit）。元数据合并规则必须与 `Library+Metadata.swift` 保持一致。
+- 设置 → 自动化（`UI/AgentPreferencesView.swift`）读写共享偏好 `AgentPreferences`（图库支持目录的 `AgentSettings.json`）：`mcpEnabled` 控制 `swiftcull mcp` 是否允许启动（默认关闭，关闭时 CLI 报错并退出）；`allowWrites` 控制写入工具（默认关闭，优先级为 `--allow-writes` > `SWIFTCULL_ALLOW_WRITES` > 共享开关）。写操作只改 `Edits.sqlite` 与收藏夹表，不修改原片、不写 XMP，也不提供系统回收站或彻底删除。写入响应需提示运行中的 App 要重启或重新扫描后才能看到改动。
+- 命令行工具随 App 一起分发，位于 `SwiftCull.app/Contents/Helpers/swiftcull`；`AgentCLIInstaller` 在 `/usr/local/bin/swiftcull` 创建或移除符号链接，由设置页的一键安装/卸载按钮调用。不要再在 `dist/` 额外产出独立可执行文件。
+- 路径解析不依赖 `Bundle.main` 的进程身份：`Workspace.appDirectory` 对非 `.app` 进程固定为 `SwiftCull`；`PhotoMetadata.executable` 按 `SWIFTCULL_EXIFTOOL` → App 包内资源（含经 `/usr/local/bin` 符号链接启动的 `Contents/Helpers/swiftcull`）→ 可执行文件旁的 `SwiftCull.app` → `.build/vendor/Image-ExifTool-13.68/exiftool` 顺序解析。
+- `Scripts/build.sh` 产出 `dist/SwiftCull.app`（内含 `Contents/Helpers/swiftcull`）。

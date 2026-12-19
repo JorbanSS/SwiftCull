@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func createVisualTestJPEG(_ url: URL, seed: CGFloat) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),

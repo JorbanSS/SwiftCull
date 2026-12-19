@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 @Test func reviewAssistClippingThresholds() {
     #expect(ReviewAssistClassifier.clipping(red: 0.995, green: 0.0, blue: 0.0) == .highlight)

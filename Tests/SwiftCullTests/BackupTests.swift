@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func temporaryRoot() throws -> URL {
     let url = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
