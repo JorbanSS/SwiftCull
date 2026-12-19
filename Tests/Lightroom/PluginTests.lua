@@ -21,6 +21,9 @@ local childFolder = { getPath=function() return '/test/子目录' end, getChildr
 local rootFolder = { getPath=function() return '/test' end, getChildren=function() return { childFolder } end }
 function catalog:getFolders() return { rootFolder } end
 local photo = {}
+local addedPhoto
+function rootFolder:getPhotos(recursive) assert(recursive == false); if addedPhoto then return { photo, addedPhoto } end; return { photo } end
+function childFolder:getPhotos() return {} end
 function photo:getRawMetadata(key) assert(key == 'path'); return '/test/源.NEF' end
 function photo:setRawMetadata(key, value)
     assert(catalog.inWrite)
@@ -28,8 +31,24 @@ function photo:setRawMetadata(key, value)
 end
 function catalog:getTargetPhoto() return photo end
 function catalog:getPath() return '/temporary/sample.lrcat' end
-function catalog:findPhotoByPath(path) if path == '/test/源.NEF' then return photo end end
+function catalog:findPhotoByPath(path)
+    if path == '/test/源.NEF' then return photo end
+    if path == '/test/新.JPG' then return addedPhoto end
+end
+function catalog:addPhoto(path)
+    assert(catalog.inWrite)
+    if path == '/test/新.JPG' then
+        if not addedPhoto then addedPhoto = { getRawMetadata=function() return path end } end
+        return addedPhoto
+    end
+    error('cannot import')
+end
 function catalog:batchGetRawMetadata(photos, keys)
+    if keys[1] == 'path' then
+        local result = { [photo] = { path='/test/源.NEF', isVirtualCopy=raw.isVirtualCopy } }
+        if addedPhoto and (photos[1] == addedPhoto or photos[2] == addedPhoto) then result[addedPhoto] = { path='/test/新.JPG', isVirtualCopy=false } end
+        return result
+    end
     assert(#photos == 1 and photos[1] == photo and keys[3] == 'pickStatus')
     return { [photo] = raw }
 end
@@ -74,7 +93,7 @@ assert(raw.gps.latitude == 24.1 and raw.gps.longitude == -119.5 and raw.gpsAltit
 assert(formatted.location == '新\t地址')
 assert(sync.exchange(catalog, edit, active) == reply and catalog.writes == 1)
 sync.exchange(catalog, request('?5\t?Purple\t?-1\t?old\t?2,3\t?40'), active)
-assert(catalog.writes == 0, 'legacy ? modes must not write')
+assert(catalog.writes == 1, 'legacy ? modes must not write')
 local cleared = sync.exchange(catalog, request('!0\t!\t!0\t!\t!\t!'), active)
 assert(cleared:find('\n0\t=0\t=\t=0\t=\t=\t=\n', 1, true), 'empty replies must keep explicit cleared fields')
 assert(not raw.rating and raw.colorNameForLabel == 'none' and raw.pickStatus == 0 and formatted.location == '' and formatted.label == '自定义文本')
@@ -85,6 +104,24 @@ assert(sync.exchange(catalog, edit, active) == v2Token .. '\tok\t/test/源.NEF\t
 raw.isVirtualCopy = false
 raw.colorNameForLabel, formatted.label = 'none', 'Custom'
 assert(sync.exchange(catalog, read, active):find('=5\t=\t=-1', 1, true))
+
+local inventoryToken = v2Token:sub(1, -3) .. '-af'
+local function inventory() return sync.exchange(catalog, inventoryToken .. '\n', active) end
+assert(inventory():find('manifest\t3\tadd\nF\t/test\nP\t源.NEF\nF\t/test/子目录\n', 1, true))
+raw.isVirtualCopy = true
+assert(inventory():find('manifest\t2\tadd\nF\t/test\nF\t/test/子目录\n', 1, true))
+raw.isVirtualCopy = false
+local original = catalog.getFolders
+function catalog:getFolders() return nil end
+assert(not pcall(inventory))
+function catalog:getFolders() return {} end
+assert(inventory():find('manifest\t0\tadd\n', 1, true))
+catalog.getFolders = original
+local writes = catalog.writes
+local addReply = sync.exchange(catalog, inventoryToken .. '\nA\t/test/新.JPG\nA\t/test/不存在.JPG\nA\t/test/源.NEF\n', active)
+assert(catalog.writes == writes + 1)
+assert(addReply:find('manifest\t4\tadd\nF\t/test\nP\t源.NEF\nP\t新.JPG\nF\t/test/子目录\nA\t/test/新.JPG\tok\nA\t/test/不存在.JPG\tskip\nA\t/test/源.NEF\tok\n', 1, true))
+assert(not pcall(sync.exchange, catalog, inventoryToken .. '\nA\trelative.jpg\n', active))
 
 -- Load the actual init/shutdown scripts with an in-memory mailbox.
 local files, loops, task = {}, 0, nil
