@@ -129,8 +129,7 @@ struct PortraitStrip: View {
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(maxWidth: CGFloat(faces.count * 43 + 5), maxHeight: 48)
-                .background(.regularMaterial, in: .capsule)
-                .clipShape(.capsule)
+                .glassEffect(.clear, in: .capsule)
             }
         }
         .task(id: people.installed) {

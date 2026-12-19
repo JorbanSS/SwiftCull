@@ -57,7 +57,7 @@ struct AIPreferencesView: View {
                     set: { people.setAlbumThresholds(individual: people.albumThresholds.individual, group: $0) }
                 ))
                 if people.albumThresholds != PeopleAlbumThresholds() {
-                    Button("恢复默认值（均为 2 张）") {
+                    Button("恢复默认值（均为 3 张）") {
                         people.setAlbumThresholds(individual: PeopleAlbumThresholds.defaultMinimum,
                                                   group: PeopleAlbumThresholds.defaultMinimum)
                     }

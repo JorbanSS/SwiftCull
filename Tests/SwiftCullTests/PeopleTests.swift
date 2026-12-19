@@ -193,7 +193,7 @@ private func portrait(_ vector: [Float], _ kind: Portrait.Kind = .person) -> Por
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let people = PeopleLibrary(directory: fixture.root, defaults: defaults)
-    #expect(people.albumThresholds == PeopleAlbumThresholds(individual: 2, group: 2))
+    #expect(people.albumThresholds == PeopleAlbumThresholds(individual: 3, group: 3))
     var index = try fixture.load()
     let a = portrait([1, 0]), b = portrait([0, 1]), pet = portrait([1, 0], .cat)
     for photo in fixture.photos.prefix(2) { try index.add([a, b], for: photo) }

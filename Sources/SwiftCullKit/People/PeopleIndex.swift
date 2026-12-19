@@ -10,7 +10,7 @@ enum PeopleAlbum: Hashable, Codable, Sendable {
 
 struct PeopleAlbumThresholds: Equatable, Sendable {
     static let range = 1...10_000
-    static let defaultMinimum = 2
+    static let defaultMinimum = 3
     static let individualKey = "peopleMinimumAlbumPhotos"
     static let groupKey = "peopleMinimumGroupPhotos"
 
