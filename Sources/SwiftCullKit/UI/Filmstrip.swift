@@ -130,6 +130,12 @@ private struct FilmstripCell: View, Equatable {
     private func photoMenu(_ item: Photo) -> some View {
         let group = library.burstGroup(for: item)
         let hasCompare = !library.inBin || (group?.count ?? 0) >= 2
+        if case .people(.individual(let id)) = library.currentSource {
+            Button("从此相册移除这张照片", systemImage: "minus.circle") {
+                library.people.edit(.remove(id, photo: item.id), in: library)
+            }
+            Divider()
+        }
         Button("复制", systemImage: "doc.on.doc") {
             library.copy(library.contextTargets(for: item))
         }

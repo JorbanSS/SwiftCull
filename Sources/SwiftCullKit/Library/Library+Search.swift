@@ -61,7 +61,7 @@ extension Library {
         }
 
         guard semantic.isReady, let embedder = semantic.activeEmbedder else {
-            issue = "查找视觉相似照片需要先在「设置 → AI 语义搜索」中开启并下载 SigLIP 2 模型。"
+            issue = "查找视觉相似照片需要先在「设置 → AI」中开启 AI 语义搜索并下载 SigLIP 2 模型。"
             return
         }
 

@@ -85,6 +85,14 @@ struct QuickStage: View {
                           if gesture?.cancelled == false { progress = Self.clamp(delta / width) }
                           if ended { release() }
                       })
+                    .overlay(alignment: .bottomLeading) {
+                        if !finished, progress == 0, !library.inBin, let image = currentPreview?.image {
+                            PortraitStrip(library: library, photo: photo, image: image)
+                                .id(photo.id)
+                                .frame(maxWidth: max(52, width - (toggle == nil ? 40 : 126)), alignment: .leading)
+                                .padding(16)
+                        }
+                    }
                     .opacity(finished ? 0 : 1)
                     .allowsHitTesting(!finished)
             }

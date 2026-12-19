@@ -126,6 +126,10 @@ struct FolderList: View {
             }
         }
         footprintRow
+        libraryRow("人物与宠物", icon: "person.2", count: library.people.visibleSubjects.count,
+                   help: "查看人物、宠物和合照", selected: library.currentSource.isPeople && !library.showsFootprintMap) {
+            library.browsePeople()
+        }
         collection("回收站", icon: "trash", usage: library.storage.bin,
                    selected: library.currentSource == .trash && !library.showsFootprintMap,
                    action: library.browseBin)

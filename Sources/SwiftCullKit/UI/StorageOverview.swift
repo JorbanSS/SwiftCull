@@ -26,7 +26,6 @@ struct StorageOverview: View {
     @ViewState private var busy = false
     @ViewState private var error: String?
     @ViewState private var appFootprints: [String: Int64] = [:]
-    @ViewState private var confirmRemove = false
     @ViewState private var confirmResetLedger = false
 
     private var actionsDisabled: Bool { busy || refreshing }
@@ -102,14 +101,6 @@ struct StorageOverview: View {
             }
 
             Section {
-                semanticStatus
-            } header: {
-                Text("AI 语义搜索模型")
-            } footer: {
-                Text("模型约 \(library.semantic.downloadSizeText)，下载、进度与重试位于「通用」页；已下载的模型可在此移除。")
-            }
-
-            Section {
                 LabeledContent("累计释放空间") {
                     Text(library.ledger.summary.totalFreedBytes.formatted(.byteCount(style: .file)))
                         .monospacedDigit()
@@ -170,82 +161,14 @@ struct StorageOverview: View {
         .onChange(of: library.semantic.installedBytes) { _, _ in
             Task { await refreshAll() }
         }
-        .alert("移除 AI 语义搜索模型？", isPresented: $confirmRemove) {
-            Button("移除", role: .destructive) {
-                Task { await library.semantic.remove() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将删除本机约 \(installedSizeText) 的模型文件并关闭 AI 语义搜索，已生成的搜索索引会保留。之后可以随时重新下载。")
+        .onChange(of: library.people.installed) { _, _ in
+            Task { await refreshAll() }
         }
         .alert("重置清理记录？", isPresented: $confirmResetLedger) {
             Button("重置", role: .destructive) { library.resetStatsLedger() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("会清零已清理空间、废片清理张数和导出压缩节省记录，无法撤销。已经删除的文件不受影响。")
-        }
-    }
-
-    private var installedSizeText: String {
-        library.semantic.installedBytes.formatted(.byteCount(style: .file))
-    }
-
-    @ViewBuilder
-    private var semanticStatus: some View {
-        switch library.semantic.state {
-        case .notInstalled:
-            HStack {
-                Text("模型尚未下载").foregroundStyle(.secondary)
-                Spacer()
-                Text("可在「通用」页下载")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .downloading(let fraction):
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在下载模型… \(Int((fraction * 100).rounded()))%")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Spacer()
-                Text("进度与取消位于「通用」页")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .preparing:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在准备模型…").foregroundStyle(.secondary)
-                Spacer()
-                Text("进度与取消位于「通用」页")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .installed, .ready:
-            HStack {
-                Text("模型")
-                Spacer()
-                Text(library.semantic.state == .ready
-                     ? "已下载并在本机运行 · \(installedSizeText)"
-                     : "已下载 · \(installedSizeText)")
-                    .monospacedDigit().foregroundStyle(.secondary)
-                Button("移除", role: .destructive) { confirmRemove = true }
-            }
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                HStack {
-                    Spacer()
-                    if library.semantic.hasInstalledFiles {
-                        Button("移除", role: .destructive) { confirmRemove = true }
-                    } else {
-                        Text("可在「通用」页重新下载模型")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
         }
     }
 

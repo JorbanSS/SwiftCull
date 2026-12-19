@@ -13,6 +13,7 @@ extension Library {
     func restoreDataBackup(from snapshot: URL) throws {
         guard !backup.isWorking else { throw FileIssue("正在备份，请等待完成或取消后再恢复。") }
         guard !importing, !exporting else { throw FileIssue("请等待当前扫描或导出完成后再恢复。") }
+        guard people.state == .idle else { throw FileIssue("请先停止人物与宠物识别，再恢复备份。") }
         save()
         metadataStore.enqueue(metadataRecords.takeChanges())
         metadataStore.flush()

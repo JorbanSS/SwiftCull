@@ -61,8 +61,9 @@ extension Library {
         guard !inBin else { return }
         needsDynamicScopeSync = drainingTrash
         guard !drainingTrash else { return }
+        if currentSource.isPeople && people.publishedRevision != catalogRevision { return }
         switch currentSource {
-        case .smartFolder, .collection:
+        case .smartFolder, .collection, .people:
             let next = photos(for: currentSource)
             guard next != photos else { return }
             let keep = selected?.id

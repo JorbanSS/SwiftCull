@@ -22,6 +22,7 @@ final class BackgroundActivity {
         case search
         case duplicates
         case bursts
+        case people
         case backup
     }
 

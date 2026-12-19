@@ -10,7 +10,13 @@ enum PhotoSource: Hashable, Codable, Sendable {
     case folder(URL)
     case smartFolder(SmartFolderID)
     case collection(UUID)
+    case people(PeopleAlbum)
     case trash
+
+    var isPeople: Bool {
+        if case .people = self { return true }
+        return false
+    }
 
     var isTrash: Bool {
         if case .trash = self { return true }

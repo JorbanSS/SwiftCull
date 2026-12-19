@@ -57,6 +57,7 @@ private struct BrowserSubtitleModifier: ViewModifier {
     private var showsFootprintMap: Bool { browserShowsFootprintMap(library) }
 
     private var subtitle: String {
+        if library.showsPeople { return "" }
         if showsFootprintMap {
             return "已定位 \(library.footprintLocatedCount) / 共 \(library.allPhotos.count) 张"
         }
@@ -197,7 +198,9 @@ private struct BrowserCenterPane: View {
 
     var body: some View {
         ZStack {
-            if browserShowsFootprintMap(library) {
+            if library.showsPeople {
+                PeopleView(library: library)
+            } else if browserShowsFootprintMap(library) {
                 FootprintView(library: library)
             } else if !showsWorkspace && !library.inBin && (!library.browsing || library.folders.isEmpty) {
                 Welcome(library: library)
@@ -340,7 +343,11 @@ struct BrowserDialogsModifier: ViewModifier {
     @Bindable var library: Library
 
     func body(content: Content) -> some View {
+        @Bindable var people = library.people
         content
+            .sheet(item: $people.prompt) { prompt in
+                PeopleDialog(library: library, prompt: prompt)
+            }
             .alert("操作未完成", isPresented: Binding(
                 get: { library.issue != nil }, set: { if !$0 { library.issue = nil } })
             ) { Button("好") { library.issue = nil } } message: { Text(library.issue ?? "") }
@@ -422,7 +429,7 @@ struct BrowserToolbar: ToolbarContent {
             || library.searchActive || library.comparing)
     }
     private var showsLayoutPicker: Bool {
-        library.mode != .dashboard && library.mode != .creation && !showsFootprintMap
+        library.mode != .dashboard && library.mode != .creation && !showsFootprintMap && !library.showsPeople
     }
     private var showsPhotoEditing: Bool {
         library.mode != .dashboard && library.mode != .creation && !library.inBin && !library.comparing && !showsFootprintMap
@@ -436,6 +443,13 @@ struct BrowserToolbar: ToolbarContent {
                 }
                 .labelStyle(.iconOnly)
                 .help("返回预览")
+            }
+            if library.showsPeople {
+                Button("返回全部照片", systemImage: "chevron.left") { library.browse(nil) }
+                    .help("返回全部照片")
+            } else if library.browsing && library.currentSource.isPeople && !showsFootprintMap {
+                Button("返回人物与宠物", systemImage: "chevron.left") { library.browsePeople() }
+                    .help("返回人物与宠物")
             }
             if showsLayoutPicker {
                 PhotoLayoutPicker(library: library)
@@ -475,7 +489,15 @@ struct BrowserToolbar: ToolbarContent {
                 ActivityStatus(activity: library.activity)
             }
             .sharedBackgroundVisibility(.visible)
+        } else if library.showsPeople {
+            ToolbarItemGroup(placement: .primaryAction) {
+                ActivityStatus(activity: library.activity)
+                if library.people.installed { PeopleToolbarMenu(library: library) }
+            }
         } else if library.mode != .creation && library.mode != .export {
+            if library.currentSource.isPeople && !showsFootprintMap && !library.comparing {
+                ToolbarItem(placement: .primaryAction) { PeopleToolbarMenu(library: library) }
+            }
             if showsPhotoEditing {
                 PhotoTransformTools(library: library)
                 ToolbarSpacer(.fixed, placement: .primaryAction)

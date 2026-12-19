@@ -42,7 +42,7 @@ extension Library {
                 self.allPhotos.append(contentsOf: addedAll)
                 self.mergePhotoLibraryStorage()
                 switch self.currentSource {
-                case .smartFolder, .collection:
+                case .smartFolder, .collection, .people:
                     self.refreshDerivedSources()
                 case .allPhotos, .localPhotos, .folder, .trash:
                     self.photos.append(contentsOf: added)
@@ -116,6 +116,16 @@ extension Library {
         showsFootprintMap = true
     }
 
+    var showsPeople: Bool { browsing && !showsFootprintMap && currentSource == .people(.overview) }
+
+    func browsePeople(_ album: PeopleAlbum = .overview) {
+        guard !busy, !exporting, !slideshowActive,
+              album == .overview || (people.publishedRevision == catalogRevision && people.snapshot.albums[album] != nil) else { return }
+        if !browsing { mode = .preview }
+        selectSource(.people(album))
+        if album != .overview { grid = true }
+    }
+
     func browseSmartFolder(_ id: SmartFolderID) {
         if id.isCustom, customSmartCategory(for: id) == nil { return }
         refreshDerivedSources(sync: false)
@@ -140,7 +150,7 @@ extension Library {
         case .folder(let url):
             sourceBeforeTrash = source
             workspace.active = url
-        case .allPhotos, .localPhotos, .photoLibrary, .smartFolder, .collection:
+        case .allPhotos, .localPhotos, .photoLibrary, .smartFolder, .collection, .people:
             sourceBeforeTrash = source
             workspace.active = nil
             if case .photoLibrary = source, includeICloudPhotos, photoLibraryStatus == .off {
@@ -150,7 +160,7 @@ extension Library {
         browsePosition.inBin = source == .trash
         currentSource = source
         inBin = source == .trash
-        guard !importing else {
+        guard !importing || source.isPeople else {
             if workspace.active != previousActive { scheduleWorkspaceSave() }
             return // The pending scan applies the latest scope.
         }
@@ -176,6 +186,9 @@ extension Library {
             return allPhotos.filter { storage.includes($0, root: root) }
         case .smartFolder(let id):
             return smartFolderSets[id] ?? []
+        case .people(let album):
+            guard people.publishedRevision == catalogRevision else { return [] }
+            return people.snapshot.albums[album] ?? []
         case .collection(let id):
             return collectionPhotosCache[id] ?? []
         case .trash:
@@ -199,7 +212,7 @@ extension Library {
         case .folder(let root):
             photos = allPhotos.filter { catalog.includes($0, root: root) }
             discarded = allDiscarded.filter { catalog.includes($0, root: root) }
-        case .smartFolder, .collection:
+        case .smartFolder, .collection, .people:
             photos = photos(for: currentSource)
             discarded = allDiscarded
         case .trash:

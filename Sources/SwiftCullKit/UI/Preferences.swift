@@ -13,7 +13,6 @@ struct Preferences: View {
     @AppStorage(ReviewAssistKeys.sensitivity) private var peakingSensitivity = PeakingSensitivity.medium.rawValue
     @AppStorage(ReviewAssistKeys.peakColor) private var peakingColor = PeakingColor.cyan.rawValue
     @ViewState private var error: String?
-    @ViewState private var confirmDownload = false
     @ViewState private var previewDocument: DocumentPreviewItem?
     @ViewState private var categoryDraft: CustomSmartCategoryDraft?
     @ViewState private var categoryToDelete: CustomSmartCategory?
@@ -27,6 +26,8 @@ struct Preferences: View {
         TabView {
             generalTab
                 .tabItem { Label("通用", systemImage: "gearshape") }
+            AIPreferencesView(library: library)
+                .tabItem { Label("AI", systemImage: "sparkles") }
             smartFolderTab
                 .tabItem { Label("智能文件夹", systemImage: "folder.badge.gearshape") }
             StorageOverview(library: library)
@@ -68,12 +69,6 @@ struct Preferences: View {
                 QuickLookDocumentView(url: document.url)
             }
             .frame(minWidth: 720, minHeight: 560)
-        }
-        .alert("下载 AI 语义搜索模型？", isPresented: $confirmDownload) {
-            Button("下载（约 \(library.semantic.downloadSizeText)）") { library.semantic.download() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("模型只需下载一次，保存在本机「应用程序支持」目录，之后完全离线运行。下载不会上传照片、图库记录或搜索内容。")
         }
         .alert("从备份恢复？", isPresented: Binding(
             get: { restoreCandidate != nil },
@@ -247,28 +242,6 @@ struct Preferences: View {
                         Text("删除不会跨应用执行：Lightroom 删除原片后需在 SwiftCull 重新读取，SwiftCull 删除只移入自己的回收站。")
                     }
                 }
-            }
-            Section {
-                Toggle("AI 语义搜索", isOn: Binding(
-                    get: { library.semantic.enabled },
-                    set: { value in
-                        if value {
-                            if library.semantic.hasInstalledFiles {
-                                library.semantic.enable()
-                            } else {
-                                confirmDownload = true
-                            }
-                        } else {
-                            library.semantic.disable()
-                        }
-                    }
-                ))
-                .disabled(semanticBusy)
-                semanticDownloadStatus
-            } header: {
-                Text("AI 语义搜索")
-            } footer: {
-                Text("使用 SigLIP 2 Base 多语言模型理解任意中文长句，与场景标签、OCR 文字、文件名、地址和日期匹配叠加使用。模型约 \(library.semantic.downloadSizeText)，仅在本机运行；模型移除与搜索索引请在「存储」页管理。")
             }
         }
         .formStyle(.grouped)
@@ -680,75 +653,6 @@ struct Preferences: View {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return build.isEmpty ? version : "\(version)（\(build)）"
-    }
-
-    private var semanticBusy: Bool {
-        switch library.semantic.state {
-        case .downloading, .preparing: true
-        default: false
-        }
-    }
-
-    private var installedSizeText: String {
-        library.semantic.installedBytes.formatted(.byteCount(style: .file))
-    }
-
-    @ViewBuilder
-    private var semanticDownloadStatus: some View {
-        switch library.semantic.state {
-        case .notInstalled:
-            HStack {
-                Text("模型尚未下载").foregroundStyle(.secondary)
-                Spacer()
-                Button("下载模型…") { confirmDownload = true }
-            }
-        case .downloading(let fraction):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("正在下载 SigLIP 2 模型")
-                    Spacer()
-                    Text("\(Int((fraction * 100).rounded()))%")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                ProgressView(value: min(max(fraction, 0), 1))
-                HStack {
-                    Text("共约 \(library.semantic.downloadSizeText)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("取消下载") { library.semantic.cancelDownload() }
-                }
-            }
-        case .preparing:
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("正在准备模型…").foregroundStyle(.secondary)
-                Spacer()
-                Button("取消") { library.semantic.cancelDownload() }
-            }
-        case .installed, .ready:
-            HStack {
-                Text(library.semantic.state == .ready
-                     ? "模型已下载并在本机运行"
-                     : "模型已下载")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(installedSizeText)
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                HStack {
-                    Spacer()
-                    if library.semantic.hasInstalledFiles {
-                        Button("重试") { library.semantic.enable() }
-                    } else {
-                        Button("重新下载…") { confirmDownload = true }
-                    }
-                }
-            }
-        }
     }
 
     private func externalRow(_ title: String, subtitle: String? = nil,

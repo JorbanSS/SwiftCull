@@ -163,7 +163,7 @@ final class SemanticModelDownloader: @unchecked Sendable {
 
     // MARK: - Network
 
-    private func download(_ url: URL,
+    func download(_ url: URL,
                           to destination: URL,
                           progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let operation = DownloadOperation(url: url, destination: destination, onProgress: progress)

@@ -201,7 +201,14 @@ final class Library {
     var storage = StorageIndex()
 
     /// Every imported photo/discarded photo across all folders, used by the analytics board.
-    var allPhotos: [Photo] = [] { didSet { catalogRevision &+= 1 } }
+    var allPhotos: [Photo] = [] {
+        didSet {
+            catalogRevision &+= 1
+            people.catalogChanged(self)
+        }
+    }
+
+    let people: PeopleLibrary
 
     @ObservationIgnored var catalogRevision = 0
 
@@ -749,7 +756,7 @@ final class Library {
     var currentResults: [Photo] { (filter.active || searchActive) ? filtered : source }
 
     var burstCollapseApplies: Bool {
-        collapseBursts && !inBin && !filter.active && !searchActive
+        collapseBursts && !inBin && !filter.active && !searchActive && !currentSource.isPeople
     }
 
     @ObservationIgnored var lastPosition = 0
@@ -773,6 +780,7 @@ final class Library {
         self.workspaceDatabase = WorkspaceDatabase(file: sessionFile)
         self.editStore = EditStore(session: sessionFile)
         let directory = sessionFile.deletingLastPathComponent()
+        people = PeopleLibrary(directory: directory)
         let database = CollectionDatabase(file: sessionFile)
         self.collectionDatabase = database
         self.collections = (try? database.load()) ?? []
@@ -850,6 +858,8 @@ final class Library {
             return active.lastPathComponent
         case .smartFolder(let id):
             return smartFolderTitle(id)
+        case .people(let album):
+            return people.snapshot.title(album)
         case .collection(let id):
             return collections.first { $0.id == id }?.name ?? "收藏夹"
         case .allPhotos, .trash:
