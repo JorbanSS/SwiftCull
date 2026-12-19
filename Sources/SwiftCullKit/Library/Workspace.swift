@@ -97,7 +97,15 @@ struct Workspace: Codable, Equatable, Sendable {
         if folders.isEmpty { positions = [:] }
     }
 
-    static let appDirectory = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "SwiftCull"
+    /// Directory name shared by the app and the CLI/MCP executables. Only an app bundle
+    /// may rename it; command-line binaries always resolve to the installed app's folder
+    /// so both processes read and write the same library.
+    static let appDirectory: String = {
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String,
+              !name.isEmpty else { return "SwiftCull" }
+        return name
+    }()
     static let supportDirectory = URL.applicationSupportDirectory.appending(path: appDirectory, directoryHint: .isDirectory)
     /// One durable application database for edits, workspace state and collections.
     static let file = supportDirectory.appending(path: "Edits.sqlite", directoryHint: .notDirectory)

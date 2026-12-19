@@ -17,6 +17,7 @@ SwiftCull 是一款面向 macOS 的本地照片筛选与整理工具，专注高
 - **整理与分类**：智能文件夹按常用、类别、拍摄与清理分组并可折叠；自定义类别支持包含词 / 排除词和图标；支持收藏夹、拖动或批量加入、从收藏夹移除；虚拟回收站支持原片留在原目录、撤销、批量恢复、移到系统回收站与「仅清理 RAW，保留 JPEG」；支持在访达中定位和外部编辑器打开（Photoshop、Lightroom、Photoshop Camera Raw 等）。
 - **看板与足迹**：全图库统计与后台增量分析；空间释放漏斗、色彩基因、光影时钟、焦段分布与演变、器材出片效率、镜头留存与出片率、拍摄节奏与年度热力图、地点足迹与国家 / 省份 / 城市统计；可生成并分享多种模板的复盘长图。
 - **Lightroom Classic 双向同步**：附带 Lightroom 插件，双向同步星级、旗标、颜色标签、地址、GPS 和海拔；可同步 Lightroom 目录中新增的文件夹；明确处理 Lightroom 删除、SwiftCull 移入回收站和彻底删除时的文件语义。
+- **命令行与 MCP**：与 macOS 应用共用同一套 Swift 核心，提供 `swiftcull` 命令行和 MCP Server（stdio），供终端 Agent 及 Claude Desktop、Cursor、Claude Code 等客户端调用；可读取图库状态、筛选与搜索照片、查看元数据和看板统计，也可写回评分、颜色标签、旗标、收藏夹和虚拟回收站（写入默认关闭）。
 - **本地优先与隐私**：照片解码、筛选、编辑、搜索和导出全部在本机完成；编辑、分类、收藏夹和浏览状态保存在本机 SQLite 并自动备份；不修改原片、不读写 XMP 侧车；缩略图 / 预览 / 搜索索引使用可清理缓存；可选模型按需下载并支持随时移除。
 - **macOS 体验**：统一窗口顶栏与页面标签、可调侧栏 / 信息栏 / 缩略图区域、紧凑窗口适配、浅色 / 深色 / 跟随系统外观、减少动态效果、完整键盘快捷键清单与可访问名称；支持在访达中显示、拖拽导入和完成提示。
 
@@ -28,6 +29,10 @@ SwiftCull 是一款面向 macOS 的本地照片筛选与整理工具，专注高
 ./Scripts/build.sh
 open dist/SwiftCull.app
 ```
+
+## 自动化接口
+
+`Scripts/build.sh` 产出 `dist/SwiftCull.app`，命令行工具随 App 一起分发（`Contents/Helpers/swiftcull`）。在 App 的「设置 → 自动化」中可以启用 MCP 服务、允许写入，并一键安装或卸载命令行工具（安装会创建 `/usr/local/bin/swiftcull` 符号链接）。`swiftcull` 以命令行直接调用工具（如 `swiftcull list_photos --json`），或以 `swiftcull mcp` 在标准输入输出上运行 MCP Server，工具定义同源。MCP 与写入默认关闭；设置页同时提供 Claude Desktop、Cursor、Claude Code 的配置片段、调用演示和全部工具列表。所有操作只改 `Edits.sqlite`，不修改原片，也不写 XMP 侧车。
 
 ## 文档
 

@@ -4,8 +4,27 @@ enum PhotoMetadata {
     private static var fm: FileManager { .default }
 
     static var executable: URL {
+        let environment = ProcessInfo.processInfo.environment
+        if let override = environment["SWIFTCULL_EXIFTOOL"], !override.isEmpty {
+            return URL(filePath: (override as NSString).expandingTildeInPath)
+        }
         if Bundle.main.bundleURL.pathExtension == "app" {
             return Bundle.main.bundleURL.appending(path: "Contents/Resources/ExifTool/exiftool")
+        }
+        // The CLI helper lives inside SwiftCull.app (Contents/Helpers/swiftcull) and may be
+        // started through a /usr/local/bin symlink, so resolve the real executable location.
+        let executableURL = (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments.first ?? ""))
+            .resolvingSymlinksInPath()
+        let directory = executableURL.deletingLastPathComponent()
+        let appCandidates = [
+            // Contents/Helpers/swiftcull or Contents/MacOS/SwiftCull → Contents/Resources
+            directory.deletingLastPathComponent().appending(path: "Resources/ExifTool/exiftool"),
+            directory.appending(path: "ExifTool/exiftool"),
+            // Legacy layout: dist/swiftcull next to dist/SwiftCull.app
+            directory.appending(path: "SwiftCull.app/Contents/Resources/ExifTool/exiftool")
+        ]
+        if let bundled = appCandidates.first(where: { fm.isReadableFile(atPath: $0.path) }) {
+            return bundled
         }
         return URL(filePath: fm.currentDirectoryPath).appending(path: ".build/vendor/Image-ExifTool-13.68/exiftool")
     }

@@ -18,6 +18,9 @@ final class MetadataCacheStore: @unchecked Sendable {
 
     func load() -> [String: MetadataRecord] {
         queue.sync {
+            // Read-only consumers (CLI/MCP) must not create a cache database on a fresh machine.
+            let file = root.appending(path: "metadata.sqlite", directoryHint: .notDirectory)
+            guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
             guard let db = open() else { return [:] }
             guard let query = prepare("SELECT path, record FROM metadata", in: db) else { return [:] }
             defer { sqlite3_finalize(query) }

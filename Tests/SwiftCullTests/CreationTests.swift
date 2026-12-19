@@ -1,7 +1,7 @@
 import AVFoundation
 import ImageIO
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 @Test func creationGeometryPreservesCoverage() throws {
     for count in [1, 2, 3, 8, 17, 65, 100, 240] {

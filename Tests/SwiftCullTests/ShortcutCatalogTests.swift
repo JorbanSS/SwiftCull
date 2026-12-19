@@ -1,5 +1,5 @@
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 @Test func shortcutCatalogCoversEveryMode() {
     let browse = ShortcutCatalog.groups(creating: false)

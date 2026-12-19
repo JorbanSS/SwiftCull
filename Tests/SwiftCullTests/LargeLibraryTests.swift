@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private func cachedRecord(_ fingerprint: FileFingerprint, rating: Int) -> MetadataRecord {
     MetadataRecord(fingerprint: fingerprint, rating: rating,

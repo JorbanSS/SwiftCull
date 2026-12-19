@@ -7,7 +7,7 @@ import CoreGraphics
 import CoreImage
 import ImageIO
 import MapKit
-@testable import SwiftCull
+@testable import SwiftCullKit
 
 private struct Fixture {
     var store: EditStore { EditStore(session: session) }

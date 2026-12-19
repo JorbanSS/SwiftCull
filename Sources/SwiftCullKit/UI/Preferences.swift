@@ -35,6 +35,8 @@ struct Preferences: View {
                 .tabItem { Label("缓存", systemImage: "internaldrive") }
             statsTab
                 .tabItem { Label("战果", systemImage: "trophy") }
+            AgentPreferencesView(supportDirectory: library.sessionFile.deletingLastPathComponent())
+                .tabItem { Label("自动化", systemImage: "terminal") }
             aboutTab
                 .tabItem { Label("关于", systemImage: "info.circle") }
         }

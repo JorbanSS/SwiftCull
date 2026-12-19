@@ -1,0 +1,3 @@
+import SwiftCullKit
+
+SwiftCullEntry.runApp()

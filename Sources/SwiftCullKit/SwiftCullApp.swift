@@ -1,6 +1,5 @@
 import SwiftUI
 
-@main
 struct SwiftCullApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ViewState private var library = Library()
