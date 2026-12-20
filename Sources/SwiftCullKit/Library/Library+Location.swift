@@ -318,7 +318,7 @@ extension Library {
         gpsTask?.cancel()
         if let progress = gpsProgress {
             gpsProgress = JobProgress(title: progress.title, done: progress.done,
-                                      total: progress.total, detail: "正在取消…")
+                                      total: progress.total, detail: "正在取消…", progressText: "正在取消…")
         }
     }
 

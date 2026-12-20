@@ -56,9 +56,12 @@ struct SwiftCullCommands: Commands {
                             .disabled(!studio.canRedo || library.exporting)
                     }
                 } else if !library.exporting && !library.editingExport && !library.slideshowActive {
-                    Button(library.inBin ? "恢复所选照片" : "撤销移入回收站", action: library.undoDiscard)
+                    Button("撤销", systemImage: "arrow.uturn.backward", action: library.undoBrowseAction)
                         .keyboardShortcut("z")
-                        .disabled(!library.canUndoDiscard || textFocus.isActive)
+                        .disabled(!library.canUndoBrowseAction || textFocus.isActive)
+                    Button("重做", systemImage: "arrow.uturn.forward", action: library.redoBrowseAction)
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .disabled(!library.canRedoBrowseAction || textFocus.isActive)
                     Button("撤销上次位置写入") {
                         library.undoGPXMatch()
                     }
@@ -131,9 +134,9 @@ struct SwiftCullCommands: Commands {
                                 .keyboardShortcut(.rightArrow, modifiers: []).disabled(!library.comparisonCanAdvance)
                             Button("退出对比", action: library.exitComparison).keyboardShortcut(.escape, modifiers: [])
                         } else {
-                            Button("上一张") { library.select(library.index - 1) }
+                            Button("上一张") { library.navigate(by: -1) }
                                 .keyboardShortcut(.leftArrow, modifiers: []).disabled(library.mode == .dashboard || library.index == 0)
-                            Button("下一张") { library.select(library.index + 1) }
+                            Button("下一张") { library.navigate(by: 1) }
                                 .keyboardShortcut(.rightArrow, modifiers: []).disabled(library.mode == .dashboard || library.index + 1 >= library.items.count)
                         }
                         Button("播放幻灯片…", systemImage: "play.rectangle") { library.requestSlideshow() }

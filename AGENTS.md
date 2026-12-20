@@ -8,7 +8,7 @@
 2. 必须重新打包应用：执行 `Scripts/build.sh`。
    - 输出位置固定为：`dist/SwiftCull.app`（仓库根目录下的 `dist/`，已在 `.gitignore` 中忽略）。
    - 打包脚本会执行 `Scripts/prepare.sh`、release 构建、复制 Markdown 文档、通过 `Scripts/stage-exiftool.sh` 裁剪打包 ExifTool、生成图标并 `codesign --verify --strict`。
-   - 打包完成后向用户报告产物路径：`dist/SwiftCull.app`。
+   - 每次构建完成后，必须在交付说明中明确报告 App 的绝对路径（`<仓库根目录>/dist/SwiftCull.app`）；构建 DMG 时也报告 DMG 的绝对路径。
 3. **不要在普通功能分支上修改版本号或 `CHANGELOG.md`**；只有当改动合并到 `main` 时，才需要递增 `Resources/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，并向 `CHANGELOG.md` 写入本次更新内容。
 
 ## 文档与打包约定
@@ -39,6 +39,13 @@
 ## 主窗口顶栏
 
 所有页面共用一条窗口顶栏，常驻全部页面 Tab，并在同一栏显示当前页面或正在编辑的作品名称、返回按钮（有上一级时）和当前页面的关键操作。窄窗口优先保留 Tab、名称、返回和主操作，把次要操作收进更多菜单。页面内容区不再重复放置标题栏或导航栏。
+
+- 返回按钮只在子页面出现。存在左侧栏开关时，返回按钮紧贴开关左侧，两者共用同一个工具栏分组；没有左侧栏开关时，返回按钮位于左侧操作区最右端，独立成组。
+
+## 后台任务状态
+
+- 后台任务统一使用 `BackgroundActivity` 和 `ActivityJobRow`（`JobStatus`）。每项第一行左侧显示任务标题，右侧显示实际进度（照片张数、文件数、大小、百分比或当前阶段）；第二行显示系统线性进度条，右侧排列可用的暂停、停止或取消功能按钮。未知总量时显示不确定进度。避免重复展示同一进度。
+- 顶栏统一提供后台任务入口，多个任务同时运行时逐项展示，并提供批量暂停和取消操作；按钮只对应任务实际支持的控制行为。其他页面的任务详情复用同一组件。
 
 ## 开发技能（Skills）
 

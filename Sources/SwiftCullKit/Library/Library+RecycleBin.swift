@@ -7,8 +7,9 @@ extension Library {
         discard(photo: photo, animate: animate)
     }
 
-    func discard(photo: Photo, animate: Bool = false) {
-        guard canDiscard(photo), !inBin else { return }
+    func discard(photo: Photo, animate: Bool = false, replaying: Bool = false) {
+        guard canDiscard(photo), !inBin, replaying == history.isReplaying else { return }
+        let before = historyPosition
         let slot = photos.indices.contains(index) && photos[index] == photo ? index : photos.firstIndex(of: photo)
         let allSlot = slot.flatMap { allPhotos.indices.contains($0) && allPhotos[$0] == photo ? $0 : nil }
             ?? allPhotos.firstIndex(of: photo)
@@ -42,9 +43,14 @@ extension Library {
         select(position, remember: false)
         if matching { updateMatches() }
         quickFinished = lastQuickPhoto && !items.isEmpty
+        recordStep(.discard, photo: photo, from: before)
         guard !drainingTrash else { return }
         drainingTrash = true
-        Task { await drainRemovals() }
+        let stepID = replayStepID
+        Task {
+            await drainRemovals()
+            historyWriteFinished(stepID, success: storage.kept[photo.id] == nil)
+        }
     }
 
     func discardTargets(_ targets: [Photo]) {
@@ -104,6 +110,7 @@ extension Library {
             } catch {
                 guard let photo = batch.first else { return }
                 rolledBack = true
+                if !history.isReplaying { history.reset() }
                 // Undo uncommitted removals in reverse so their original offsets remain valid.
                 for entry in removals.reversed() {
                     if let slot = entry.slot, slot <= photos.count {
@@ -221,8 +228,12 @@ extension Library {
         let batch = discarded.filter { requested.contains($0) }
         guard !batch.isEmpty else { return }
         exclusiveMove = true
+        let stepID = replayStepID
         Task {
-            defer { exclusiveMove = false }
+            defer {
+                exclusiveMove = false
+                historyWriteFinished(stepID, success: storage.kept[batch[0].id] != nil)
+            }
             let store = editStore, snapshot = storage
             let localBatch = batch.filter { !$0.isPhotoLibraryAsset }
             let libraryBatch = batch.filter(\.isPhotoLibraryAsset)

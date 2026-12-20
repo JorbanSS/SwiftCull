@@ -81,12 +81,14 @@ struct AnalyticsDashboard: View {
                         .frame(maxWidth: .infinity)
                 } else {
                     VStack(spacing: 10) {
-                        if library.analyticsProgress != nil {
-                            ProgressView().controlSize(.small)
+                        if let job = library.analyticsProgress {
+                            ActivityJobRow(activity: library.activity, kind: .analytics, job: job)
+                                .frame(maxWidth: 340)
+                        } else {
+                            Text("正在准备看板数据…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
                         }
-                        Text(library.analyticsProgress != nil ? "正在分析图库数据…" : "正在准备看板数据…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 320)
                 }

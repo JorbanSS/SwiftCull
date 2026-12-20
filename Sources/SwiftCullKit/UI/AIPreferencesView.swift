@@ -5,47 +5,76 @@ struct AIPreferencesView: View {
     @ViewState private var confirmDownload = false
     @ViewState private var confirmSemanticRemoval = false
     @ViewState private var confirmFaceRemoval = false
-    @ViewState private var removingSemantic = false
     private var people: PeopleLibrary { library.people }
+    private var semantic: SemanticSearchManager { library.semantic }
+
+    private var semanticInstalled: Bool {
+        semantic.installedBytes > 0 || semantic.state == .installed || semantic.state == .ready
+    }
+
+    private var semanticBusy: Bool {
+        library.activity.progress(for: .semanticModel) != nil
+    }
 
     var body: some View {
         Form {
             Section {
-                Toggle("AI 语义搜索", isOn: Binding(
-                    get: { library.semantic.enabled },
-                    set: { value in
-                        if value {
-                            if library.semantic.hasInstalledFiles {
-                                library.semantic.enable()
-                            } else {
-                                confirmDownload = true
-                            }
+                ModelInfoRow(name: "SigLIP 2 Base", size: semanticInstalled ? installedSizeText : "约 \(semantic.downloadSizeText)")
+                if let job = library.activity.progress(for: .semanticModel) {
+                    ActivityJobRow(activity: library.activity, kind: .semanticModel, job: job)
+                } else {
+                    ModelStatusRow(status: semanticInstalled ? "已下载" : "尚未下载") {
+                        if semanticInstalled {
+                            Button("移除模型…", role: .destructive) { confirmSemanticRemoval = true }
                         } else {
-                            library.semantic.disable()
+                            Button("下载模型…") { confirmDownload = true }
                         }
                     }
-                ))
-                .disabled(semanticBusy)
-                semanticDownloadStatus
-                    .disabled(removingSemantic)
-                if library.semantic.hasInstalledFiles && !semanticBusy {
-                    Button("移除模型…", role: .destructive) { confirmSemanticRemoval = true }
+                }
+                if semanticInstalled {
+                    Toggle("启用语义搜索", isOn: Binding(
+                        get: { semantic.enabled },
+                        set: { if $0 { semantic.enable() } else { semantic.disable() } }
+                    ))
+                    .disabled(semanticBusy)
+                }
+                if case .failed(let message) = semantic.state {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("AI 语义搜索")
             } footer: {
-                Text("使用 SigLIP 2 Base 多语言模型理解任意中文长句，与场景标签、OCR 文字、文件名、地址和日期匹配叠加使用。模型约 \(library.semantic.downloadSizeText)，仅在本机运行；搜索索引可在「存储」页清理。")
+                Text("理解自然语言搜索，与场景标签、OCR 文字、文件名、地址和日期匹配叠加使用。模型在本机运行，搜索索引可在「存储」页清理。")
             }
             Section {
-                peopleModelStatus
+                ModelInfoRow(name: "SFace", size: "约 18 MB")
+                if let job = library.activity.progress(for: .people) {
+                    ActivityJobRow(activity: library.activity, kind: .people, job: job)
+                } else {
+                    ModelStatusRow(status: people.installed ? "已下载" : "尚未下载") {
+                        if people.installed {
+                            Button("移除模型…", role: .destructive) { confirmFaceRemoval = true }
+                        } else {
+                            Button("下载模型") { people.download(library) }
+                                .disabled(people.state != .idle)
+                        }
+                    }
+                }
                 if people.installed {
-                    Button("移除模型并清除识别数据…", role: .destructive) { confirmFaceRemoval = true }
-                        .disabled(people.state != .idle && people.state != .scanning)
+                    LabeledContent("人物与宠物识别") {
+                        Button(people.paused ? "继续识别" : "识别新照片") { people.scan(library) }
+                            .disabled(people.state != .idle)
+                    }
+                }
+                if let error = people.error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("人物与宠物识别")
             } footer: {
-                Text("SFace 人脸模型约 18 MB，按需下载。猫狗使用系统视觉特征按外观分组。识别在本机完成；已包含 iCloud 照片时，系统可能下载预览图。")
+                Text("自动识别人脸，猫狗使用系统视觉特征按外观分组。识别在本机完成，已包含 iCloud 照片时，系统可能下载预览图。")
             }
             Section {
                 thresholdRow("人物与宠物相册", value: Binding(
@@ -70,18 +99,14 @@ struct AIPreferencesView: View {
         }
         .formStyle(.grouped)
         .alert("下载 AI 语义搜索模型？", isPresented: $confirmDownload) {
-            Button("下载（约 \(library.semantic.downloadSizeText)）") { library.semantic.download() }
+            Button("下载（约 \(semantic.downloadSizeText)）") { semantic.download() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("模型只需下载一次，保存在本机「应用程序支持」目录，之后完全离线运行。下载不会上传照片、图库记录或搜索内容。")
         }
         .alert("移除 AI 语义搜索模型？", isPresented: $confirmSemanticRemoval) {
             Button("移除", role: .destructive) {
-                removingSemantic = true
-                Task {
-                    await library.semantic.remove()
-                    removingSemantic = false
-                }
+                Task { await semantic.remove() }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -90,6 +115,10 @@ struct AIPreferencesView: View {
         .sheet(isPresented: $confirmFaceRemoval) {
             PeopleDialog(library: library, prompt: .clear)
         }
+    }
+
+    private var installedSizeText: String {
+        semantic.installedBytes.formatted(.byteCount(style: .file))
     }
 
     private func thresholdRow(_ title: String, value: Binding<Int>) -> some View {
@@ -105,99 +134,28 @@ struct AIPreferencesView: View {
             }
         }
     }
+}
 
-    @ViewBuilder
-    private var peopleModelStatus: some View {
-        if let job = library.activity.progress(for: .people) {
-            JobStatus(job: job)
-            if library.activity.canCancel(.people) {
-                Button(people.state == .downloading ? "取消下载" : "停止识别") {
-                    people.cancel(library)
-                }
-            }
-        } else if people.installed {
-            LabeledContent("模型状态", value: people.paused ? "已下载 · 识别已暂停" : "已下载")
-            Button(people.paused ? "继续识别" : "识别新照片") { people.scan(library) }
-                .disabled(people.state != .idle)
-        } else {
-            LabeledContent("模型状态", value: "尚未下载")
-            Button("下载并识别（18 MB）") { people.download(library) }
-                .disabled(people.state != .idle)
-        }
-        if let error = people.error {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.secondary)
+private struct ModelInfoRow: View {
+    let name: String
+    let size: String
+
+    var body: some View {
+        LabeledContent(name) {
+            Text(size).monospacedDigit().foregroundStyle(.secondary)
         }
     }
+}
 
-    private var semanticBusy: Bool {
-        if removingSemantic { return true }
-        switch library.semantic.state {
-        case .downloading, .preparing: return true
-        default: return false
+private struct ModelStatusRow<Action: View>: View {
+    let status: String
+    @ViewBuilder var action: () -> Action
+
+    var body: some View {
+        LabeledContent {
+            action()
+        } label: {
+            Text(status)
         }
     }
-
-    private var installedSizeText: String {
-        library.semantic.installedBytes.formatted(.byteCount(style: .file))
-    }
-
-    @ViewBuilder
-    private var semanticDownloadStatus: some View {
-        switch library.semantic.state {
-        case .notInstalled:
-            HStack {
-                Text("模型尚未下载").foregroundStyle(.secondary)
-                Spacer()
-                Button("下载模型…") { confirmDownload = true }
-            }
-        case .downloading(let fraction):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("正在下载 SigLIP 2 模型")
-                    Spacer()
-                    Text("\(Int((fraction * 100).rounded()))%")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                ProgressView(value: min(max(fraction, 0), 1))
-                HStack {
-                    Text("共约 \(library.semantic.downloadSizeText)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("取消下载") { library.semantic.cancelDownload() }
-                }
-            }
-        case .preparing:
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("正在准备模型…").foregroundStyle(.secondary)
-                Spacer()
-                Button("取消") { library.semantic.cancelDownload() }
-            }
-        case .installed, .ready:
-            HStack {
-                Text(library.semantic.state == .ready
-                     ? "模型已下载并在本机运行"
-                     : "模型已下载")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(installedSizeText)
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                HStack {
-                    Spacer()
-                    if library.semantic.hasInstalledFiles {
-                        Button("重试") { library.semantic.enable() }
-                    } else {
-                        Button("重新下载…") { confirmDownload = true }
-                    }
-                }
-            }
-        }
-    }
-
 }

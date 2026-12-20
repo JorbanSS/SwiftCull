@@ -3,6 +3,7 @@ import Foundation
 
 extension Library {
     func rebuild(keeping id: URL?, fallback: Int, replacingQuery: Bool = false) {
+        if replacingQuery { history.reset() }
         matchTask?.cancel()
         matchTask = nil
         refreshMatchesAfterPass = false
@@ -108,7 +109,8 @@ extension Library {
         schedulePositionSave()
     }
 
-    func select(_ position: Int, remember: Bool = true) {
+    func select(_ position: Int, remember: Bool = true, preserveBrowseUndo: Bool = false) {
+        let before = !preserveBrowseUndo && remember && !inBin && !selecting ? historyPosition : nil
         if quickFinished { quickFinished = false }
         if decision != nil { decision = nil }
         let visible = items
@@ -116,6 +118,9 @@ extension Library {
         let target = max(0, min(visible.count - 1, position))
         if index != target { index = target }
         let current = visible.indices.contains(index) ? visible[index] : nil
+        if let before, let current, previous != current.id || before.finished {
+            recordStep(.select, photo: current, from: before)
+        }
         if previous != current?.id, quickHintPhoto != nil { quickHintPhoto = nil }
         if !grid && !comparing && (browsing || mode == .export) {
             // The next card is already visible during a swipe. Decode its successor too.
@@ -129,6 +134,25 @@ extension Library {
         if browsing { activateQuickHintIfNeeded() }
     }
 
+    func navigate(by offset: Int) {
+        let target = index + offset
+        guard !slideshowActive, items.indices.contains(target), target != index else { return }
+        guard !history.isReplaying, !comparing else { return }
+        let before = historyPosition
+        select(target, preserveBrowseUndo: true)
+        if let selected { recordStep(offset < 0 ? .previous : .next, photo: selected, from: before) }
+    }
+
+    func keepCurrentPhoto() {
+        guard let selected else { return }
+        let before = historyPosition
+        decision = nil
+        if items.indices.contains(index + 1) {
+            select(index + 1, preserveBrowseUndo: true)
+        } else { quickFinished = true }
+        recordStep(.keep, photo: selected, from: before)
+    }
+
     /// A swipe may finish after navigation, a mode change or a failed file move.
     func commitQuickDecision(_ action: Decision, for photoID: URL) {
         guard quick, !grid, canMove, selected?.id == photoID else { return }
@@ -136,8 +160,7 @@ extension Library {
         case .discard:
             discard(animate: false)
         case .keep:
-            if items.indices.contains(index + 1) { select(index + 1) }
-            else { quickFinished = true }
+            keepCurrentPhoto()
         }
     }
 

@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension NSEvent {
+    var isCommandWheelZoom: Bool {
+        modifierFlags.contains(.command) && !hasPreciseScrollingDeltas && phase.isEmpty && momentumPhase.isEmpty
+    }
+}
+
 /// Translate the vertical wheel into horizontal movement without changing selection.
 struct PhotoWheel: NSViewRepresentable {
     var inspectorWidth: CGFloat = 0

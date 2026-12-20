@@ -17,6 +17,8 @@ struct ShortcutGroup: Identifiable {
 }
 
 enum ShortcutCatalog {
+    static let undo = ShortcutItem(title: "撤销", keys: "⌘Z")
+    static let redo = ShortcutItem(title: "重做", keys: "⇧⌘Z")
     static let previous = ShortcutItem(title: "上一张", keys: "←")
     static let next = ShortcutItem(title: "下一张", keys: "→")
     static let keep = ShortcutItem(title: "保留并查看下一张", keys: "空格")
@@ -83,8 +85,7 @@ enum ShortcutCatalog {
             copy,
             ShortcutItem(title: "导入文件夹…", keys: "⌘O"),
             ShortcutItem(title: "导出", keys: "⌘E"),
-            ShortcutItem(title: "撤销移入回收站", keys: "⌘Z"),
-            ShortcutItem(title: "恢复所选照片（回收站内）", keys: "⌘Z")
+            undo, redo
         ])
     ] + slideshow
 
@@ -95,8 +96,7 @@ enum ShortcutCatalog {
             ShortcutItem(title: "保存工程", keys: "⌘S")
         ]),
         ShortcutGroup(title: "编辑", items: [
-            ShortcutItem(title: "撤销", keys: "⌘Z"),
-            ShortcutItem(title: "重做", keys: "⇧⌘Z")
+            undo, redo
         ]),
         ShortcutGroup(title: "审片辅助", items: reviewAssist)
     ]

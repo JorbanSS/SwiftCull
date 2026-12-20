@@ -57,9 +57,8 @@ struct EmptyResults: View {
             Text("(check.title)已关闭").font(.headline)
             Button("开启(check.title)") { qualitySelection |= check.rawValue }
         } else if let progress = library.activity.progress(for: .quality) {
-            ProgressView(value: progress.fraction).progressViewStyle(.circular).controlSize(.small)
-            Text("正在检查照片质量…").font(.headline)
-            Text(progress.detail).font(.callout).foregroundStyle(.secondary)
+            ActivityJobRow(activity: library.activity, kind: .quality, job: progress)
+                .frame(maxWidth: 340)
         } else if library.qualityPaused {
             Text("质量检查已暂停").font(.headline)
             Button("继续检查") { library.resumeQualityScan() }

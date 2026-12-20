@@ -245,7 +245,8 @@ struct Stage: View {
                     let viewport = proxy.size
                     PhotoWheel { event, point in
                         if event.modifierFlags.contains(.command) {
-                            let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.008 : 0.12)
+                            guard event.isCommandWheelZoom else { return true }
+                            let delta = event.scrollingDeltaY * 0.12
                             zoom.magnify(from: zoom, anchor: point, center: center, magnification: exp(delta))
                         } else if event.hasPreciseScrollingDeltas {
                             if !zoom.isZoomed, let swipe {

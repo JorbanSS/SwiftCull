@@ -72,7 +72,7 @@ private struct FilmstripCell: View, Equatable {
         let tile = Thumbnail(photo: item, transform: transform, selected: selected,
                       cache: library.cache, index: i, selecting: selecting,
                       marked: marked,
-                      rating: rating,
+                      rating: rating, grid: grid,
                       burstCount: burstCount,
                       burstExpanded: burstExpanded,
                       onToggleBurst: burstGroupID.map { groupID in

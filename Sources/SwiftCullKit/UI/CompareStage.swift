@@ -106,7 +106,8 @@ struct CompareStage: View {
                     let viewport = paneSize
                     PhotoWheel { event, _ in
                         if event.modifierFlags.contains(.command) {
-                            let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.008 : 0.12)
+                            guard event.isCommandWheelZoom else { return true }
+                            let delta = event.scrollingDeltaY * 0.12
                             zoom.magnify(from: zoom, anchor: center, center: center, magnification: exp(delta))
                         } else if event.hasPreciseScrollingDeltas {
                             let delta = CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY)

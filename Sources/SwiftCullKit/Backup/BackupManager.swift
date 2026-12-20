@@ -168,8 +168,8 @@ final class BackupManager {
         let progress: @MainActor @Sendable (Int, Int) -> Void = { [weak self] done, total in
             guard let self else { return }
             self.statuses[folderPath] = .running(done: done, total: total)
-            self.activity.update(.backup, done: done, total: total, title: "备份到 iCloud",
-                                 detail: "\(folder.lastPathComponent) · \(done) / \(total)")
+            self.activity.update(.backup, done: done, total: total, title: "备份 \(folder.lastPathComponent)",
+                                 progressText: "\(done.formatted()) / \(total.formatted()) 个文件")
         }
         let outcome = await BackgroundTask.perform(priority: .utility) {
             await BackupEngine.run(folder: folder, destination: destination, manifest: manifest, progress: progress)
@@ -369,7 +369,7 @@ final class BackupManager {
         guard let root = destination else { return }
         let directory = self.directory
         let database = directory.appending(path: "Edits.sqlite", directoryHint: .notDirectory)
-        activity.begin(.backup, "备份应用数据")
+        activity.begin(.dataBackup, "备份应用数据")
         dataTask = Task { [weak self] in
             do {
                 _ = try await BackgroundTask.run(priority: .utility) {
@@ -385,7 +385,7 @@ final class BackupManager {
                 self.message = "无法备份应用数据。\n\(error.localizedDescription)"
             }
             self?.dataTask = nil
-            self?.activity.finish(.backup)
+            self?.activity.finish(.dataBackup)
         }
     }
 
@@ -399,7 +399,7 @@ final class BackupManager {
                 !DataBackup.isBackupToday(root: root)
             }
             if needed, !Task.isCancelled {
-                self?.activity.begin(.backup, "备份应用数据")
+                self?.activity.begin(.dataBackup, "备份应用数据")
                 do {
                     _ = try await BackgroundTask.run(priority: .utility) {
                         try DataBackup.backup(database: database, directory: directory, root: root)
@@ -408,12 +408,12 @@ final class BackupManager {
                     if let self {
                         BackupFolderIcon.apply(root: root)
                         self.dataSnapshots = list
-                        self.activity.finish(.backup)
+                        self.activity.finish(.dataBackup)
                     }
                 } catch {
                     if let self {
                         self.message = "无法备份应用数据。\n\(error.localizedDescription)"
-                        self.activity.finish(.backup)
+                        self.activity.finish(.dataBackup)
                     }
                 }
             }
@@ -434,6 +434,7 @@ final class BackupManager {
         dataTask?.cancel()
         dataTask = nil
         activity.finish(.backup)
+        activity.finish(.dataBackup)
     }
 
     // MARK: - Status helpers

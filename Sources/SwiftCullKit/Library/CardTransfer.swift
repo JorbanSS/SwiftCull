@@ -582,7 +582,9 @@ final class CardTransfer {
                                                  cardProgress: { completed, bytes in
                 let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - began)
                 let speed = Int64(Double(bytes) / elapsed).formatted(.byteCount(style: .file))
-                self.progress = JobProgress(title: title, done: completed, total: photos.count, detail: "\(speed)/秒")
+                let copiedSize = bytes.formatted(.byteCount(style: .file))
+                self.progress = JobProgress(title: title, done: completed, total: photos.count,
+                                            detail: "\(speed)/秒", progressText: "\(completed.formatted()) / \(photos.count.formatted()) 张 · \(copiedSize) · \(speed)/秒")
             })
             let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)
             if report.cancelled {
@@ -705,7 +707,9 @@ final class CardTransfer {
                 if Task.isCancelled { cancelled = true; break }
                 let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - began)
                 let speed = Int64(Double(copiedBytes) / elapsed).formatted(.byteCount(style: .file))
-                progress = JobProgress(title: title, done: offset + 1, total: entries.count, detail: "\(speed)/秒")
+                let copiedSize = copiedBytes.formatted(.byteCount(style: .file))
+                progress = JobProgress(title: title, done: offset + 1, total: entries.count,
+                                       detail: "\(speed)/秒", progressText: "\((offset + 1).formatted()) / \(entries.count.formatted()) 张 · \(copiedSize) · \(speed)/秒")
             }
             if Task.isCancelled { cancelled = true }
             let duration = max(0.001, ProcessInfo.processInfo.systemUptime - began)

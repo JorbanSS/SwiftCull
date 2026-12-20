@@ -17,18 +17,9 @@ struct ActivityStatus: View {
             .help(current.title + (current.detail.isEmpty ? "" : " " + current.detail))
             .accessibilityLabel("后台任务")
             .popover(isPresented: $details) {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(activity.snapshots) { snapshot in
-                        VStack(alignment: .leading, spacing: 8) {
-                            JobStatus(job: snapshot.progress)
-                            if activity.canCancel(snapshot.kind) {
-                                Button("取消\(snapshot.progress.title)") {
-                                    activity.cancel(snapshot.kind)
-                                }
-                            }
-                        }
-                    }
-                }.padding(16).frame(width: 300)
+                BackgroundActivityList(activity: activity)
+                    .padding(16)
+                    .frame(width: 340)
             }
         }
     }
@@ -124,17 +115,91 @@ struct MoreMenuContent: View {
     }
 }
 
-struct JobStatus: View {
-    let job: JobProgress
+struct BackgroundActivityList: View {
+    let activity: BackgroundActivity
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(job.title).font(.headline)
-                Spacer()
-                if job.total > 0 { Text("\(job.done) / \(job.total)").monospacedDigit() }
+        VStack(alignment: .leading, spacing: 12) {
+            if activity.snapshots.count > 4 {
+                ScrollView { rows }
+                    .frame(maxHeight: 320)
+            } else {
+                rows
             }
-            ProgressView(value: job.fraction).progressViewStyle(.linear)
-            if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundStyle(.secondary) }
+            if activity.snapshots.count > 1 {
+                HStack {
+                    Spacer()
+                    ForEach(BackgroundActivity.Control.allCases, id: \.self) { control in
+                        if activity.count(for: control) > 1 {
+                            Button("\(control.title)全部", systemImage: control.symbol) {
+                                activity.cancelAll(control)
+                            }
+                        }
+                    }
+                    if activity.count(for: .pause) > 0 && activity.count(for: .cancel) > 0 {
+                        Button("停止全部", systemImage: "stop.fill") {
+                            activity.cancelAll(.pause)
+                            activity.cancelAll(.cancel)
+                        }
+                    }
+                }
+                .controlSize(.small)
+            }
         }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(activity.snapshots) { snapshot in
+                ActivityJobRow(activity: activity, kind: snapshot.kind, job: snapshot.progress)
+                if snapshot.id != activity.snapshots.last?.id { Divider() }
+            }
+        }
+    }
+}
+
+struct ActivityJobRow: View {
+    let activity: BackgroundActivity
+    let kind: BackgroundActivity.Kind
+    let job: JobProgress
+
+    var body: some View {
+        JobStatus(job: job, progressText: job.displayProgress(unit: kind.countUnit)) {
+            if let control = activity.control(for: kind) {
+                Button("\(control.title)\(job.title)", systemImage: control.symbol) {
+                    activity.cancel(kind)
+                }
+                .labelStyle(.iconOnly)
+                .help("\(control.title)\(job.title)")
+            }
+        }
+    }
+}
+
+struct JobStatus<Actions: View>: View {
+    let job: JobProgress
+    let progressText: String
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(job.title).font(.headline).layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(progressText)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack(spacing: 8) {
+                ProgressView(value: job.fraction)
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel(job.title)
+                actions()
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .help(job.detail.isEmpty ? job.title : job.detail)
     }
 }

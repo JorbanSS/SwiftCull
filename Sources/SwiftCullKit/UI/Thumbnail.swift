@@ -10,6 +10,7 @@ struct Thumbnail: View {
     let selecting: Bool
     let marked: Bool
     let rating: Int
+    var grid = false
     var burstCount: Int = 0
     var burstExpanded = false
     var onToggleBurst: (() -> Void)? = nil
@@ -19,9 +20,16 @@ struct Thumbnail: View {
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
 
+    private var highlighted: Bool { selected || marked }
+
     private var background: Color {
         if let colorLabel {
-            return colorLabel.background(selected: selected || marked)
+            return colorLabel.background(selected: highlighted, grid: grid)
+        }
+        if !grid {
+            return highlighted
+                ? Color(.sRGB, red: 202/255, green: 203/255, blue: 203/255)
+                : Color(.sRGB, red: 157/255, green: 156/255, blue: 157/255)
         }
         return selected || marked
             ? Color(.sRGB, red: 202/255, green: 202/255, blue: 203/255)
@@ -58,6 +66,7 @@ struct Thumbnail: View {
                             Image(systemName: flag == .picked ? "flag.fill" : "flag.slash.fill")
                                 .font(.caption2.bold())
                                 .foregroundStyle(flag == .picked ? Color.green : Color.red)
+                                .opacity(grid || highlighted ? 1 : 157.0 / 203.0)
                                 .padding(3)
                                 .background(.black.opacity(0.72), in: .circle)
                                 .accessibilityLabel(flag.title)

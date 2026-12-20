@@ -102,10 +102,10 @@ struct CreationPage: View {
                 .overlay {
                     if studio.exportTask != nil || studio.loading {
                         VStack(spacing: 14) {
-                            if studio.loading { ProgressView("正在查找照片…") }
-                            else {
-                                ProgressView("正在导出作品…", value: studio.progress)
-                                Button("取消") { studio.exportTask?.cancel() }
+                            if studio.loading {
+                                JobStatus(job: JobProgress(title: "查找照片"), progressText: "进行中") { EmptyView() }
+                            } else if let job = library.activity.progress(for: .creationExport) {
+                                ActivityJobRow(activity: library.activity, kind: .creationExport, job: job)
                             }
                         }.padding(24).frame(width: 264).background(.regularMaterial, in: .rect(cornerRadius: 20))
                     }

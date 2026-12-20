@@ -92,7 +92,6 @@ final class CreationStudio {
     var ready = false
     var loading = false
     var issue: String?
-    var progress = 0.0
     var result: URL?
     var savedToPhotos = false
     var exportTask: Task<Void, Never>?
@@ -322,8 +321,10 @@ final class CreationStudio {
             url = file
         }
         playing = false
-        progress = 0; result = nil; savedToPhotos = false
+        result = nil; savedToPhotos = false
         library.exporting = true
+        library.activity.begin(.creationExport, "导出作品", total: 100, progressText: "0%")
+        library.activity.setCancelHandler(.creationExport) { [weak self] in self?.exportTask?.cancel() }
         let snapshot = project
         exportTask = Task {
             var sharing = false
@@ -331,15 +332,21 @@ final class CreationStudio {
                 if let temporary, !sharing { try? FileManager.default.removeItem(at: temporary) }
                 library.exporting = false
                 exportTask = nil
+                library.activity.finish(.creationExport)
+                library.activity.setCancelHandler(.creationExport, nil)
             }
             do {
                 if target == .photos { try await LivePhotoExport.requestAccess() }
                 try Task.checkCancellation()
                 if let temporary { try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false) }
                 if batch {
-                    try await CreationExport.writeVariants(snapshot, format: format, to: url) { self.progress = $0 }
+                    try await CreationExport.writeVariants(snapshot, format: format, to: url) {
+                        self.updateExportProgress($0, library: library)
+                    }
                 } else {
-                    try await CreationExport.write(snapshot, format: format, to: url) { self.progress = $0 }
+                    try await CreationExport.write(snapshot, format: format, to: url) {
+                        self.updateExportProgress($0, library: library)
+                    }
                 }
                 let pair = LivePhotoExport(folder: url, name: snapshot.kind.rawValue)
                 switch target {
@@ -358,5 +365,10 @@ final class CreationStudio {
                 }
             } catch is CancellationError {} catch { issue = error.localizedDescription }
         }
+    }
+
+    private func updateExportProgress(_ fraction: Double, library: Library) {
+        let percent = Int((min(1, max(0, fraction)) * 100).rounded())
+        library.activity.update(.creationExport, done: percent, progressText: "\(percent)%")
     }
 }

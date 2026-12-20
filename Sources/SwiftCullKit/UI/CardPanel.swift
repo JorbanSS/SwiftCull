@@ -69,14 +69,15 @@ struct CardPanel: View {
                 }
             }
             .disabled(card.copying || card.progress != nil)
-            if let job = card.progress { JobStatus(job: job) }
+            if let job = card.progress {
+                ActivityJobRow(activity: card.activity, kind: .card, job: job)
+            }
             if let result = card.result {
                 Text(result).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 if card.copying {
-                    Button("取消", action: card.stop)
                     Button("在后台继续") { dismiss() }.keyboardShortcut(.cancelAction)
                 } else {
                     Button("拷卡记录", systemImage: "clock.arrow.circlepath") { showHistory = true }

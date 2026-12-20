@@ -83,7 +83,7 @@ final class PeopleLibrary {
         error = nil
         library.activity.begin(.people, title, total: total)
         if state == .scanning && !paused || state == .downloading {
-            library.activity.setCancelHandler(.people) { [weak library] in
+            library.activity.setCancelHandler(.people, control: state == .scanning ? .pause : .cancel) { [weak library] in
                 if let library { library.people.cancel(library) }
             }
         }
@@ -93,14 +93,20 @@ final class PeopleLibrary {
     func download(_ library: Library) {
         guard state == .idle, !installed else { return }
         let token = begin(.downloading, library, title: "下载人脸识别模型", total: 100)
+        library.activity.update(.people, done: 0, progressText: "0% · 约 18 MB")
         job = Task { [model] in
             do {
                 try await BackgroundTask.run {
                     try await model.install { fraction in
                         Task { @MainActor in
-                            guard library.people.generation == token else { return }
-                            library.activity.update(.people, done: Int(fraction * 100),
-                                                    title: fraction >= 1 ? "准备人脸识别模型" : nil)
+                            guard library.people.generation == token,
+                                  let progress = library.activity.progress(for: .people), progress.total > 0 else { return }
+                            if fraction >= 1 {
+                                library.activity.begin(.people, "准备人脸识别模型")
+                            } else {
+                                let percent = Int((fraction * 100).rounded())
+                                library.activity.update(.people, done: percent, progressText: "\(percent)% · 约 18 MB")
+                            }
                         }
                     }
                 }

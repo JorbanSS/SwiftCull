@@ -61,8 +61,8 @@ struct ThumbnailViewport<Item: Identifiable, Cell: View>: View {
                 .frame(maxWidth: grid ? .infinity : nil)
                 .background {
                     PhotoWheel(inspectorWidth: inspectorWidth, folderWidth: folderWidth, strip: !grid, resizing: $resizing) { event, _ in
-                        guard event.modifierFlags.contains(.command) else { return false }
-                        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.005 : 0.09)
+                        guard event.isCommandWheelZoom else { return false }
+                        let delta = event.scrollingDeltaY * 0.09
                         if grid {
                             let base = wheelColumns ?? Double(columns)
                             let next = min(Double(ceiling), max(1, base * exp(-delta)))

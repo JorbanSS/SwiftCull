@@ -40,27 +40,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let editing = TextInputFocus.isEditing(window?.firstResponder)
         let modal = NSApp.modalWindow != nil || window?.attachedSheet != nil || window?.sheetParent != nil
         let slideshow = library?.slideshowActive == true
-        // AppKit assigns ⌘A to its own Select All before SwiftUI's photo menu.
+        // Route browser selection and undo before AppKit handles the standard shortcuts.
         // Keep text editing and sheets on the standard responder chain.
         if !editing, !modal, !slideshow, window?.identifier?.rawValue == Self.browserWindowID,
-           flags.intersection([.command, .control, .option, .shift]) == .command,
-           let library, !library.exporting, !library.editingExport, library.mode != .creation {
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "a" where library.canSelectAll:
-                if !event.isARepeat { library.beginSelection(all: true) }
-                return nil
-            case "z" where library.inBin:
-                if !event.isARepeat { library.undoDiscard() }
-                return nil
-            default: break
-            }
-        }
+           handleBrowserCommand(event) { return nil }
         guard !slideshow,
               let command = ReviewAssistShortcut.command(for: key, isTextInput: editing, isModal: modal) else {
             return event
         }
         ReviewAssistState.toggle(command)
         return nil
+    }
+
+    func handleBrowserCommand(_ event: NSEvent) -> Bool {
+        guard let library, !library.exporting, !library.editingExport, library.mode != .creation else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        case (" ", []) where library.quick && !library.grid && library.canMove:
+            if !event.isARepeat { library.requestDecision(.keep, animate: true) }
+        case ("a", .command) where library.canSelectAll:
+            if !event.isARepeat { library.beginSelection(all: true) }
+        case ("z", [.command, .shift]) where library.canRedoBrowseAction:
+            if !event.isARepeat { library.redoBrowseAction() }
+        case ("z", .command) where library.canUndoBrowseAction:
+            if !event.isARepeat { library.undoBrowseAction() }
+        default: return false
+        }
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

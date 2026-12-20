@@ -37,12 +37,11 @@ struct DuplicateFinderSheet: View {
     private var content: some View {
         if let job = library.duplicateProgress {
             VStack(alignment: .leading, spacing: 12) {
-                JobStatus(job: job)
+                ActivityJobRow(activity: library.activity, kind: .duplicates, job: job)
                 Text("先按文件大小筛出候选，再读取内容计算 SHA-256；文件较多时需要一些时间。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("取消检测", action: library.cancelDuplicateScan)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if let result = library.duplicateResult {

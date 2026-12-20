@@ -436,30 +436,41 @@ struct BrowserToolbar: ToolbarContent {
     }
 
     var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            if library.mode == .dashboard || library.mode == .creation {
+        if showsLayoutPicker {
+            ToolbarItemGroup(placement: .navigation) {
+                PhotoLayoutPicker(library: library)
+            }
+            if library.browsing {
+                ToolbarSpacer(.fixed, placement: .navigation)
+            }
+        }
+        if library.browsing {
+            ToolbarItemGroup(placement: .navigation) {
+                if !library.showsPeople && library.currentSource.isPeople && !showsFootprintMap {
+                    Button("返回人物与宠物", systemImage: "chevron.left") { library.browsePeople() }
+                        .help("返回人物与宠物")
+                }
+                Button("文件夹", systemImage: "sidebar.left") {
+                    withAnimation(sidebarAnimation) { showFolders.wrappedValue.toggle() }
+                }
+                .help("显示或隐藏文件夹侧栏")
+            }
+        } else if library.mode == .dashboard || library.mode == .creation {
+            ToolbarItem(placement: .navigation) {
                 Button("返回预览", systemImage: "chevron.left") {
                     library.mode = .preview
                 }
                 .labelStyle(.iconOnly)
                 .help("返回预览")
             }
-            if library.showsPeople {
-                Button("返回全部照片", systemImage: "chevron.left") { library.browse(nil) }
-                    .help("返回全部照片")
-            } else if library.browsing && library.currentSource.isPeople && !showsFootprintMap {
-                Button("返回人物与宠物", systemImage: "chevron.left") { library.browsePeople() }
-                    .help("返回人物与宠物")
+        }
+        if showsLayoutPicker && !library.inBin {
+            ToolbarItem(placement: .primaryAction) {
+                BrowseHistoryMenu(library: library)
             }
-            if showsLayoutPicker {
-                PhotoLayoutPicker(library: library)
-            }
-            if library.browsing {
-                Button("文件夹", systemImage: "sidebar.left") {
-                    withAnimation(sidebarAnimation) { showFolders.wrappedValue.toggle() }
-                }
-                .help("显示或隐藏文件夹侧栏")
-            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            ActivityStatus(activity: library.activity)
         }
         if library.mode == .creation {
             ToolbarItem(placement: .primaryAction) {
@@ -486,12 +497,10 @@ struct BrowserToolbar: ToolbarContent {
                 }
                 .disabled(library.slideshowActive)
                 .help("查看相机机身快门次数")
-                ActivityStatus(activity: library.activity)
             }
             .sharedBackgroundVisibility(.visible)
         } else if library.showsPeople {
             ToolbarItemGroup(placement: .primaryAction) {
-                ActivityStatus(activity: library.activity)
                 if library.people.installed { PeopleToolbarMenu(library: library) }
             }
         } else if library.mode != .creation && library.mode != .export {
@@ -531,14 +540,8 @@ struct BrowserToolbar: ToolbarContent {
             ToolbarItemGroup(placement: .primaryAction) {
                 if showsPhotoEditing { PhotoMarkingTools(library: library) }
                 if library.inBin {
-                    ActivityStatus(activity: library.activity)
                     BinRestoreToolbarButton(library: library)
                     BinDeleteToolbarButton(library: library)
-                } else if library.quick {
-                    ActivityStatus(activity: library.activity)
-                }
-                if !library.inBin && showsWorkspace && !library.quick {
-                    ActivityStatus(activity: library.activity)
                 }
             }
             .sharedBackgroundVisibility(.visible)

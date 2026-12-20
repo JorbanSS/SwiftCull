@@ -16,8 +16,9 @@ private struct Fixture {
     var session: URL { root.appending(path: ".state/Edits.sqlite") }
     var cardHistory: URL { root.appending(path: ".state/CardHistory.json") }
     var cacheRoot: URL { root.appending(path: ".cache", directoryHint: .isDirectory) }
-    @MainActor func library() -> Library {
-        Library(sessionFile: session, disk: DiskCache(root: cacheRoot), cardHistoryURL: cardHistory)
+    @MainActor func library(autoAdvanceAfterMark: Bool = false) -> Library {
+        Library(sessionFile: session, disk: DiskCache(root: cacheRoot), cardHistoryURL: cardHistory,
+                autoAdvanceAfterMark: autoAdvanceAfterMark)
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
@@ -1338,6 +1339,18 @@ private func settle(_ library: Library) async throws {
     }
 }
 
+@Test @MainActor func commandScrollZoomAcceptsOnlyDiscreteWheelEvents() throws {
+    func zooms(_ unit: CGScrollEventUnit, flags: CGEventFlags) throws -> Bool {
+        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: unit, wheelCount: 1,
+                                         wheel1: 5, wheel2: 0, wheel3: 0))
+        event.flags = flags
+        return try #require(NSEvent(cgEvent: event)).isCommandWheelZoom
+    }
+    #expect(try !zooms(.pixel, flags: .maskCommand))
+    #expect(try zooms(.line, flags: .maskCommand))
+    #expect(try !zooms(.line, flags: []))
+}
+
 @Test func stagePanAndWheelAnchor() {
     var zoom = StageZoom()
     let viewport = CGSize(width: 800, height: 600)
@@ -1831,6 +1844,165 @@ private func settle(_ library: Library) async throws {
     model.commitQuickDecision(.discard, for: original[2].id)
     #expect(!model.moving)
     #expect(model.items == [original[2], original[4], original[5]])
+}
+
+@Test @MainActor func undoRestoresKeepAndPreviousNextNavigation() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    for number in 0..<4 { _ = try fixture.jpeg("\(number).jpg") }
+    let library = fixture.library()
+    defer { library.finish() }
+    library.open(fixture.root, recursive: false)
+    try await settle(library)
+    let photos = library.items
+
+    let delegate = AppDelegate()
+    delegate.library = library
+    let undo = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                            timestamp: 0, windowNumber: 0, context: nil,
+                                            characters: "z", charactersIgnoringModifiers: "z",
+                                            isARepeat: false, keyCode: 6))
+    let menuChanged = Mutex(false)
+    withObservationTracking {
+        _ = library.canUndoBrowseAction
+        _ = library.undoBrowseActionTitle
+    } onChange: {
+        menuChanged.withLock { $0 = true }
+    }
+    // Drag and trackpad swipes commit without a preceding menu request.
+    library.commitQuickDecision(.keep, for: photos[0].id)
+    #expect(menuChanged.withLock { $0 })
+    #expect(library.canUndoBrowseAction)
+    #expect(delegate.handleBrowserCommand(undo))
+    #expect(library.selected == photos[0])
+    #expect(!library.canUndoBrowseAction)
+
+    library.select(3)
+    #expect(library.history.cursor == 1)
+    library.commitQuickDecision(.keep, for: photos[3].id)
+    #expect(library.quickFinished)
+    library.undoBrowseAction()
+    #expect(!library.quickFinished)
+    #expect(library.selected == photos[3])
+    library.undoBrowseAction()
+    #expect(library.selected == photos[0])
+    let space = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                             timestamp: 0, windowNumber: 0, context: nil, characters: " ",
+                                             charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+    #expect(delegate.handleBrowserCommand(space))
+    #expect(library.decision == .keep)
+    library.commitQuickDecision(.keep, for: photos[0].id)
+    #expect(library.selected == photos[1])
+    #expect(library.undoBrowseActionTitle == "撤销保留")
+    library.undoBrowseAction()
+    #expect(library.selected == photos[0])
+    #expect(library.decision == nil)
+    #expect(!library.canUndoBrowseAction)
+
+    library.navigate(by: 1)
+    #expect(library.selected == photos[1])
+    #expect(library.undoBrowseActionTitle == "撤销下一张")
+    library.navigate(by: 1)
+    #expect(library.selected == photos[2])
+    library.undoBrowseAction()
+    #expect(library.selected == photos[1])
+    library.undoBrowseAction()
+    #expect(library.selected == photos[0])
+
+    library.navigate(by: 1)
+    library.navigate(by: -1)
+    #expect(library.selected == photos[0])
+    #expect(library.undoBrowseActionTitle == "撤销上一张")
+    #expect(delegate.handleBrowserCommand(undo))
+    #expect(library.selected == photos[1])
+}
+
+@Test @MainActor func historyJumpsAcrossEditsAndTrashInBothDirections() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    for number in 0..<6 { _ = try fixture.jpeg("\(number).jpg") }
+    let library = fixture.library(autoAdvanceAfterMark: true)
+    defer { library.finish() }
+    library.open(fixture.root, recursive: false)
+    try await settle(library)
+    let photos = library.items
+    try #require(photos.count == 6)
+    library.commitQuickDecision(.keep, for: photos[0].id)
+    library.rate(4)
+    library.setFlag(.picked, for: library.flagTargets)
+    library.discard(animate: false)
+    library.navigate(by: 1)
+    try await settle(library)
+    #expect(library.selected == photos[5])
+    #expect(library.history.cursor == 5)
+    library.moveHistory(to: 0)
+    #expect(!library.canRedoBrowseAction && !library.canUndoBrowseAction)
+    library.moveHistory(to: 4)
+    try await settle(library)
+    #expect(library.history.cursor == 0)
+    #expect(library.items == photos)
+    #expect(library.selected == photos[0])
+    #expect(library.flags[photos[2].id] == nil)
+    #expect(library.ratings[photos[1].id] == 0)
+    #expect(!library.canUndoBrowseAction && library.canRedoBrowseAction)
+    library.moveHistory(to: 5)
+    try await settle(library)
+    #expect(library.history.cursor == 5)
+    #expect(library.selected == photos[5])
+    #expect(library.discarded == [photos[3]])
+    #expect(library.flags[photos[2].id] == .picked)
+    #expect(library.ratings[photos[1].id] == 4)
+    library.moveHistory(to: 2)
+    try await settle(library)
+    #expect(library.selected == photos[2])
+    #expect(library.flags[photos[2].id] == nil)
+    library.navigate(by: -1)
+    #expect(!library.canRedoBrowseAction)
+    #expect(library.history.steps.count == 3)
+}
+
+@Test @MainActor func historyLimitAndRedoShortcut() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    for number in 0..<2 { _ = try fixture.jpeg("\(number).jpg") }
+    let library = fixture.library()
+    defer { library.finish() }
+    library.open(fixture.root, recursive: false)
+    try await settle(library)
+    for i in 0..<101 { library.navigate(by: i.isMultiple(of: 2) ? 1 : -1) }
+    #expect(library.history.steps.count == 100)
+    library.moveHistory(to: 0)
+    #expect(library.index == 1)
+    let delegate = AppDelegate()
+    delegate.library = library
+    let redo = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                                            timestamp: 0, windowNumber: 0, context: nil, characters: "Z",
+                                            charactersIgnoringModifiers: "Z", isARepeat: false, keyCode: 6))
+    #expect(delegate.handleBrowserCommand(redo))
+    #expect(library.index == 0)
+    #expect(library.history.cursor == 1)
+    library.toggleBin()
+    #expect(!library.canUndoBrowseAction && !library.canRedoBrowseAction)
+}
+
+@Test @MainActor func ratingAndFlaggingAdvanceWhenPreferenceIsEnabled() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    for number in 0..<3 { _ = try fixture.jpeg("\(number).jpg") }
+    let library = fixture.library(autoAdvanceAfterMark: true)
+    defer { library.finish() }
+    library.open(fixture.root, recursive: false)
+    try await settle(library)
+    let photos = library.items
+
+    library.rate(4)
+    #expect(library.selected == photos[1])
+    library.setFlag(.picked, for: library.flagTargets)
+    #expect(library.selected == photos[2])
+
+    library.autoAdvanceAfterMark = false
+    library.rate(2)
+    #expect(library.selected == photos[2])
 }
 
 @Test @MainActor func quickRatingsAndRemovalKeepTheNextPhotoEditable() async throws {

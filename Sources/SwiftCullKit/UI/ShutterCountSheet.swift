@@ -16,6 +16,11 @@ struct ShutterCountSheet: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let job = library.activity.progress(for: .shutter) {
+                ActivityJobRow(activity: library.activity, kind: .shutter, job: job)
+                    .padding(16)
+                Divider()
+            }
             content
             Divider()
             footer
@@ -40,13 +45,6 @@ struct ShutterCountSheet: View {
             Spacer(minLength: 12)
             if busy {
                 ProgressView().controlSize(.small)
-            } else if library.shutterScanning && !library.shutterBodies.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("正在更新…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
             Button("分享", systemImage: "square.and.arrow.up") { beginShare() }
                 .disabled(library.shutterBodies.isEmpty || busy)
@@ -83,13 +81,7 @@ struct ShutterCountSheet: View {
     @ViewBuilder
     private var emptyContent: some View {
         if library.shutterScanning {
-            VStack(spacing: 10) {
-                ProgressView()
-                Text("正在读取相机快门次数…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Spacer(minLength: 0)
         } else if let error = library.shutterScanError {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle")

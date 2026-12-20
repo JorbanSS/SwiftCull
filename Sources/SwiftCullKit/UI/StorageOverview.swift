@@ -26,7 +26,6 @@ struct StorageOverview: View {
     @ViewState private var busy = false
     @ViewState private var error: String?
     @ViewState private var appFootprints: [String: Int64] = [:]
-    @ViewState private var confirmResetLedger = false
 
     private var actionsDisabled: Bool { busy || refreshing }
 
@@ -121,35 +120,6 @@ struct StorageOverview: View {
                 Text("已清理空间")
             }
 
-            Section {
-                if library.ledger.recentEntries.isEmpty {
-                    Text("还没有记录。在回收站将照片移到系统回收站，或导出压缩尺寸后，这里会自动记录。")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    ForEach(library.ledger.recentEntries.prefix(10)) { entry in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: entry.kind == .deletion ? "trash.slash" : "arrow.down.right.and.arrow.up.left")
-                                .foregroundStyle(entry.kind == .deletion ? .orange : .blue)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.kind == .deletion
-                                     ? "移到系统回收站 \(entry.count) 张 · 释放 \(entry.bytes.formatted(.byteCount(style: .file)))"
-                                     : "导出 \(entry.count) 张 · 节省 \(entry.bytes.formatted(.byteCount(style: .file)))")
-                                    .font(.callout)
-                                Text("\(entry.date.formatted(date: .abbreviated, time: .shortened))\(entry.location.isEmpty ? "" : " · \(entry.location)")")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-                Button("重置清理记录…", role: .destructive) { confirmResetLedger = true }
-            } header: {
-                Text("清理记录")
-            } footer: {
-                Text("会清零已清理空间、废片清理张数和导出压缩节省记录。账本保存在 Application Support/SwiftCull/StatsLedger.json。")
-            }
-
             if let error {
                 Section {
                     Text(error).font(.callout).foregroundStyle(.red)
@@ -163,12 +133,6 @@ struct StorageOverview: View {
         }
         .onChange(of: library.people.installed) { _, _ in
             Task { await refreshAll() }
-        }
-        .alert("重置清理记录？", isPresented: $confirmResetLedger) {
-            Button("重置", role: .destructive) { library.resetStatsLedger() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("会清零已清理空间、废片清理张数和导出压缩节省记录，无法撤销。已经删除的文件不受影响。")
         }
     }
 

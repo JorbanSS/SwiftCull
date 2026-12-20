@@ -18,8 +18,9 @@ struct PeopleView: View {
                     } else if people.paused {
                         Button("继续识别") { people.scan(library) }
                     } else if people.visibleSubjects.isEmpty && people.visibleGroups.isEmpty && snapshot.groups.isEmpty {
-                        if people.state != .idle {
-                            ProgressView(people.state == .removing ? "正在清除识别数据" : "正在整理相册")
+                        if let job = library.activity.progress(for: .people) {
+                            ActivityJobRow(activity: library.activity, kind: .people, job: job)
+                                .frame(maxWidth: 390)
                                 .frame(maxWidth: .infinity)
                         } else {
                             ContentUnavailableView("没有可显示的相册", systemImage: "person.2",
@@ -69,9 +70,8 @@ struct PeopleView: View {
             if library.includeICloudPhotos {
                 Text("识别 iCloud 照片时，系统可能会下载预览图。").foregroundStyle(.secondary)
             }
-            if people.state == .downloading {
-                ProgressView("正在准备识别模型")
-                Button("取消下载") { people.cancel(library) }
+            if let job = library.activity.progress(for: .people) {
+                ActivityJobRow(activity: library.activity, kind: .people, job: job)
             } else {
                 if let error = people.error { Text(error).foregroundStyle(.secondary) }
                 Button("下载并识别（18 MB）") { people.download(library) }.buttonStyle(.borderedProminent)

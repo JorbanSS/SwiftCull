@@ -190,6 +190,15 @@ struct Preferences: View {
                 Text("同一机身、镜头和焦距在短时间内连续拍摄且画面相近的照片会自动折叠成一组；重新计算会忽略旧缓存并按当前算法提取特征。移入 SwiftCull 回收站后，原片仍在原文件夹中，访达和其他应用仍可访问。只有确认移到系统回收站才会移动文件。")
             }
             Section {
+                Toggle("标星或标旗标后自动下一张", isOn: Binding(
+                    get: { library.autoAdvanceAfterMark },
+                    set: { library.autoAdvanceAfterMark = $0 }))
+            } header: {
+                Text("标记")
+            } footer: {
+                Text("为当前单张照片设置星级或旗标后自动选择下一张；批量编辑时不会跳转。")
+            }
+            Section {
                 Toggle("包含 iCloud 照片", isOn: Binding(
                     get: { library.includeICloudPhotos }, set: { library.includeICloudPhotos = $0 }))
                 if library.includeICloudPhotos {
@@ -530,9 +539,9 @@ struct Preferences: View {
                         library.backup.backupData()
                     }
                     .disabled(library.backup.destination == nil || library.backup.isWorking)
-                    if library.activity[.backup] != nil {
-                        ProgressView().controlSize(.small)
-                    }
+                }
+                if let job = library.activity.progress(for: .dataBackup) {
+                    ActivityJobRow(activity: library.activity, kind: .dataBackup, job: job)
                 }
                 if library.backup.dataSnapshots.isEmpty {
                     Text("还没有应用数据备份。").font(.caption).foregroundStyle(.secondary)

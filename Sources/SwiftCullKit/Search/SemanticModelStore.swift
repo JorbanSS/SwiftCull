@@ -349,6 +349,7 @@ final class SemanticSearchManager {
         case notInstalled
         case downloading(Double)
         case preparing
+        case removing
         case installed
         case ready
         case failed(String)
@@ -359,10 +360,13 @@ final class SemanticSearchManager {
     let manifest: SemanticModelManifest
     private let downloader: SemanticModelDownloader
     private let defaults: UserDefaults
-    private(set) var state: State
+    private(set) var state: State {
+        didSet { publishActivity() }
+    }
     private(set) var enabled: Bool
     private(set) var installedBytes: Int64
 
+    @ObservationIgnored private weak var activity: BackgroundActivity?
     @ObservationIgnored private var embedder: SemanticEmbedder?
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -379,6 +383,32 @@ final class SemanticSearchManager {
         let installed = downloader.installed(for: manifest) != nil
         self.state = installed ? .installed : .notInstalled
         self.installedBytes = installed ? downloader.usageBytes(for: manifest) : 0
+    }
+
+    func connectActivity(_ activity: BackgroundActivity) {
+        self.activity = activity
+        publishActivity()
+    }
+
+    private func publishActivity() {
+        guard let activity else { return }
+        switch state {
+        case .downloading(let fraction):
+            let percent = min(100, max(0, Int(fraction * 100)))
+            activity[.semanticModel] = JobProgress(title: "下载语义搜索模型", done: percent, total: 100,
+                                                   progressText: "\(percent)% · 约 \(downloadSizeText)")
+        case .preparing:
+            activity.begin(.semanticModel, "准备语义搜索模型")
+        case .removing:
+            activity.begin(.semanticModel, "移除语义搜索模型")
+        default:
+            activity.finish(.semanticModel)
+        }
+        if isDownloading || state == .preparing {
+            activity.setCancelHandler(.semanticModel) { [weak self] in self?.cancelDownload() }
+        } else {
+            activity.setCancelHandler(.semanticModel, nil)
+        }
     }
 
     var modelsDirectory: URL { downloader.modelsDir }
@@ -421,7 +451,7 @@ final class SemanticSearchManager {
 
     /// Turn on semantic search for an already installed model.
     func enable() {
-        guard !enabled else { return }
+        guard !enabled, state != .removing else { return }
         guard hasInstalledFiles else { return }
         enabled = true
         persistEnabled()
@@ -455,7 +485,7 @@ final class SemanticSearchManager {
     /// Start the one-time model download and enable semantic search when it becomes ready.
     func download() {
         switch state {
-        case .downloading, .preparing:
+        case .downloading, .preparing, .removing:
             return
         case .ready, .installed:
             if !enabled { enable() }
@@ -518,6 +548,7 @@ final class SemanticSearchManager {
     }
 
     func remove() async {
+        guard state != .removing else { return }
         generation &+= 1
         loadTask?.cancel()
         loadTask = nil
@@ -526,6 +557,7 @@ final class SemanticSearchManager {
         embedder = nil
         enabled = false
         persistEnabled()
+        state = .removing
         let manifest = self.manifest
         let downloader = self.downloader
         await BackgroundTask.perform(priority: .utility) {
@@ -537,7 +569,8 @@ final class SemanticSearchManager {
     }
 
     private func beginLoad(generation current: Int) async {
-        guard enabled, let installed = downloader.installed(for: manifest) else {
+        guard current == generation, enabled else { return }
+        guard let installed = downloader.installed(for: manifest) else {
             state = hasInstalledFiles ? .installed : .notInstalled
             return
         }

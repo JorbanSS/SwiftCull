@@ -1,6 +1,10 @@
 import AppKit
 import Foundation
 
+enum PhotoEditPreferences {
+    static let autoAdvanceAfterMarkKey = "autoAdvanceAfterMark"
+}
+
 extension Library {
     func transform(for photo: Photo) -> PhotoTransform {
         workspace.transforms?[photo.id.path] ?? PhotoTransform()
@@ -21,12 +25,30 @@ extension Library {
 
     func rate(_ stars: Int) {
         guard canEditSelection else { return }
-        enqueueRatings(stars, for: editTargets)
+        applyRating(stars, to: editTargets)
     }
 
     func rate(_ stars: Int, for photo: Photo) {
         guard canRate(photo) else { return }
-        enqueueRatings(stars, for: [photo])
+        applyRating(stars, to: [photo])
+    }
+
+    private func applyRating(_ stars: Int, to targets: [Photo]) {
+        guard !history.isReplaying, (0...5).contains(stars), let photo = targets.first else { return }
+        let before = historyPosition
+        let old = pending[photo.id] ?? ratings[photo.id] ?? 0
+        enqueueRatings(stars, for: targets)
+        advanceAfterMarking(targets)
+        if targets.count == 1, pending[photo.id] == stars {
+            recordStep(.rating(old, stars), photo: photo, from: before)
+        } else { history.reset() }
+    }
+
+    func advanceAfterMarking(_ targets: [Photo]) {
+        guard autoAdvanceAfterMark, !selecting, !grid, !comparing, !inBin, !slideshowActive,
+              mode != .dashboard, !showsFootprintMap,
+              targets.count == 1, targets.first?.id == selected?.id else { return }
+        if items.indices.contains(index + 1) { select(index + 1, preserveBrowseUndo: true) }
     }
 
     func nextEdits<Change>(_ changes: inout [URL: Change]) -> [(photo: Photo, change: Change)] {
@@ -44,7 +66,9 @@ extension Library {
         refreshRatingFolders(for: targets)
         if filter.rating != nil || searchActive { updateMatches() }
         guard writer == nil else { return }
+        let stepID = replayStepID
         writer = Task {
+            var success = true
             while !pending.isEmpty {
                 let batch = nextEdits(&pending)
                 let store = editStore
@@ -71,11 +95,14 @@ extension Library {
                 }
                 analyticsDirty = true
                 if rolledBack {
+                    success = false
+                    if stepID == nil { history.reset() }
                     refreshRatingFolders(for: batch.map(\.photo))
                     if filter.rating != nil || searchActive { updateMatches() }
                 }
             }
             writer = nil
+            historyWriteFinished(stepID, success: success)
         }
     }
 
@@ -143,7 +170,10 @@ extension Library {
         }
     }
 
-    func setFlag(_ flag: PhotoFlag, for targets: [Photo]) {
+    func setFlag(_ flag: PhotoFlag, for targets: [Photo], replaying: Bool = false) {
+        guard replaying == history.isReplaying, let first = targets.first else { return }
+        let before = historyPosition
+        let old = flags[first.id] ?? .unflagged
         guard !inBin, !exclusiveMove, !addressWriting, !dateTimeWriting, !importing, !exporting else { return }
         var changed: [Photo] = []
         for photo in targets where !removingIDs.contains(photo.id) && storage.kept[photo.id] != nil {
@@ -155,8 +185,15 @@ extension Library {
         }
         guard !changed.isEmpty else { return }
         refreshFlagFolders(for: changed)
+        if !replaying {
+            advanceAfterMarking(changed)
+            if targets.count == 1 { recordStep(.flag(old, flag), photo: first, from: before) }
+            else { history.reset() }
+        }
         guard flagWriter == nil else { return }
+        let stepID = replayStepID
         flagWriter = Task {
+            var success = true
             while !pendingFlags.isEmpty {
                 let batch = nextEdits(&pendingFlags)
                 let store = editStore
@@ -168,6 +205,8 @@ extension Library {
                     let (item, change) = entry
                     let url = item.id
                     if let message = failures[i] {
+                        success = false
+                        if stepID == nil { history.reset() }
                         if pendingFlags[url]?.id == change.id { flags[url] = change.committed }
                         refreshDerivedSources()
                         issue = "\(item.name) 旗标写入失败。\n\(message)"
@@ -179,6 +218,7 @@ extension Library {
                 }
             }
             flagWriter = nil
+            historyWriteFinished(stepID, success: success)
         }
     }
 }

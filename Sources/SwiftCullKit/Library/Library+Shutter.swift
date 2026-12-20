@@ -121,14 +121,17 @@ extension Library {
             saveShutterSnapshot([], skipped: 0)
             shutterScanning = false
             shutterScanTask = nil
+            activity.finish(.shutter)
             return
         }
         shutterScanning = true
+        activity.begin(.shutter, "读取相机快门次数")
         shutterScanTask = Task { [weak self] in
             defer {
                 if let self, generation == self.shutterScanGeneration {
                     self.shutterScanning = false
                     self.shutterScanTask = nil
+                    self.activity.finish(.shutter)
                 }
             }
             guard let self else { return }
@@ -164,6 +167,8 @@ extension Library {
                 requests.append(ShutterCountStore.Request(target: group.photo.rawSource ?? group.photo.preview,
                                                           preview: group.photo.preview))
             }
+            let alreadyRead = groups.count - requests.count
+            self.activity.update(.shutter, done: alreadyRead, total: groups.count)
             if !requests.isEmpty {
                 do {
                     for start in stride(from: 0, to: requests.count, by: 96) {
@@ -174,6 +179,7 @@ extension Library {
                         }
                         guard !Task.isCancelled, generation == self.shutterScanGeneration else { return }
                         self.absorbShutter(outcome, requests: chunk)
+                        self.activity.update(.shutter, done: alreadyRead + start + chunk.count)
                         for request in chunk {
                             if let reading = outcome.readings[request.preview] {
                                 readings[request.preview] = reading
@@ -225,5 +231,6 @@ extension Library {
         shutterScanTask?.cancel()
         shutterScanTask = nil
         shutterScanning = false
+        activity.finish(.shutter)
     }
 }

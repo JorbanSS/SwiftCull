@@ -118,7 +118,7 @@ extension Library {
             qualityFindings[url] = findings.isEmpty ? nil : findings
             changed = true
         }
-        activity.update(.quality, done: done, total: total, detail: "已检查 \(done) / \(total) 张本地照片")
+        activity.update(.quality, done: done, total: total, detail: "本地照片", progressText: "\(done.formatted()) / \(total.formatted()) 张")
         if changed { refreshSmartFolderSets() }
     }
 

@@ -58,10 +58,15 @@ struct ExportSheet: View {
             if let report {
                 result(report).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if library.exporting {
-                ProgressView(value: Double(done), total: Double(max(1, total))) {
-                    Text(isShare ? "正在准备分享 \(done) / \(total) 张" : "正在导出 \(done) / \(total) 张")
-                        .monospacedDigit()
-                }.frame(maxWidth: 420).frame(maxWidth: .infinity, maxHeight: .infinity)
+                JobStatus(job: JobProgress(title: isShare ? "准备分享" : "导出照片", done: done, total: total),
+                          progressText: "\(done.formatted()) / \(total.formatted()) 张") {
+                    Button("停止导出", systemImage: "stop.fill") { job?.cancel() }
+                        .labelStyle(.iconOnly)
+                        .help("停止导出")
+                        .keyboardShortcut(.cancelAction)
+                }
+                .frame(maxWidth: 420)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 editor
             }
@@ -307,9 +312,7 @@ struct ExportSheet: View {
                     Button("打开输出文件夹") { NSWorkspace.shared.open(destination) }
                 }
                 Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
-            } else if library.exporting {
-                Button("停止导出") { job?.cancel() }.keyboardShortcut(.cancelAction)
-            } else {
+            } else if !library.exporting {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("分享…", systemImage: "square.and.arrow.up", action: startShare)
                     .help("按当前设置分享").disabled(!canExport)

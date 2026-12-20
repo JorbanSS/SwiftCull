@@ -284,7 +284,7 @@ struct FolderList: View {
                     ForEach(ids) { id in
                         SmartFolderGroupRow(library: library, id: id)
                     }
-                    .transition(.opacity)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         }

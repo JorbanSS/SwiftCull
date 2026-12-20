@@ -97,7 +97,9 @@ final class Library {
     @ObservationIgnored static let pinnedSidebarKey = "sidebarPinnedItems"
 
     /// Unified source of truth for the sidebar, preview, quick filter, export, dashboard and creation.
-    var currentSource: PhotoSource = .allPhotos
+    var currentSource: PhotoSource = .allPhotos {
+        didSet { if oldValue != currentSource { history.reset() } }
+    }
 
     @ObservationIgnored let photoLibrary: any PhotoLibraryProviding
 
@@ -501,6 +503,13 @@ final class Library {
 
     var browsing: Bool { mode == .preview || mode == .quick }
 
+    var autoAdvanceAfterMark = true {
+        didSet {
+            guard oldValue != autoAdvanceAfterMark else { return }
+            UserDefaults.standard.set(autoAdvanceAfterMark, forKey: PhotoEditPreferences.autoAdvanceAfterMarkKey)
+        }
+    }
+
     var previewGrid = false
 
     var exportGrid = true
@@ -551,7 +560,9 @@ final class Library {
 
     var quick: Bool { browsing && !inBin }
 
-    enum Decision { case discard, keep }
+    enum Decision: Equatable, Sendable { case discard, keep }
+
+    var history = BrowseHistory()
 
     var quickFinished = false
 
@@ -579,7 +590,7 @@ final class Library {
         } else if action == .discard {
             discard(animate: false)
         } else if action == .keep, items.indices.contains(index + 1) {
-            select(index + 1)
+            keepCurrentPhoto()
         }
     }
 
@@ -786,8 +797,11 @@ final class Library {
          indexStore: SearchIndexStore = SearchIndexStore(),
          semantic: SemanticSearchManager = SemanticSearchManager(),
          cardHistoryURL: URL = CardHistoryStore.file,
-         photoLibrary: any PhotoLibraryProviding = SystemPhotoLibraryProvider.shared) {
+         photoLibrary: any PhotoLibraryProviding = SystemPhotoLibraryProvider.shared,
+         autoAdvanceAfterMark: Bool? = nil) {
         self.photoLibrary = photoLibrary
+        self.autoAdvanceAfterMark = autoAdvanceAfterMark
+            ?? (UserDefaults.standard.object(forKey: PhotoEditPreferences.autoAdvanceAfterMarkKey) as? Bool ?? true)
         self.sessionFile = sessionFile
         self.photoLibraryCatalog = PhotoLibraryCatalogStore(
             file: sessionFile.deletingLastPathComponent().appending(path: "PhotoLibraryCatalog.plist"))
@@ -844,11 +858,13 @@ final class Library {
             self.shutterBodies = ShutterBody.merged(snapshot.bodies)
             self.shutterSkippedCount = snapshot.skippedCount
         }
-        activity.setCancelHandler(.quality) { [weak self] in self?.pauseQualityScan() }
+        activity.setCancelHandler(.quality, control: .pause) { [weak self] in self?.pauseQualityScan() }
+        semantic.connectActivity(activity)
         activity.setCancelHandler(.gps) { [weak self] in self?.cancelGPXWrite() }
         activity.setCancelHandler(.card) { [weak self] in self?.card.stop() }
         activity.setCancelHandler(.duplicates) { [weak self] in self?.cancelDuplicateScan() }
         activity.setCancelHandler(.backup) { [weak self] in self?.backup.cancel() }
+        activity.setCancelHandler(.shutter) { [weak self] in self?.cancelShutterScan() }
         if let data = UserDefaults.standard.data(forKey: Self.pinnedSidebarKey),
            let pins = try? JSONDecoder().decode([SidebarPin].self, from: data) {
             pinnedSidebar = pins
@@ -939,7 +955,7 @@ final class Library {
     var canImport: Bool { !busy && !exporting && !slideshowActive }
 
     var canMove: Bool {
-        guard !comparing, mode != .dashboard, !showsFootprintMap, !slideshowActive, !quickFinished,
+        guard !history.isReplaying, !comparing, mode != .dashboard, !showsFootprintMap, !slideshowActive, !quickFinished,
               let selected else { return false }
         return canDiscard(selected)
     }
