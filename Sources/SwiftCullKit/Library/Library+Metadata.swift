@@ -61,7 +61,7 @@ extension Library {
             var coordinatesChanged = false
             defer {
                 if !Task.isCancelled {
-                    refreshOptions()
+                    deferOptionsRefresh()
                     readingRatings = false
                     metadataProgress = nil
                     finishImportReads()

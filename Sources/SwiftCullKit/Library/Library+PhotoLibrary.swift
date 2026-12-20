@@ -1,6 +1,130 @@
 import AppKit
 import Foundation
 
+private struct PhotoLibraryUpdate: Sendable {
+    let assetsByIdentifier: [String: PhotoLibraryAsset]
+    let kept: [Photo]
+    let discarded: [Photo]
+    let captures: [URL: PhotoFilter.Capture]
+    let coordinates: [URL: PhotoCoordinate]
+    let sizes: [URL: Int64]
+    let changedPhotos: [Photo]
+    let removedIdentifiers: Set<String>
+    let forgottenPhotos: [Photo]
+    let membershipChanged: Bool
+    let mapChanged: Bool
+    let storageRemovals: [(photo: Photo, discarded: Bool)]
+    let storageUpserts: [(photo: Photo, bytes: Int64, discarded: Bool)]
+    let storageResizes: [(photo: Photo, bytes: Int64)]
+
+    var hasChanges: Bool {
+        !changedPhotos.isEmpty || !removedIdentifiers.isEmpty || membershipChanged
+            || !storageRemovals.isEmpty || !storageUpserts.isEmpty || !storageResizes.isEmpty
+    }
+}
+
+private enum PhotoLibraryUpdateBuilder {
+    @concurrent
+    static func build(assets: [PhotoLibraryAsset], trashIndex: EditStore.TrashIndex,
+                      oldMap: [String: PhotoLibraryAsset], oldKept: [Photo],
+                      oldDiscarded: [Photo]) async -> PhotoLibraryUpdate {
+        var newMap: [String: PhotoLibraryAsset] = [:]
+        newMap.reserveCapacity(assets.count)
+        var kept: [Photo] = []
+        var discarded: [(order: Int64, photo: Photo)] = []
+        var captures: [URL: PhotoFilter.Capture] = [:]
+        var coordinates: [URL: PhotoCoordinate] = [:]
+        var sizes: [URL: Int64] = [:]
+        kept.reserveCapacity(assets.count)
+        captures.reserveCapacity(assets.count)
+        coordinates.reserveCapacity(assets.count)
+        sizes.reserveCapacity(assets.count)
+
+        for (index, asset) in assets.enumerated() {
+            if index.isMultiple(of: 256), Task.isCancelled { break }
+            newMap[asset.identifier] = asset
+            let photo = asset.photo
+            if let entry = trashIndex[TrashMark.path(photo.id)] {
+                discarded.append((entry.order, photo))
+            } else {
+                kept.append(photo)
+            }
+            captures[photo.id] = asset.capture
+            if let latitude = asset.latitude, let longitude = asset.longitude,
+               let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
+                coordinates[photo.id] = coordinate
+            }
+            sizes[photo.id] = asset.estimatedBytes
+        }
+        discarded.sort { $0.order > $1.order }
+        let newDiscarded = discarded.map(\.photo)
+        let membershipChanged = oldKept.map(\.id) != kept.map(\.id)
+            || oldDiscarded.map(\.id) != newDiscarded.map(\.id)
+        var mapChanged = membershipChanged
+        var changedPhotos: [Photo] = []
+        for asset in assets {
+            if Task.isCancelled { break }
+            guard let old = oldMap[asset.identifier] else {
+                changedPhotos.append(asset.photo)
+                mapChanged = true
+                continue
+            }
+            let changed = old.photo.id != asset.photo.id
+                || old.filename != asset.filename
+                || old.creationDate != asset.creationDate
+                || old.modificationDate != asset.modificationDate
+                || old.latitude != asset.latitude
+                || old.longitude != asset.longitude
+                || old.pixelWidth != asset.pixelWidth
+                || old.pixelHeight != asset.pixelHeight
+                || old.burstIdentifier != asset.burstIdentifier
+            if changed {
+                changedPhotos.append(asset.photo)
+                mapChanged = true
+            }
+        }
+        let removedIdentifiers = Set(oldMap.keys.filter { newMap[$0] == nil })
+        if !removedIdentifiers.isEmpty { mapChanged = true }
+        var forgottenPhotos = oldMap.compactMap { entry -> Photo? in
+            guard let updated = newMap[entry.key], entry.value.photo.id != updated.photo.id else { return nil }
+            return entry.value.photo
+        }
+        forgottenPhotos.append(contentsOf: removedIdentifiers.compactMap { oldMap[$0]?.photo })
+        let oldDiscardedIDs = Set(oldDiscarded.map(\.id))
+        let newDiscardedIDs = Set(newDiscarded.map(\.id))
+        var storageRemovals: [(photo: Photo, discarded: Bool)] = []
+        var storageUpserts: [(photo: Photo, bytes: Int64, discarded: Bool)] = []
+        var storageResizes: [(photo: Photo, bytes: Int64)] = []
+        for (identifier, old) in oldMap {
+            guard let updated = newMap[identifier] else {
+                storageRemovals.append((old.photo, oldDiscardedIDs.contains(old.photo.id)))
+                continue
+            }
+            let oldID = old.photo.id
+            let newID = updated.photo.id
+            let wasDiscarded = oldDiscardedIDs.contains(oldID)
+            let isDiscarded = newDiscardedIDs.contains(newID)
+            if oldID != newID || wasDiscarded != isDiscarded {
+                storageRemovals.append((old.photo, wasDiscarded))
+                storageUpserts.append((updated.photo, updated.estimatedBytes, isDiscarded))
+            } else if old.estimatedBytes != updated.estimatedBytes {
+                storageResizes.append((updated.photo, updated.estimatedBytes))
+            }
+        }
+        for (identifier, updated) in newMap where oldMap[identifier] == nil {
+            storageUpserts.append((updated.photo, updated.estimatedBytes,
+                                   newDiscardedIDs.contains(updated.photo.id)))
+        }
+        return PhotoLibraryUpdate(assetsByIdentifier: newMap, kept: kept, discarded: newDiscarded,
+                                  captures: captures, coordinates: coordinates, sizes: sizes,
+                                  changedPhotos: changedPhotos, removedIdentifiers: removedIdentifiers,
+                                  forgottenPhotos: forgottenPhotos,
+                                  membershipChanged: membershipChanged, mapChanged: mapChanged,
+                                  storageRemovals: storageRemovals, storageUpserts: storageUpserts,
+                                  storageResizes: storageResizes)
+    }
+}
+
 enum PhotoLibraryStatus: Equatable, Sendable {
     case off
     case loading
@@ -54,9 +178,12 @@ extension Library {
                         let trashIndex = try await BackgroundTask.run(priority: .utility) {
                             try store.trashIndex()
                         }
+                        let update = await PhotoLibraryUpdateBuilder.build(
+                            assets: assets, trashIndex: trashIndex,
+                            oldMap: self.photoLibraryAssetMap, oldKept: self.photoLibraryPhotos,
+                            oldDiscarded: self.photoLibraryDiscarded)
                         guard !Task.isCancelled, generation == self.photoLibraryGeneration else { return }
-                        self.publishPhotoLibrary(assets: assets, trashIndex: trashIndex,
-                                                 libraryID: libraryID, generation: generation)
+                        self.publishPhotoLibrary(update: update, generation: generation)
                     } catch is CancellationError {
                         return
                     } catch {
@@ -94,12 +221,17 @@ extension Library {
                 async let trash = BackgroundTask.run(priority: .utility) { try store.trashIndex() }
                 let assets = try await fetched
                 let trashIndex = try await trash
+                let oldMap = self.photoLibraryAssetMap
+                let oldKept = self.photoLibraryPhotos
+                let oldDiscarded = self.photoLibraryDiscarded
+                let update = await PhotoLibraryUpdateBuilder.build(
+                    assets: assets, trashIndex: trashIndex, oldMap: oldMap,
+                    oldKept: oldKept, oldDiscarded: oldDiscarded)
                 guard !Task.isCancelled, generation == self.photoLibraryGeneration else { return }
-                self.publishPhotoLibrary(assets: assets, trashIndex: trashIndex,
-                                         libraryID: libraryID, generation: generation)
+                self.publishPhotoLibrary(update: update, generation: generation)
                 self.photoLibraryStatus = .ready
-                let records = assets.map(PhotoLibraryAssetRecord.init)
                 BackgroundTask.launch(priority: .utility) {
+                    let records = assets.map(PhotoLibraryAssetRecord.init)
                     catalogStore.save(libraryID: libraryID, records: records)
                 }
             } catch is CancellationError {
@@ -121,119 +253,56 @@ extension Library {
         photoLibraryCacheLoaded = false
     }
 
-    /// Computes the difference against the last published catalog and only touches
-    /// added/removed/changed virtual entries. Metadata is re-read only for changed photos.
-    private func publishPhotoLibrary(assets: [PhotoLibraryAsset], trashIndex: EditStore.TrashIndex,
-                                     libraryID: String, generation: Int) {
+    /// Publishes a background-built diff while leaving the previous catalog visible
+    /// until the complete update is ready.
+    private func publishPhotoLibrary(update: PhotoLibraryUpdate, generation: Int) {
         guard generation == photoLibraryGeneration else { return }
-        let newMap = Dictionary(assets.map { ($0.identifier, $0) },
-                                uniquingKeysWith: { _, latest in latest })
-        var kept: [Photo] = []
-        var discarded: [(order: Int64, photo: Photo)] = []
-        for asset in assets {
-            let photo = asset.photo
-            if let entry = trashIndex[TrashMark.path(photo.id)] {
-                discarded.append((entry.order, photo))
-            } else {
-                kept.append(photo)
-            }
-        }
-        discarded.sort { $0.order > $1.order }
-        let newDiscarded = discarded.map(\.photo)
-
-        var captures: [URL: PhotoFilter.Capture] = [:]
-        var coordinates: [URL: PhotoCoordinate] = [:]
-        var sizes: [URL: Int64] = [:]
-        for asset in assets {
-            let photo = asset.photo
-            captures[photo.id] = asset.capture
-            if let latitude = asset.latitude, let longitude = asset.longitude,
-               let coordinate = PhotoCoordinate(latitude: latitude, longitude: longitude) {
-                coordinates[photo.id] = coordinate
-            }
-            sizes[photo.id] = asset.estimatedBytes
-        }
-
-        let oldMap = photoLibraryAssetMap
-        let oldKeptIDs = photoLibraryPhotos.map(\.id)
-        let oldDiscardedIDs = photoLibraryDiscarded.map(\.id)
-        let newKeptIDs = kept.map(\.id)
-        let newDiscardedIDs = newDiscarded.map(\.id)
-
-        var changedPhotos: [Photo] = []
-        for asset in assets {
-            guard let old = oldMap[asset.identifier] else {
-                changedPhotos.append(asset.photo)
-                continue
-            }
-            let changed = old.photo.id != asset.photo.id
-                || old.filename != asset.filename
-                || old.creationDate != asset.creationDate
-                || old.modificationDate != asset.modificationDate
-                || old.latitude != asset.latitude
-                || old.longitude != asset.longitude
-                || old.pixelWidth != asset.pixelWidth
-                || old.pixelHeight != asset.pixelHeight
-                || old.burstIdentifier != asset.burstIdentifier
-            if changed { changedPhotos.append(asset.photo) }
-        }
-        let removedIdentifiers = oldMap.keys.filter { newMap[$0] == nil }
-        let membershipChanged = oldKeptIDs != newKeptIDs || oldDiscardedIDs != newDiscardedIDs
-        let hasChanges = !changedPhotos.isEmpty || !removedIdentifiers.isEmpty || membershipChanged
-
-        photoLibraryCaptures = captures
-        photoLibraryCoordinates = coordinates
-        photoLibrarySizes = sizes
-        photoLibraryAssetMap = newMap
-        photoLibraryPhotos = kept
-        photoLibraryDiscarded = newDiscarded
-        guard hasChanges else { return }
+        let oldKept = photoLibraryPhotos
+        let oldDiscarded = photoLibraryDiscarded
+        photoLibraryAssetMap = update.assetsByIdentifier
+        photoLibraryCaptures = update.captures
+        photoLibraryCoordinates = update.coordinates
+        photoLibrarySizes = update.sizes
+        if oldKept != update.kept { photoLibraryPhotos = update.kept }
+        if oldDiscarded != update.discarded { photoLibraryDiscarded = update.discarded }
+        guard update.hasChanges else { return }
 
         let previousID = selected?.id
-        let oldVirtualDiscarded = Set(allDiscarded.filter(\.isPhotoLibraryAsset).map(\.id))
-        let oldVirtual = Set(storage.sizes.keys.filter { PhotoLibraryPath.isVirtual($0) })
-        for id in oldVirtual {
-            let photo = Photo(preview: id)
-            storage.remove(photo, discarded: oldVirtualDiscarded.contains(id))
+        for removal in update.storageRemovals {
+            storage.remove(removal.photo, discarded: removal.discarded)
         }
-        storage.scanOrder.removeAll { $0.isPhotoLibraryAsset }
+        for upsert in update.storageUpserts {
+            storage.add(upsert.photo, bytes: upsert.bytes, discarded: upsert.discarded)
+        }
+        for resize in update.storageResizes {
+            storage.resize(resize.photo, bytes: resize.bytes)
+        }
+        let changedStorageIDs = Set(update.storageRemovals.map { $0.photo.id })
+        if !changedStorageIDs.isEmpty {
+            storage.scanOrder.removeAll { changedStorageIDs.contains($0.id) }
+        }
+        storage.scanOrder.append(contentsOf: update.storageUpserts.map(\.photo))
+        for photo in update.forgottenPhotos { forget(photo) }
 
-        for identifier in removedIdentifiers {
-            if let old = oldMap[identifier] { forget(old.photo) }
+        if update.membershipChanged {
+            let localKept = allPhotos.filter { !$0.isPhotoLibraryAsset }
+            let localDiscarded = allDiscarded.filter { !$0.isPhotoLibraryAsset }
+            let include = includeICloudPhotos
+            allPhotos = localKept + (include ? update.kept : [])
+            allDiscarded = localDiscarded + (include ? update.discarded : [])
+            refreshPhotoLibraryScope(preserving: previousID, mapChanged: update.mapChanged)
         }
-        for asset in assets {
-            if let old = oldMap[asset.identifier], old.photo.id != asset.photo.id {
-                forget(old.photo)
-            }
-        }
-
-        let localKept = allPhotos.filter { !$0.isPhotoLibraryAsset }
-        let localDiscarded = allDiscarded.filter { !$0.isPhotoLibraryAsset }
-        let include = includeICloudPhotos
-        allPhotos = localKept + (include ? kept : [])
-        allDiscarded = localDiscarded + (include ? newDiscarded : [])
-        if include {
-            for photo in kept {
-                storage.add(photo, bytes: sizes[photo.id] ?? 0, discarded: false)
-                storage.scanOrder.append(photo)
-            }
-            for photo in newDiscarded {
-                storage.add(photo, bytes: sizes[photo.id] ?? 0, discarded: true)
-                storage.scanOrder.append(photo)
-            }
-        }
-        for photo in changedPhotos { qualityFindings[photo.id] = nil }
-        refreshPhotoLibraryScope(preserving: previousID)
-        if include, !changedPhotos.isEmpty {
+        for photo in update.changedPhotos { qualityFindings[photo.id] = nil }
+        if includeICloudPhotos, !update.changedPhotos.isEmpty {
             if readingRatings {
-                pendingPhotoLibraryRatings.append(contentsOf: changedPhotos)
+                pendingPhotoLibraryRatings.append(contentsOf: update.changedPhotos)
             } else {
-                loadRatings(changedPhotos)
+                loadRatings(update.changedPhotos)
             }
         }
     }
 
-    private func refreshPhotoLibraryScope(preserving previousID: URL?) {
+    private func refreshPhotoLibraryScope(preserving previousID: URL?, mapChanged: Bool = true) {
         if case .trash = currentSource {
             let underlying = sourceBeforeTrash == .trash ? .allPhotos : sourceBeforeTrash
             photos = photos(for: underlying)
@@ -250,10 +319,10 @@ extension Library {
             }
         }
         refreshDerivedSources(sync: false)
-        refreshOptions()
+        deferOptionsRefresh()
         updateBurstVisibility()
         analyticsDirty = true
-        footprintRevision &+= 1
+        if mapChanged { footprintRevision &+= 1 }
     }
 
     func schedulePhotoLibraryRefresh() {
@@ -304,11 +373,12 @@ extension Library {
     /// Re-adds virtual Photos entries after a local catalog scan replaced StorageIndex.
     func mergePhotoLibraryStorage() {
         guard includeICloudPhotos else { return }
+        var scanOrderIDs = Set(storage.scanOrder.map(\.id))
         for photo in allPhotos where photo.isPhotoLibraryAsset {
             if storage.sizes[photo.id] == nil {
                 storage.add(photo, bytes: photoLibrarySizes[photo.id] ?? 0, discarded: false)
             }
-            if !storage.scanOrder.contains(where: { $0.id == photo.id }) {
+            if scanOrderIDs.insert(photo.id).inserted {
                 storage.scanOrder.append(photo)
             }
         }
@@ -316,7 +386,7 @@ extension Library {
             if storage.sizes[photo.id] == nil {
                 storage.add(photo, bytes: photoLibrarySizes[photo.id] ?? 0, discarded: true)
             }
-            if !storage.scanOrder.contains(where: { $0.id == photo.id }) {
+            if scanOrderIDs.insert(photo.id).inserted {
                 storage.scanOrder.append(photo)
             }
         }
